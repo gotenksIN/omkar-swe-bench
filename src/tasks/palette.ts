@@ -27,6 +27,9 @@ const lookup = (palette: PaletteSource, key: string): string => {
   return value;
 };
 
+export const paletteSourceJson = (palette: PaletteSource): string =>
+  `${JSON.stringify(palette, null, 2)}\n`;
+
 // Mirrors renderArtifacts in PALETTE_GENERATE so fixtures commit in-sync artifacts.
 export const paletteFiles = (palette: PaletteSource): FixtureFiles => {
   const surface = lookup(palette, palette.surface);
@@ -57,7 +60,7 @@ export const paletteFiles = (palette: PaletteSource): FixtureFiles => {
   }
 
   return {
-    "palette/source.json": `${JSON.stringify(palette, null, 2)}\n`,
+    "palette/source.json": paletteSourceJson(palette),
     "generated/snapshot.json": `${JSON.stringify({ v1, v2 }, null, 2)}\n`,
     "generated/tokens.json": `${JSON.stringify(tokens, null, 2)}\n`,
   };

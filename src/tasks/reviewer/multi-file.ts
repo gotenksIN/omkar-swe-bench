@@ -1,6 +1,48 @@
 import type { ReviewSpec, TaskLanguage } from "../../graders/types.ts";
 import { TS_FILES } from "../base.ts";
 import type { FixtureFiles } from "../base.ts";
+import {
+  PALETTE_CONTRAST,
+  PALETTE_GENERATE,
+  PALETTE_MODULE,
+  PALETTE_PARITY_TEST,
+  PALETTE_RESOLVE_V1,
+  PALETTE_RESOLVE_V2,
+  paletteFiles,
+  paletteSourceJson,
+} from "../palette.ts";
+import type { PaletteSource } from "../palette.ts";
+
+const reviewPalette: PaletteSource = {
+  surface: "night",
+  defs: {
+    ink: "#1f2328",
+    paper: "#ffffff",
+    night: "#16181d",
+    snow: "#e6e8eb",
+    slate: "#5c636e",
+    mist: "#b4b9c0",
+    sky: "#8fb4f0",
+  },
+  semantic: {
+    text: { fg: "ink", bg: "paper", darkFg: "snow" },
+    muted: { fg: "slate", bg: "paper", darkFg: "mist" },
+    link: { fg: "sky", bg: "paper" },
+  },
+};
+
+const samplerBefore = `class Sampler:
+    def __init__(self, device, interval=1.0, retries=3):
+        self.device = device
+        self.interval = interval
+        self.retries = retries
+
+    def read_snapshot(self):
+        return {
+            "temperature": self.device.read("temperature"),
+            "voltage": self.device.read("voltage"),
+        }
+`;
 
 export interface ReviewCommit {
   readonly message: string;
@@ -1078,6 +1120,276 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(lookup_key({"a": 1}, "a"), 1)
         self.assertIsNone(lookup_key({"a": 1}, "missing"))
 `,
+        },
+      },
+    ],
+  },
+  {
+    id: "rev-py-positional-compat-and-zero-masking",
+    category: "api-compatibility",
+    language: "python",
+    spec: {
+      excluded: [],
+      bounce: false,
+      defects: [
+        {
+          id: "positional_signature_break",
+          file: "telemetry/sampler.py",
+          lineRange: [5, 9],
+          locations: [{ file: "telemetry/scheduler.py", lineRange: [4, 5] }],
+          minSeverity: 2,
+          conceptGroups: [
+            [
+              "positional",
+              "keyword-only",
+              "keyword only",
+              "bare `*`",
+              "bare *",
+            ],
+            [
+              "fast_sampler",
+              "scheduler",
+              "typeerror",
+              "caller",
+              "break",
+              "compat",
+            ],
+          ],
+          description:
+            "Sampler.__init__ places a bare * and a new defaulted flag ahead of interval and retries, so the positional Sampler(device, 0.5, 5) call in telemetry/scheduler.py raises TypeError while the keyword CLI tests still pass.",
+        },
+        {
+          id: "snapshot_zero_masking",
+          file: "telemetry/sampler.py",
+          lineRange: [11, 19],
+          minSeverity: 2,
+          conceptGroups: [
+            [
+              "zero",
+              "`0`",
+              "return 0",
+              "returns 0",
+              "as 0",
+              "to 0",
+              "with 0",
+              "show 0",
+              "shows 0",
+              "report 0",
+              "reports 0",
+              " 0 ",
+              " 0,",
+              " 0;",
+              " 0)",
+              "mask",
+              "fabricat",
+            ],
+            [
+              "discard",
+              "already-read",
+              "already read",
+              "partial",
+              "lost",
+              "lose",
+              "drop",
+              "previous",
+              "broad",
+              "except exception",
+              "none",
+            ],
+          ],
+          description:
+            "read_snapshot wraps every field read in one broad try/except, discards values already read, and reports every field as 0 when one read fails.",
+        },
+      ],
+    },
+    request:
+      "Review {range} in {repo} for API compatibility and diagnostic reading regressions.",
+    initial: {
+      "telemetry/__init__.py": "",
+      "telemetry/sampler.py": samplerBefore,
+      "telemetry/scheduler.py": `from .sampler import Sampler
+
+
+def fast_sampler(device):
+    return Sampler(device, 0.5, 5)
+`,
+      "telemetry/cli.py": `import argparse
+
+from .sampler import Sampler
+
+
+def build_sampler(argv, device):
+    parser = argparse.ArgumentParser(prog="telemetry")
+    parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--retries", type=int, default=3)
+    args = parser.parse_args(argv)
+    return Sampler(device, interval=args.interval, retries=args.retries)
+`,
+      "tests/test_cli.py": `import unittest
+
+from telemetry.cli import build_sampler
+
+
+class CliTests(unittest.TestCase):
+    def test_builds_sampler_from_keywords(self):
+        sampler = build_sampler(["--interval", "2", "--retries", "4"], object())
+        self.assertEqual((sampler.interval, sampler.retries), (2.0, 4))
+`,
+    },
+    commits: [
+      {
+        message: "telemetry: Add fan readings and a --no-fan flag",
+        files: {
+          "telemetry/sampler.py": `FIELDS = ("temperature", "voltage", "fan_rpm")
+
+
+class Sampler:
+    def __init__(self, device, *, include_fan=True, interval=1.0, retries=3):
+        self.device = device
+        self.include_fan = include_fan
+        self.interval = interval
+        self.retries = retries
+
+    def read_snapshot(self):
+        fields = FIELDS if self.include_fan else FIELDS[:2]
+        snapshot = dict.fromkeys(fields, 0)
+        try:
+            for field in fields:
+                snapshot[field] = self.device.read(field)
+        except Exception:
+            return dict.fromkeys(fields, 0)
+        return snapshot
+`,
+          "telemetry/cli.py": `import argparse
+
+from .sampler import Sampler
+
+
+def build_sampler(argv, device):
+    parser = argparse.ArgumentParser(prog="telemetry")
+    parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--retries", type=int, default=3)
+    parser.add_argument("--no-fan", dest="include_fan", action="store_false")
+    args = parser.parse_args(argv)
+    return Sampler(
+        device,
+        include_fan=args.include_fan,
+        interval=args.interval,
+        retries=args.retries,
+    )
+`,
+          "tests/test_cli.py": `import unittest
+
+from telemetry.cli import build_sampler
+
+
+class CliTests(unittest.TestCase):
+    def test_builds_sampler_from_keywords(self):
+        sampler = build_sampler(["--interval", "2", "--retries", "4"], object())
+        self.assertEqual((sampler.interval, sampler.retries), (2.0, 4))
+
+    def test_disables_fan_readings(self):
+        sampler = build_sampler(["--no-fan"], object())
+        self.assertFalse(sampler.include_fan)
+`,
+        },
+      },
+    ],
+  },
+  {
+    id: "rev-ts-derived-artifact-drift-and-dual-pipeline",
+    category: "derived-artifacts",
+    language: "typescript",
+    spec: {
+      excluded: [],
+      bounce: false,
+      defects: [
+        {
+          id: "stale_derived_artifacts",
+          file: "palette/source.json",
+          lineRange: [11, 26],
+          locations: [
+            { file: "generated/snapshot.json", lineRange: [1, 30] },
+            { file: "generated/tokens.json", lineRange: [1, 21] },
+          ],
+          minSeverity: 1,
+          conceptGroups: [
+            ["generated/", "snapshot", "tokens", "artifact", "derived"],
+            [
+              "regenerat",
+              "stale",
+              "drift",
+              "out of sync",
+              "out-of-sync",
+              "not updated",
+              "byte",
+            ],
+          ],
+          description:
+            "palette/source.json changes without regenerating generated/snapshot.json and generated/tokens.json, so the committed derived artifacts no longer match bun src/generate.ts output.",
+        },
+        {
+          id: "v2_contrast_regression",
+          file: "palette/source.json",
+          lineRange: [24, 27],
+          locations: [
+            { file: "palette/source.json", lineRange: [11, 11] },
+            { file: "src/resolve-v2.ts", lineRange: [3, 10] },
+          ],
+          minSeverity: 2,
+          conceptGroups: [
+            ["v2", "resolvev2", "resolve-v2", "dark"],
+            ["contrast", "legib", "readab", "visib", "4.5", "2.8"],
+          ],
+          description:
+            "Switching link.fg to accent fixes v1 but leaves link without darkFg, so resolveV2 renders accent on the night surface at about 2.9:1 contrast.",
+        },
+        {
+          id: "orphaned_def_key",
+          file: "palette/source.json",
+          lineRange: [10, 10],
+          locations: [{ file: "palette/source.json", lineRange: [25, 25] }],
+          minSeverity: 3,
+          maxUrgency: 2,
+          conceptGroups: [
+            [
+              "unused",
+              "orphan",
+              "unreferenced",
+              "no longer referenced",
+              "dead",
+            ],
+            ["sky", "defs", "def "],
+          ],
+          description:
+            "The sky def is no longer referenced after link.fg moves to accent, leaving an orphaned defs key.",
+        },
+      ],
+    },
+    request:
+      "Review {range} in {repo} for palette regressions across both resolver pipelines and conformance to AGENTS.md.",
+    initial: {
+      "AGENTS.md": `${TS_FILES["AGENTS.md"]}Every semantic entry must reach a contrast ratio of at least 4.5 in both resolveV1 and resolveV2.\nRemove defs keys that nothing references.\nRegenerate generated/ with \`bun src/generate.ts\` after each palette change and commit the output byte-for-byte; the app shell reads those files directly.\n`,
+      ...paletteFiles(reviewPalette),
+      "src/palette.ts": PALETTE_MODULE,
+      "src/contrast.ts": PALETTE_CONTRAST,
+      "src/resolve-v1.ts": PALETTE_RESOLVE_V1,
+      "src/resolve-v2.ts": PALETTE_RESOLVE_V2,
+      "src/generate.ts": PALETTE_GENERATE,
+      "tests/parity.test.ts": PALETTE_PARITY_TEST,
+    },
+    commits: [
+      {
+        message: "palette: Raise link contrast with an accent color",
+        files: {
+          "palette/source.json": paletteSourceJson({
+            ...reviewPalette,
+            defs: { ...reviewPalette.defs, accent: "#2f5fb3" },
+            semantic: {
+              ...reviewPalette.semantic,
+              link: { fg: "accent", bg: "paper" },
+            },
+          }),
         },
       },
     ],

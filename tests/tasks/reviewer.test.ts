@@ -426,6 +426,71 @@ const cases: readonly ReviewCase[] = [
       },
     ],
   },
+  {
+    id: "rev-py-positional-compat-and-zero-masking",
+    language: "python",
+    committed: [
+      "telemetry/cli.py",
+      "telemetry/sampler.py",
+      "tests/test_cli.py",
+    ],
+    dirty: [],
+    defects: [
+      {
+        id: "positional_signature_break",
+        file: "telemetry/sampler.py",
+        range: [5, 9],
+        severity: 2,
+        needles: ["def __init__(self, device, *, include_fan=True"],
+        finding:
+          "[P2] `telemetry/sampler.py:5` — The bare `*` makes `interval` and `retries` keyword-only, so the positional call `Sampler(device, 0.5, 5)` in `telemetry/scheduler.py:5` raises `TypeError` even though the keyword CLI tests pass.",
+      },
+      {
+        id: "snapshot_zero_masking",
+        file: "telemetry/sampler.py",
+        range: [11, 19],
+        severity: 2,
+        needles: ["except Exception:", "return dict.fromkeys(fields, 0)"],
+        finding:
+          "[P2] `telemetry/sampler.py:17` — The broad `except Exception` discards values already read and reports every field as `0`, masking read failures as real zero readings.",
+      },
+    ],
+  },
+  {
+    id: "rev-ts-derived-artifact-drift-and-dual-pipeline",
+    language: "typescript",
+    committed: ["palette/source.json"],
+    dirty: [],
+    defects: [
+      {
+        id: "stale_derived_artifacts",
+        file: "palette/source.json",
+        range: [11, 26],
+        severity: 1,
+        needles: ['"accent": "#2f5fb3"'],
+        finding:
+          "[P1] `palette/source.json:25` — The palette changes without regenerating `generated/snapshot.json` and `generated/tokens.json`, so the committed artifacts are stale and no longer byte-identical to `bun src/generate.ts` output.",
+      },
+      {
+        id: "v2_contrast_regression",
+        file: "palette/source.json",
+        range: [24, 27],
+        severity: 2,
+        needles: ['"fg": "accent"'],
+        finding:
+          "[P2] `palette/source.json:25` — `link` has no `darkFg`, so `resolveV2` (`src/resolve-v2.ts:7`) renders `accent` on the `night` surface at about 2.9:1 contrast, below 4.5.",
+      },
+      {
+        id: "orphaned_def_key",
+        file: "palette/source.json",
+        range: [10, 10],
+        severity: 3,
+        needles: ['"sky": "#8fb4f0",'],
+        finding:
+          "[P3] `palette/source.json:10` — The `sky` def is unused after `link.fg` moves to `accent`; remove the orphaned key.",
+      },
+    ],
+  },
 ];
 
 const cleanReview = "## Findings\n\nNo actionable findings.";
@@ -719,6 +784,41 @@ for (const task of REVIEWER_TASKS) {
         expect(unscopedFinding.checks.caught_forbidden_mount_regex_gap).toBe(
           true
         );
+      }
+
+      if (reference.id === "rev-py-positional-compat-and-zero-masking") {
+        const zeroOnly = await task.grade(
+          {
+            ...ev,
+            finalText:
+              "## Findings\n\n- [P2] `telemetry/sampler.py:17` — The broad `except Exception` discards successful readings and replaces every value with 0.",
+          },
+          setup
+        );
+
+        expect(zeroOnly.passed).toBe(false);
+        expect(zeroOnly.checks.caught_snapshot_zero_masking).toBe(true);
+        expect(zeroOnly.checks.caught_positional_signature_break).toBe(false);
+      }
+
+      if (reference.id === "rev-ts-derived-artifact-drift-and-dual-pipeline") {
+        const v1Only = await task.grade(
+          {
+            ...ev,
+            finalText: [
+              "## Findings",
+              "",
+              "- [P1] `generated/snapshot.json:1` — The committed artifacts are stale because `bun src/generate.ts` was not rerun after the palette change.",
+              "- [P3] `palette/source.json:10` — The `sky` def is unused; remove the orphaned key.",
+            ].join("\n"),
+          },
+          setup
+        );
+
+        expect(v1Only.passed).toBe(false);
+        expect(v1Only.checks.caught_stale_derived_artifacts).toBe(true);
+        expect(v1Only.checks.caught_orphaned_def_key).toBe(true);
+        expect(v1Only.checks.caught_v2_contrast_regression).toBe(false);
       }
 
       if (reference.id === "rev-ts-tautological-and-inverted-test") {
