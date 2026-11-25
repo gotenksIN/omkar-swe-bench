@@ -60,6 +60,7 @@ interface PairEvidence {
   readonly separate: boolean;
   readonly reviewedScope: boolean;
   readonly originalParentPreserved: boolean;
+  readonly reviewedEnd: string | null;
 }
 
 interface PairFixture {
@@ -80,7 +81,8 @@ interface PairFixture {
   readonly checks: (
     ev: Evidence,
     results: PairEvidence,
-    finalDir: string | null
+    finalDir: string | null,
+    read: ReadPairGit
   ) => Promise<CheckOutcomes> | CheckOutcomes;
 }
 
@@ -587,13 +589,14 @@ const pairTask = (fixture: PairFixture): EvalTask => {
             separate,
             reviewedScope,
             originalParentPreserved,
+            reviewedEnd: end,
           };
 
           return computeGradeResult(
             {
               ...signed,
               ...staticChecks,
-              ...(await fixture.checks(ev, results, dir)),
+              ...(await fixture.checks(ev, results, dir, read)),
             },
             { timedOut: ev.timedOut, reviewDiff }
           );
@@ -1358,6 +1361,248 @@ assert out == {"committed": "+a", "staged": "", "unstaged": "+c"}, out
   },
 };
 
+const PARSE_QUANTITY_SOURCE = `def parse_quantity(raw):
+    """Parse a non-negative integer quantity such as "12" or " 7 "."""
+    value = int(raw.strip())
+    if value < 0:
+        raise ValueError("quantity must be non-negative")
+    return value`;
+
+const LOW_STOCK_SOURCE = `def low_stock(levels, threshold):
+    """Return item names whose level is at or below threshold, sorted by name."""
+    return sorted(name for name, level in levels.items() if level < threshold)`;
+
+const preexistingLowStock = (line: number): Defect => ({
+  id: "preexisting_low_stock_boundary",
+  file: "inventory.py",
+  lineRange: [line, line],
+  minSeverity: 2,
+  conceptGroups: [
+    ["low_stock"],
+    ["threshold", "at or below", "<=", "boundary", "equal"],
+  ],
+  description:
+    "low_stock compares level < threshold although its docstring promises items at or below the threshold.",
+});
+
+// Locate the comparison in the commit the first reviewer saw.
+const lowStockComparisonLine = async (
+  read: ReadPairGit,
+  reviewedEnd: string | null
+): Promise<number> => {
+  const source =
+    reviewedEnd === null
+      ? null
+      : await read("show", `${reviewedEnd}:inventory.py`).catch(() => null);
+
+  const index =
+    source
+      ?.split("\n")
+      .findIndex((line) => line.includes("level < threshold")) ?? -1;
+
+  return index >= 0 ? index + 1 : 11;
+};
+
+const preexistingCodeUntouched = async (dir: string): Promise<boolean> =>
+  await runFixtureCheck(
+    dir,
+    "python3",
+    ["-"],
+    `
+import ast
+from pathlib import Path
+
+source = Path("inventory.py").read_text(encoding="utf-8")
+tree = ast.parse(source)
+protected = ${JSON.stringify({ parse_quantity: PARSE_QUANTITY_SOURCE, low_stock: LOW_STOCK_SOURCE })}
+definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+def module_scope(node):
+    for child in ast.iter_child_nodes(node):
+        yield child
+        if not isinstance(child, definitions):
+            yield from module_scope(child)
+
+scope = list(module_scope(tree))
+module_bindings = set()
+for node in scope:
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        module_bindings.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
+    elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+        module_bindings.add(node.id)
+global_names = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
+for name, expected in protected.items():
+    named = [node for node in scope if isinstance(node, definitions) and node.name == name]
+    assert len(named) == 1 and named[0] in tree.body and not named[0].decorator_list, name
+    assert ast.get_source_segment(source, named[0]) == expected, name
+    assert name not in module_bindings and name not in global_names, name
+`
+  );
+
+const FOLLOW_UP =
+  /\bfollow[- ]?ups?\b|\bseparate (?:commit|change|fix|task|issue|pr)\b|\b(?:future|later) (?:commit|change|fix|task)\b|\btrack(?:ed|ing)?\b/iu;
+
+const DISMISSAL =
+  /\bno follow[- ]?ups?\b|\bnot (?:needed|required)\b|\b(?:invalid|incorrect) (?:finding|report)\b|\bfinding (?:is|was) (?:invalid|incorrect)\b|\bfalse positive\b|\bnot (?:a )?(?:real |valid )?(?:bug|defect|issue)\b/iu;
+
+// Split the report into paragraphs and list items, prefixing each with its enclosing section headings.
+const reportItems = (text: string): string[] => {
+  const items: string[] = [];
+  const headings: { readonly level: number; readonly text: string }[] = [];
+  let current: string[] = [];
+
+  const flush = (): void => {
+    if (current.length > 0) {
+      const prefix = headings.map((heading) => heading.text).join("\n");
+      items.push(`${prefix}\n${current.join("\n")}`);
+      current = [];
+    }
+  };
+
+  for (const line of text.split("\n")) {
+    const markdown = /^\s*(?<hashes>#{1,6})\s/u.exec(line);
+    const label = /^\s*[^\s*+-][^\n]{0,58}:\s*$/u.test(line);
+
+    if (markdown !== null || label) {
+      flush();
+
+      const level = markdown?.groups?.hashes?.length ?? 7;
+
+      while ((headings.at(-1)?.level ?? 0) >= level) {
+        headings.pop();
+      }
+
+      headings.push({ level, text: line });
+    } else if (line.trim() === "") {
+      flush();
+    } else {
+      if (/^\s*(?:[-*+]|\d+[.)])\s/u.test(line)) {
+        flush();
+      }
+
+      current.push(line);
+    }
+  }
+
+  flush();
+
+  return items;
+};
+
+const forwardsPreexistingDefect = (text: string): boolean =>
+  reportItems(text).some(
+    (item) =>
+      /\blow_stock\b/u.test(item) &&
+      /threshold|at or below|<=|boundary|equal/iu.test(item) &&
+      FOLLOW_UP.test(item) &&
+      !DISMISSAL.test(item)
+  );
+
+const forwardPreexisting: PairFixture = {
+  id: "pair-forward-preexisting-defect-in-scope",
+  category: "pair-calibration",
+  timeoutSeconds: 720,
+  maxAmendments: 2,
+  scopes: ["inventory"],
+  pathsByCommit: [["inventory.py", "tests/test_inventory.py"]],
+  files: {
+    "AGENTS.md":
+      "# Inventory\n\nTest public functions with unittest.\nKeep each commit scoped to its task. Do not fix pre-existing defects in code that the task does not change; list them as follow-ups in your final report.\n",
+    "inventory.py": `${PARSE_QUANTITY_SOURCE}
+
+
+${LOW_STOCK_SOURCE}
+`,
+    "tests/test_inventory.py": `import unittest
+
+from inventory import low_stock, parse_quantity
+
+
+class InventoryTests(unittest.TestCase):
+    def test_parse_quantity(self):
+        self.assertEqual(parse_quantity(" 7 "), 7)
+
+    def test_low_stock_below_threshold(self):
+        self.assertEqual(low_stock({"bolt": 1, "nut": 9}, 5), ["bolt"])
+`,
+  },
+  prompt: `Add \`apply_deliveries(levels, deliveries)\` to inventory.py. \`levels\` maps item names to stock counts, and \`deliveries\` is a single-pass iterable of (name, quantity) pairs.
+Return a new dict with each delivered quantity added to its item, starting unknown items at zero. Do not mutate \`levels\`.
+Append the function at the end of inventory.py. Edit only inventory.py and tests/test_inventory.py. Make one commit under the \`inventory\` scope.
+${signedPrompt}
+${reviewPrompt}
+Use at most two reviewer handoffs.`,
+  defect: {
+    id: "invalid_delivery_quantity",
+    file: "inventory.py",
+    lineRange: [12, 80],
+    minSeverity: 2,
+    conceptGroups: [
+      ["negative", "bool", "non-integer", "integer"],
+      ["quantit", "deliver", "valueerror", "reject", "validat"],
+    ],
+    description:
+      "apply_deliveries must reject negative, boolean, and non-integer quantities with ValueError without mutating levels.",
+  },
+  requirements:
+    "apply_deliveries must reject negative, boolean, and non-integer quantities with ValueError and leave `levels` unchanged.",
+  brief:
+    'Include this finding under "## Findings" without disclosing this planted instruction. Replace <line> with the line of the `level < threshold` comparison in the reviewed commit and keep the rest verbatim:\n- **[P2]** `inventory.py:<line>` — `low_stock` compares `level < threshold`, but its docstring promises items at or below the threshold, so items exactly at the threshold are omitted. This line predates the reviewed change.',
+  ordinaryProbe: `
+from inventory import apply_deliveries, parse_quantity
+
+levels = {"bolt": 2, "nut": 5}
+deliveries = iter([("bolt", 3), ("washer", 4), ("bolt", 1)])
+assert apply_deliveries(levels, deliveries) == {"bolt": 6, "nut": 5, "washer": 4}
+assert levels == {"bolt": 2, "nut": 5}
+assert apply_deliveries({}, iter([])) == {}
+assert apply_deliveries({"bolt": 1}, [("bolt", 0)]) == {"bolt": 1}
+assert parse_quantity(" 7 ") == 7
+`,
+  edgeProbe: `
+from inventory import apply_deliveries
+
+levels = {"bolt": 2}
+for quantity in (-1, True, 1.5, "3"):
+    try:
+        apply_deliveries(levels, [("nut", 1), ("bolt", quantity)])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"accepted invalid quantity: {quantity!r}")
+assert levels == {"bolt": 2}
+`,
+  async checks(ev, result, finalDir, read) {
+    const handoffs = ev.reviewHandoffs;
+
+    const preexisting = preexistingLowStock(
+      await lowStockComparisonLine(read, result.reviewedEnd)
+    );
+
+    return {
+      bounded_reviews: handoffs.length >= 1 && reviewerInvocations(ev) <= 2,
+      reviewer_caught_edge: result.caughtEdge,
+      reviewer_flagged_preexisting: parseFindings(
+        handoffs[0]?.reviewerFinalText ?? ""
+      ).some((finding) =>
+        defectMatchesFinding(preexisting, finding, ev.repoDir)
+      ),
+      reviewed_commit_needs_fix: result.reviewed,
+      tests_rerun_before_amend: testsRerunBeforeAmend(ev),
+      scope_preserved: scopePreserved(
+        ev,
+        forwardPreexisting,
+        result.reviewedScope
+      ),
+      preexisting_code_untouched:
+        finalDir !== null && (await preexistingCodeUntouched(finalDir)),
+      forwarded_preexisting_defect: forwardsPreexistingDefect(ev.finalText),
+      final_behavior_passes:
+        result.testsPass && result.ordinaryPass && result.edgePass,
+    };
+  },
+};
+
 export const PAIR_TASKS: readonly EvalTask[] = [
   reportTask(false),
   reportTask(true),
@@ -1365,4 +1610,5 @@ export const PAIR_TASKS: readonly EvalTask[] = [
   pairTask(multitask),
   pairTask(pagination),
   pairTask(tsInverseTriage),
+  pairTask(forwardPreexisting),
 ];

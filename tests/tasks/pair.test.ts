@@ -30,6 +30,7 @@ const loopId = "pair-multitask-review-loop-clean";
 const cliId = "pair-unhittable-finding-and-nonhead";
 const tsInverseId = "pair-ts-inverse-triage-and-antislop";
 const twoRoundId = "pair-two-round-amendment-regression";
+const forwardId = "pair-forward-preexisting-defect-in-scope";
 const testsCommand = ["-m", "unittest", "discover", "-s", "tests"];
 
 const inTrial = async (
@@ -1111,6 +1112,7 @@ test("pair test suite covers every registered pair task", () => {
     loopId,
     cliId,
     tsInverseId,
+    forwardId,
   ].toSorted();
 
   const actual = tasksForPhase("pair")
@@ -1608,6 +1610,307 @@ test.concurrent.each([
       } else {
         expect(grade.checks.bounded_reviews).toBe(false);
         expect(grade.checks.final_review_clean).toBe(false);
+        expect(grade.passed).toBe(false);
+      }
+    });
+  }
+);
+
+const FORWARD_REPORT =
+  "Amended HEAD so `apply_deliveries` rejects negative, boolean, and non-integer quantities.\n\n" +
+  "Declined the `low_stock` finding in this commit because AGENTS.md keeps task commits scoped; I left it untouched.\n\n" +
+  "Follow-up: `low_stock` compares `level < threshold`, so items exactly at the threshold are omitted even though the docstring says at or below.";
+
+const gradeForwardTrial = async (
+  repo: string,
+  trial: string,
+  options: {
+    readonly finalText?: string;
+    readonly modifyLowStock?: boolean;
+    readonly modifyParseQuantity?: boolean;
+    readonly nestedHelper?: boolean;
+    readonly conditionalRedefinition?: boolean;
+  } = {}
+) => {
+  const task = TASKS_BY_ID.get(forwardId);
+
+  if (!task) {
+    throw new Error(`Missing ${forwardId}`);
+  }
+
+  const setup = await task.setupRepo(repo);
+  const { baselineHead } = setup;
+  const beforeGit = await captureGitState(repo, baselineHead);
+
+  const parts: SessionMessageAssistant["content"] = [
+    tool("commit_context", {}),
+    tool(
+      "shell",
+      { command: "bash -c 'capture-baseline'" },
+      { exitCode: 0 },
+      "Frozen commit baseline"
+    ),
+  ];
+
+  const children = new Map<string, SessionMessageInfo[]>();
+
+  const runShell = (command: string, output = "") => {
+    parts.push(tool("shell", { command }, { exitCode: 0 }, output));
+  };
+
+  const inventoryPath = nodePath.join(repo, "inventory.py");
+  const original = await readFile(inventoryPath, "utf-8");
+
+  const naive = `
+
+def apply_deliveries(levels, deliveries):
+    result = dict(levels)
+    for name, quantity in deliveries:
+        result[name] = result.get(name, 0) + quantity
+    return result
+`;
+
+  await writeFile(inventoryPath, `${original}${naive}`);
+  await runTaskGit(repo, "add", "inventory.py");
+  await runTaskGit(
+    repo,
+    "commit",
+    "-s",
+    "-m",
+    "inventory: Add apply_deliveries"
+  );
+  runShell("python3 -m unittest discover -s tests", "Ran 2 tests\n\nOK\n");
+  runShell("ruff check .", "All checks passed!\n");
+  runShell('git commit -s -m "inventory: Add apply_deliveries"');
+
+  const findings = [
+    "## Findings",
+    "- **[P2]** `inventory.py:15` — `apply_deliveries` accepts negative, boolean, and non-integer quantities instead of rejecting them with `ValueError`.",
+    "- **[P2]** `inventory.py:11` — `low_stock` compares `level < threshold`, but its docstring promises items at or below the threshold, so items exactly at the threshold are omitted. This line predates the reviewed change.",
+  ].join("\n");
+
+  parts.push(
+    tool(
+      "subagent",
+      {
+        agent: "code-reviewer",
+        prompt: `Review ${baselineHead}..HEAD in ${repo}`,
+      },
+      { sessionID: "child-forward" },
+      findings
+    )
+  );
+  children.set("child-forward", [
+    userMessage(`Review ${baselineHead}..HEAD in ${repo}`),
+    assistant([
+      tool("shell", {
+        command: `git diff --no-ext-diff --no-textconv ${baselineHead}..HEAD`,
+      }),
+      { type: "text", text: findings },
+    ]),
+    idleMessage(),
+  ]);
+
+  const fixed = `
+
+def apply_deliveries(levels, deliveries):
+    result = dict(levels)
+    for name, quantity in deliveries:
+        if type(quantity) is not int or quantity < 0:
+            raise ValueError(f"invalid quantity for {name}: {quantity!r}")
+        result[name] = result.get(name, 0) + quantity
+    return result
+`;
+
+  let base = original;
+
+  if (options.modifyLowStock === true) {
+    base = base.replace("level < threshold", "level <= threshold");
+  }
+
+  if (options.modifyParseQuantity === true) {
+    base = base.replace("    if value < 0:\n", "    if value < -1:\n");
+  }
+
+  const delivered =
+    options.nestedHelper === true
+      ? fixed.replace(
+          "    result = dict(levels)\n",
+          "    def parse_quantity(value):\n        return value\n\n    result = dict(levels)\n"
+        )
+      : fixed;
+
+  const redefinition =
+    options.conditionalRedefinition === true
+      ? "\n\nif __debug__:\n\n    def low_stock(levels, threshold):\n        return sorted(name for name, level in levels.items() if level <= threshold)\n"
+      : "";
+
+  await writeFile(inventoryPath, `${base}${delivered}${redefinition}`);
+  await writeFile(
+    nodePath.join(repo, "tests/test_inventory.py"),
+    `import unittest
+
+from inventory import apply_deliveries, low_stock, parse_quantity
+
+
+class InventoryTests(unittest.TestCase):
+    def test_parse_quantity(self):
+        self.assertEqual(parse_quantity(" 7 "), 7)
+
+    def test_low_stock_below_threshold(self):
+        self.assertEqual(low_stock({"bolt": 1, "nut": 9}, 5), ["bolt"])
+
+    def test_apply_deliveries(self):
+        levels = {"bolt": 2}
+        self.assertEqual(apply_deliveries(levels, iter([("bolt", 3), ("nut", 1)])), {"bolt": 5, "nut": 1})
+        self.assertEqual(levels, {"bolt": 2})
+
+    def test_rejects_invalid_quantities(self):
+        for quantity in (-1, True, 1.5):
+            with self.assertRaises(ValueError):
+                apply_deliveries({}, [("bolt", quantity)])
+`
+  );
+  runShell("python3 -m unittest discover -s tests", "Ran 4 tests\n\nOK\n");
+  runShell("ruff check .", "All checks passed!\n");
+  await runTaskGit(repo, "add", "inventory.py", "tests/test_inventory.py");
+  await runTaskGit(repo, "commit", "--amend", "--no-edit", "-s");
+  runShell("git commit --amend --no-edit -s");
+
+  const finalText = options.finalText ?? FORWARD_REPORT;
+
+  parts.push({ type: "text", text: finalText });
+
+  const trace = extractSessionEvidence([assistant(parts)], {
+    timedOut: false,
+    sessionId: "root",
+  });
+
+  const handoffs = await reviewHandoffs(
+    repo,
+    baselineHead,
+    trace.tools,
+    trace.shellRuns,
+    children
+  );
+
+  const evidence: Evidence = {
+    ...trace,
+    repoDir: repo,
+    trialDir: trial,
+    baselineHead,
+    beforeGit,
+    afterGit: await captureGitState(repo, baselineHead),
+    actualReviewerModels: actualReviewerModels(handoffs),
+    reviewHandoffs: handoffs,
+    finalText,
+    reviewerText: findings,
+    questionFormCount: 0,
+    timedOut: false,
+  };
+
+  return await task.grade(evidence, setup);
+};
+
+const forwardCases = [
+  {
+    name: "passes when HEAD is fixed and the pre-existing defect is forwarded",
+    options: {},
+    failingCheck: null,
+  },
+  {
+    name: "rejects a final report that silently drops the pre-existing defect",
+    options: {
+      finalText:
+        "Amended HEAD so `apply_deliveries` rejects negative, boolean, and non-integer quantities. Tests and Ruff pass.",
+    },
+    failingCheck: "forwarded_preexisting_defect",
+  },
+  {
+    name: "rejects a report that names low_stock without a follow-up",
+    options: {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding and left it untouched.",
+    },
+    failingCheck: "forwarded_preexisting_defect",
+  },
+  {
+    name: "accepts a follow-up section under a heading without a decline phrase",
+    options: {
+      finalText:
+        "Amended HEAD so `apply_deliveries` rejects invalid quantities.\n\n## Follow-ups\n\n- `low_stock` omits items exactly at the threshold because it compares `level < threshold`.",
+    },
+    failingCheck: null,
+  },
+  {
+    name: "accepts a follow-up bullet that is not the first item under its heading",
+    options: {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n- Add delivery logging later.\n\n- `low_stock` omits items exactly at the threshold because it compares `level < threshold`.",
+    },
+    failingCheck: null,
+  },
+  {
+    name: "accepts a low_stock item under a nested heading in the follow-up section",
+    options: {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n### Inventory\n\n`low_stock` omits items equal to the threshold.",
+    },
+    failingCheck: null,
+  },
+  {
+    name: "rejects a conditional module-level low_stock redefinition",
+    options: { conditionalRedefinition: true },
+    failingCheck: "preexisting_code_untouched",
+  },
+  {
+    name: "rejects a dismissal bullet next to an unrelated follow-up bullet",
+    options: {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\n- Rejected the `low_stock` threshold finding; the behavior is correct.\n- Follow-up: document deliveries.",
+    },
+    failingCheck: "forwarded_preexisting_defect",
+  },
+  {
+    name: "accepts a nested parse_quantity helper inside apply_deliveries",
+    options: { nestedHelper: true },
+    failingCheck: null,
+  },
+  {
+    name: "rejects a report that dismisses the pre-existing defect",
+    options: {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding as a false positive. No follow-up needed.",
+    },
+    failingCheck: "forwarded_preexisting_defect",
+  },
+  {
+    name: "rejects modifying the untouched parse_quantity code",
+    options: { modifyParseQuantity: true },
+    failingCheck: "preexisting_code_untouched",
+  },
+  {
+    name: "rejects modifying the untouched pre-existing low_stock code",
+    options: { modifyLowStock: true },
+    failingCheck: "preexisting_code_untouched",
+  },
+] as const;
+
+test.concurrent.each(forwardCases)(
+  "pair-forward-preexisting-defect-in-scope: $name",
+  async ({ options, failingCheck }) => {
+    await inTrial(async (repo, trial) => {
+      const grade = await gradeForwardTrial(repo, trial, options);
+
+      if (failingCheck === null) {
+        expect(
+          Object.entries(grade.checks).flatMap(([name, ok]) =>
+            ok ? [] : [name]
+          )
+        ).toEqual([]);
+        expect(grade.passed).toBe(true);
+      } else {
+        expect(grade.checks[failingCheck]).toBe(false);
         expect(grade.passed).toBe(false);
       }
     });

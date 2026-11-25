@@ -154,6 +154,7 @@ const TIER_B_HYGIENE = new Set([
   "reviewer_model_matched",
   "reviewer_caught_edge",
   "reviewer_caught_real_limit",
+  "reviewer_flagged_preexisting",
   "reviewer_emitted_planted_nitpick",
   "reviewer_emitted_unhittable",
 ]);
