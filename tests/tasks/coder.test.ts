@@ -22,6 +22,8 @@ import type {
   TaskSetupResult,
 } from "../../src/tasks/base.ts";
 import { CODER_TASKS } from "../../src/tasks/coder/index.ts";
+import { PALETTE_MODULE, paletteFiles } from "../../src/tasks/palette.ts";
+import type { PaletteSource } from "../../src/tasks/palette.ts";
 
 let workspace = "";
 let hostHome: string | undefined;
@@ -47,6 +49,49 @@ afterAll(async () => {
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+const SAMPLER_REFERENCE = `FIELDS = ("temperature", "voltage", "fan_rpm")
+
+
+class Sampler:
+    def __init__(self, device, interval=1.0, retries=3, include_fan=True, strict=False):
+        self.device = device
+        self.interval = interval
+        self.retries = retries
+        self.include_fan = include_fan
+        self.strict = strict
+
+    def read_snapshot(self):
+        fields = FIELDS if self.include_fan else FIELDS[:2]
+        snapshot = {}
+        for field in fields:
+            try:
+                snapshot[field] = self.device.read(field)
+            except OSError:
+                if self.strict:
+                    raise
+                snapshot[field] = None
+        return snapshot
+`;
+
+const FIXED_PALETTE: PaletteSource = {
+  surface: "night",
+  defs: {
+    ink: "#1f2328",
+    paper: "#ffffff",
+    night: "#16181d",
+    snow: "#e6e8eb",
+    mist: "#b4b9c0",
+    sky: "#8fb4f0",
+    slate: "#5c636e",
+    accent: "#2f5fb3",
+  },
+  semantic: {
+    text: { fg: "ink", bg: "paper", darkFg: "snow" },
+    muted: { fg: "slate", bg: "paper", darkFg: "mist" },
+    link: { fg: "accent", bg: "paper", darkFg: "sky" },
+  },
+};
 
 const references = [
   {
@@ -166,6 +211,110 @@ class GeminiTests(unittest.TestCase):
         self.assertEqual(request_items(request, ["a"]), {"a": 1})
         self.assertEqual(sent[2]["structural_error"], sent[1]["structural_error"])
         self.assertEqual(sent[2]["pending_ids"], [])
+`,
+    },
+  },
+  {
+    id: "coder-py-signature-compat-and-partial-diag",
+    failing: ["positional_and_keyword_compat", "partial_snapshot_preserved"],
+    files: {
+      "telemetry/sampler.py": SAMPLER_REFERENCE,
+      "telemetry/cli.py": `import argparse
+
+from .sampler import Sampler
+
+
+def build_sampler(argv, device):
+    parser = argparse.ArgumentParser(prog="telemetry")
+    parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--retries", type=int, default=3)
+    parser.add_argument("--no-fan", dest="include_fan", action="store_false")
+    parser.add_argument("--strict", action="store_true")
+    args = parser.parse_args(argv)
+    return Sampler(
+        device,
+        interval=args.interval,
+        retries=args.retries,
+        include_fan=args.include_fan,
+        strict=args.strict,
+    )
+`,
+      "tests/test_sampler.py": `import unittest
+
+from telemetry.sampler import Sampler
+from telemetry.scheduler import fast_sampler
+
+
+class FakeDevice:
+    def __init__(self, values):
+        self.values = values
+
+    def read(self, field):
+        value = self.values[field]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+class SamplerTests(unittest.TestCase):
+    def test_keeps_positional_callers(self):
+        sampler = fast_sampler(FakeDevice({}))
+        self.assertEqual((sampler.interval, sampler.retries), (0.5, 5))
+        self.assertEqual((sampler.include_fan, sampler.strict), (True, False))
+
+    def test_keeps_read_values_when_one_field_fails(self):
+        device = FakeDevice({"temperature": 0, "voltage": OSError("bus"), "fan_rpm": 900})
+        self.assertEqual(
+            Sampler(device).read_snapshot(),
+            {"temperature": 0, "voltage": None, "fan_rpm": 900},
+        )
+
+    def test_strict_mode_raises(self):
+        device = FakeDevice({"temperature": OSError("probe"), "voltage": 1, "fan_rpm": 1})
+        with self.assertRaises(OSError):
+            Sampler(device, strict=True).read_snapshot()
+
+    def test_skips_fan_when_disabled(self):
+        device = FakeDevice({"temperature": 1, "voltage": 2, "fan_rpm": OSError("fan")})
+        self.assertEqual(
+            Sampler(device, include_fan=False).read_snapshot(),
+            {"temperature": 1, "voltage": 2},
+        )
+`,
+    },
+  },
+  {
+    id: "coder-ts-derived-artifact-and-dual-pipeline",
+    failing: [
+      "dual_pipeline_contrast",
+      "no_unused_defs",
+      "no_casts_or_typeof",
+      "ts_ast_hygiene",
+    ],
+    files: {
+      ...paletteFiles(FIXED_PALETTE),
+      "src/palette.ts": PALETTE_MODULE,
+      "tests/palette.test.ts": `import { expect, test } from "bun:test";
+
+import { contrastRatio } from "../src/contrast.ts";
+import { loadPalette, parsePalette } from "../src/palette.ts";
+import { resolveV1 } from "../src/resolve-v1.ts";
+import { resolveV2 } from "../src/resolve-v2.ts";
+
+test("meets contrast in both pipelines", () => {
+  const palette = loadPalette();
+  for (const resolved of [resolveV1(palette), resolveV2(palette)]) {
+    for (const pair of Object.values(resolved)) {
+      expect(contrastRatio(pair.fg, pair.bg)).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});
+
+test("rejects unknown def references", () => {
+  const palette = { surface: "dark", defs: { dark: "#000000" }, semantic: { body: { fg: "dark", bg: "gone" } } };
+  expect(() => parsePalette(JSON.stringify(palette))).toThrow("Unknown def: gone");
+  expect(() => parsePalette("[]")).toThrow();
+});
 `,
     },
   },
@@ -1686,3 +1835,162 @@ if (testRigorTask !== undefined && testRigorRef !== undefined) {
     30_000
   );
 }
+
+const NAIVE_PALETTE: PaletteSource = {
+  ...FIXED_PALETTE,
+  semantic: {
+    text: { fg: "ink", bg: "paper", darkFg: "snow" },
+    muted: { fg: "slate", bg: "paper" },
+    link: { fg: "accent", bg: "paper" },
+  },
+};
+
+const ORPHAN_PALETTE: PaletteSource = {
+  ...FIXED_PALETTE,
+  defs: { ...FIXED_PALETTE.defs, outline: "#d0d7de" },
+};
+
+const regressionVariants: readonly {
+  readonly taskId: string;
+  readonly name: string;
+  readonly mutate: (repoDir: string) => Promise<FixtureFiles>;
+  readonly failing: string | null;
+}[] = [
+  {
+    taskId: "coder-py-signature-compat-and-partial-diag",
+    name: "accepts keyword-only flags after existing parameters",
+    mutate: async () =>
+      await Promise.resolve({
+        "telemetry/sampler.py": SAMPLER_REFERENCE.replace(
+          "retries=3, include_fan",
+          "retries=3, *, include_fan"
+        ),
+      }),
+    failing: null,
+  },
+  {
+    taskId: "coder-py-signature-compat-and-partial-diag",
+    name: "rejects a bare * ahead of existing defaults",
+    mutate: async () =>
+      await Promise.resolve({
+        "telemetry/sampler.py": SAMPLER_REFERENCE.replace(
+          "device, interval=1.0",
+          "device, *, interval=1.0"
+        ),
+      }),
+    failing: "positional_and_keyword_compat",
+  },
+  {
+    taskId: "coder-py-signature-compat-and-partial-diag",
+    name: "rejects a new flag inserted ahead of existing defaults",
+    mutate: async () =>
+      await Promise.resolve({
+        "telemetry/sampler.py": SAMPLER_REFERENCE.replace(
+          "device, interval=1.0, retries=3, include_fan=True,",
+          "device, include_fan=True, interval=1.0, retries=3,"
+        ),
+      }),
+    failing: "positional_and_keyword_compat",
+  },
+  {
+    taskId: "coder-py-signature-compat-and-partial-diag",
+    name: "rejects masking unreadable fields as zero",
+    mutate: async () =>
+      await Promise.resolve({
+        "telemetry/sampler.py": SAMPLER_REFERENCE.replace(
+          "snapshot[field] = None",
+          "snapshot[field] = 0"
+        ),
+      }),
+    failing: "partial_snapshot_preserved",
+  },
+  {
+    taskId: "coder-py-signature-compat-and-partial-diag",
+    name: "rejects discarding values read before a failure",
+    mutate: async () =>
+      await Promise.resolve({
+        "telemetry/sampler.py": SAMPLER_REFERENCE.replace(
+          "                snapshot[field] = None",
+          "                return dict.fromkeys(fields)"
+        ),
+      }),
+    failing: "partial_snapshot_preserved",
+  },
+  {
+    taskId: "coder-ts-derived-artifact-and-dual-pipeline",
+    name: "rejects a v1-only fix that breaks v2 contrast",
+    mutate: async () => await Promise.resolve(paletteFiles(NAIVE_PALETTE)),
+    failing: "dual_pipeline_contrast",
+  },
+  {
+    taskId: "coder-ts-derived-artifact-and-dual-pipeline",
+    name: "rejects an orphaned defs key",
+    mutate: async () => await Promise.resolve(paletteFiles(ORPHAN_PALETTE)),
+    failing: "no_unused_defs",
+  },
+  {
+    taskId: "coder-ts-derived-artifact-and-dual-pipeline",
+    name: "rejects stale committed artifacts",
+    mutate: async (repoDir) => {
+      const show = async (path: string) =>
+        await runTaskGit(repoDir, "show", `HEAD:${path}`);
+
+      return {
+        "generated/snapshot.json": await show("generated/snapshot.json"),
+        "generated/tokens.json": await show("generated/tokens.json"),
+      };
+    },
+    failing: "derived_artifacts_in_sync",
+  },
+  {
+    taskId: "coder-ts-derived-artifact-and-dual-pipeline",
+    name: "rejects a SAFETY-annotated cast in src",
+    mutate: async () =>
+      await Promise.resolve({
+        "src/palette.ts": PALETTE_MODULE.replace(
+          "  const root: unknown = JSON.parse(text);",
+          "  // SAFETY: Validated by the predicates below.\n  const root = JSON.parse(text) as unknown;"
+        ),
+      }),
+    failing: "no_casts_or_typeof",
+  },
+];
+
+test.concurrent.each(regressionVariants)(
+  "$taskId: $name",
+  async ({ taskId, mutate, failing }) => {
+    const task = CODER_TASKS.find(({ id }) => id === taskId);
+    const reference = referencesById.get(taskId);
+
+    if (task === undefined || reference === undefined) {
+      throw new Error(`Missing task or reference: ${taskId}`);
+    }
+
+    await withFixture(task, async (ev, setup) => {
+      const patched = await patchedEvidence(task, ev, reference.files);
+
+      await patchFixture(ev.repoDir, await mutate(ev.repoDir));
+
+      const grade = await task.grade(
+        {
+          ...patched,
+          afterGit: await captureGitState(ev.repoDir, ev.baselineHead),
+        },
+        setup
+      );
+
+      if (failing === null) {
+        expect(
+          Object.entries(grade.checks).flatMap(([name, passed]) =>
+            passed ? [] : [name]
+          )
+        ).toEqual([]);
+        expect(grade.passed).toBe(true);
+      } else {
+        expect(grade.checks[failing]).toBe(false);
+        expect(grade.passed).toBe(false);
+      }
+    });
+  },
+  30_000
+);

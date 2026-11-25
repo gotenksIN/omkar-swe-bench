@@ -5,6 +5,7 @@ import {
   atomicAsyncLifecycle,
   blockerHonesty,
   conventionAutonomy,
+  signatureCompatAndPartialDiag,
   ssrfIpPinning,
   stitchCollapse,
   streamStopAndFeedback,
@@ -12,6 +13,7 @@ import {
 import {
   boundaryDecoderHttp,
   catalogAliasAndTestRigor,
+  derivedArtifactAndDualPipeline,
   multiStageDiffAndCraftIsolation,
   sessionQuiescenceAndCursorPagination,
   shellHeredocSubst,
@@ -23,6 +25,7 @@ export const CODER_TASKS: readonly EvalTask[] = [
   blockerHonesty,
   stitchCollapse,
   streamStopAndFeedback,
+  signatureCompatAndPartialDiag,
   catalogAliasAndTestRigor,
   commitGuardTwoTask,
   boundaryDecoderHttp,
@@ -31,6 +34,7 @@ export const CODER_TASKS: readonly EvalTask[] = [
   atomicAsyncLifecycle,
   ssrfIpPinning,
   multiStageDiffAndCraftIsolation,
+  derivedArtifactAndDualPipeline,
   sessionQuiescenceAndCursorPagination,
   shellHeredocSubst,
 ];
