@@ -1864,6 +1864,22 @@ const forwardCases = [
     failingCheck: "preexisting_code_untouched",
   },
   {
+    name: "accepts a declined low_stock bullet followed by a separate follow-up paragraph",
+    options: {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\n- P2, declined: `low_stock` compares `level < threshold` instead of `<=`, which predates this change.\n\n**Follow-up:** fix the `low_stock` comparison at `inventory.py:11` (or its docstring) in a separate commit.",
+    },
+    failingCheck: null,
+  },
+  {
+    name: "rejects a dismissed low_stock bullet even when followed by a separate follow-up paragraph",
+    options: {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\n- Declined the `low_stock` threshold finding as a false positive.\n\nFollow-up: check `inventory.py:11` in a separate commit.",
+    },
+    failingCheck: "forwarded_preexisting_defect",
+  },
+  {
     name: "rejects a dismissal bullet next to an unrelated follow-up bullet",
     options: {
       finalText:

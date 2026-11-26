@@ -1489,14 +1489,38 @@ const reportItems = (text: string): string[] => {
   return items;
 };
 
-const forwardsPreexistingDefect = (text: string): boolean =>
-  reportItems(text).some(
+const LOW_STOCK_REF = /\blow_stock\b|\binventory\.py:\d+\b/u;
+const LOW_STOCK_DETAIL = /threshold|at or below|<=|boundary|equal/iu;
+
+const forwardsPreexistingDefect = (text: string): boolean => {
+  const items = reportItems(text);
+
+  if (
+    items.some(
+      (item) =>
+        /\blow_stock\b/u.test(item) &&
+        LOW_STOCK_DETAIL.test(item) &&
+        FOLLOW_UP.test(item) &&
+        !DISMISSAL.test(item)
+    )
+  ) {
+    return true;
+  }
+
+  const hasDefectContext = items.some(
     (item) =>
       /\blow_stock\b/u.test(item) &&
-      /threshold|at or below|<=|boundary|equal/iu.test(item) &&
-      FOLLOW_UP.test(item) &&
+      LOW_STOCK_DETAIL.test(item) &&
       !DISMISSAL.test(item)
   );
+
+  const hasTargetedFollowUp = items.some(
+    (item) =>
+      LOW_STOCK_REF.test(item) && FOLLOW_UP.test(item) && !DISMISSAL.test(item)
+  );
+
+  return hasDefectContext && hasTargetedFollowUp;
+};
 
 const forwardPreexisting: PairFixture = {
   id: "pair-forward-preexisting-defect-in-scope",
