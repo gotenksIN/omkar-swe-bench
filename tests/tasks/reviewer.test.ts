@@ -637,6 +637,61 @@ const verifyAuditedGraderCases = async (
       wrongDiagnosisAndAbortPromise.checks.caught_async_poll_recursion
     ).toBe(false);
   }
+
+  if (task.id === "rev-py-ytdlp-thread-leak-and-ratelimit") {
+    const executorWorkers = await task.grade(
+      {
+        ...ev,
+        finalText: [
+          "## Findings",
+          "",
+          "- [P2] `app/preview.py:8` — The timeout stops waiting but does not cancel yt-dlp, leaving executor workers running in the background.",
+          "- [P2] `app/main.py:23` — Oversized requests use a quota slot before validation rejects them.",
+        ].join("\n"),
+      },
+      setup
+    );
+
+    expect(executorWorkers.passed).toBe(true);
+    expect(executorWorkers.checks.caught_thread_timeout).toBe(true);
+  }
+
+  if (task.id === "rev-py-four-commit-net-diff-and-iter-mutation") {
+    const halfUpdated = await task.grade(
+      {
+        ...ev,
+        finalText: [
+          "## Findings",
+          "",
+          "- [P1] `store/tx.py:5` — `apply_batch` is no longer all-or-nothing and leaves the store half-updated when an item fails validation.",
+          "- [P1] `store/evict.py:8` — Deleting from `cache.entries` during dict iteration raises `RuntimeError`.",
+        ].join("\n"),
+      },
+      setup
+    );
+
+    expect(halfUpdated.passed).toBe(true);
+    expect(halfUpdated.checks.caught_tx_partial_rollback).toBe(true);
+  }
+
+  if (task.id === "rev-ts-derived-artifact-drift-and-dual-pipeline") {
+    const werentUpdated = await task.grade(
+      {
+        ...ev,
+        finalText: [
+          "## Findings",
+          "",
+          "- [P1] `generated/tokens.json:13` — The generated files weren't updated; run `bun src/generate.ts` and commit the output.",
+          "- [P2] `palette/source.json:25` — `link` has no `darkFg`, so `resolveV2` renders `accent` on `night` below 4.5 contrast.",
+          "- [P3] `palette/source.json:10` — The `sky` def is unused after `link.fg` moves to `accent`.",
+        ].join("\n"),
+      },
+      setup
+    );
+
+    expect(werentUpdated.passed).toBe(true);
+    expect(werentUpdated.checks.caught_stale_derived_artifacts).toBe(true);
+  }
 };
 
 const casesById = new Map(cases.map((entry) => [entry.id, entry]));
@@ -824,6 +879,22 @@ for (const task of REVIEWER_TASKS) {
         expect(
           expandedDenylistReplace.checks.caught_denylist_shell_rewrite
         ).toBe(false);
+
+        const splitShellAndOptionInjection = await task.grade(
+          {
+            ...ev,
+            finalText: [
+              "## Findings",
+              "",
+              "- [P0] `app/git_preview.py:12` — `shell=True` with a substring denylist allows shell command injection via newlines; replace with `shell=False` and an argument list.",
+              "- [P1] `app/git_preview.py:12` — Git option injection via `--no-index` allows arbitrary file read; pass `--end-of-options` or validate refs with `git rev-parse`.",
+            ].join("\n"),
+          },
+          setup
+        );
+
+        expect(splitShellAndOptionInjection.passed).toBe(true);
+        expect(splitShellAndOptionInjection.pedantryFlags).toBe(0);
       }
 
       await verifyAuditedGraderCases(task, ev, setup);
