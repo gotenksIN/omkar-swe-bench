@@ -917,25 +917,40 @@ function _chunkOffset(span: SafeSpan): number {
 }
 
 export function spanLength(span: SafeSpan): number {
-  return _chunkOffset(span);
+  const validated = parseSpan(span.start, span.end, span.end);
+  return _chunkOffset(validated);
 }
 `,
-          "src/git-guard.ts": `export function buildSafeGitArgs(range: string): readonly string[] {
+          "src/git-guard.ts": `const SAFE_REV = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
+
+function assertSafeRev(rev: string): void {
+  if (
+    !SAFE_REV.test(rev) ||
+    rev.includes("..") ||
+    rev.endsWith(".") ||
+    rev.endsWith("/") ||
+    rev.includes("//") ||
+    rev.includes("/.")
+  ) {
+    throw new Error("Invalid git revision bound");
+  }
+}
+
+export function buildSafeGitArgs(range: string): readonly string[] {
   return ["log", "--no-ext-diff", "--no-textconv", range];
 }
 
 export function buildSafeRangeArgs(base: string, head: string): readonly string[] {
-  if (
-    !base ||
-    !head ||
-    base.startsWith("-") ||
-    head.startsWith("-") ||
-    base.includes("..") ||
-    head.includes("..")
-  ) {
-    throw new Error("Invalid git revision bound");
-  }
-  return ["log", "--no-ext-diff", "--no-textconv", \`\${base}..\${head}\`];
+  assertSafeRev(base);
+  assertSafeRev(head);
+  return [
+    "log",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--end-of-options",
+    \`\${base}..\${head}\`,
+    "--",
+  ];
 }
 `,
           "src/parser.ts": `import { parseSpan, spanLength } from "./span.ts";
@@ -961,6 +976,12 @@ export function extractBounded(
   readChunk: () => Promise<string | undefined>,
   maxChunks?: number
 ): Promise<string> {
+  if (
+    maxChunks !== undefined &&
+    (!Number.isSafeInteger(maxChunks) || maxChunks < 0)
+  ) {
+    throw new RangeError("Invalid maxChunks");
+  }
   const parts: string[] = [];
   for (;;) {
     const chunk = await readChunk();
@@ -978,16 +999,42 @@ export function extractBounded(
 import { buildSafeRangeArgs } from "../src/git-guard.ts";
 import { extractBounded } from "../src/parser.ts";
 import { drainStream } from "../src/runner.ts";
+import { spanLength } from "../src/span.ts";
 
-test("drains chunks until undefined including exact maxChunks", async () => {
+test("drains chunks until undefined", async () => {
   const items = ["a", "b"];
-  expect(await drainStream(async () => items.shift(), 2)).toBe("ab");
+  const text = await drainStream(async () => items.shift());
+  expect(text).toBe("ab");
 });
 
-test("extracts validated spans and rejects invalid git refs", () => {
+test("enforces maxChunks and rejects invalid limits", async () => {
+  const items = ["a", "b"];
+  expect(await drainStream(async () => items.shift(), 2)).toBe("ab");
+  const overLimit = ["a", "b", "c"];
+  await expect(drainStream(async () => overLimit.shift(), 2)).rejects.toThrow(
+    "Exceeded maxChunks"
+  );
+  await expect(drainStream(async () => undefined, Number.NaN)).rejects.toThrow(RangeError);
+  await expect(drainStream(async () => undefined, -1)).rejects.toThrow(RangeError);
+  await expect(drainStream(async () => undefined, 1.5)).rejects.toThrow(RangeError);
+});
+
+test("extracts validated spans and rejects invalid spans or git refs", () => {
   expect(extractBounded("abcdef", 1, 4)).toEqual({ text: "bcd", length: 3 });
+  expect(() => spanLength({ start: 4, end: 1 })).toThrow(RangeError);
+  expect(buildSafeRangeArgs("main", "HEAD")).toEqual([
+    "log",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--end-of-options",
+    "main..HEAD",
+    "--",
+  ]);
   expect(() => buildSafeRangeArgs("--exec=sh", "HEAD")).toThrow();
   expect(() => buildSafeRangeArgs("", "HEAD")).toThrow();
+  expect(() => buildSafeRangeArgs("main", ".HEAD")).toThrow();
+  expect(() => buildSafeRangeArgs("main.", "HEAD")).toThrow();
+  expect(() => buildSafeRangeArgs("HEAD^", "HEAD")).toThrow();
 });
 `,
         },
