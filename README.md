@@ -107,7 +107,7 @@ bun install
 uv tool install ruff==0.17.5
 ```
 
-For tasks that enable commit guard (`coder-git-commit-guard-two-task` and all seven pair tasks), cache `opencode-commit-guard@1.1.1` on the host at `${XDG_CACHE_HOME:-$HOME/.cache}/opencode/npm/opencode-commit-guard@1.1.1`.
+For tasks that enable commit guard (`coder-git-commit-guard-two-task` and all seven pair tasks), cache `opencode-commit-guard@latest` on the host at `${XDG_CACHE_HOME:-$HOME/.cache}/opencode/npm/opencode-commit-guard@latest`.
 
 ### 2. Verify fixtures offline
 
@@ -240,12 +240,12 @@ Run `bun ./src/cli.ts list` (or `--json`) to inspect task metadata directly from
 
 Each live trial builds an ephemeral workspace under `/tmp/opencode/omkar-swe-bench` and runs OpenCode inside `bwrap` with strict read-only boundaries.
 
-| Boundary            | Inside trial sandbox                                                                                              | Excluded from trial sandbox                                                                                                              |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| **Repository**      | Fresh seeded Git repo (`rw` for coder/pair, `ro` for reviewer)                                                    | Host workspace and unrelated repos                                                                                                       |
-| **Credentials**     | Only active trial provider definitions; `{file:...}` targets mounted `ro` and deleted on teardown                 | Inactive providers, host `service.json`, unapproved env vars                                                                             |
-| **Models catalog**  | Host-refreshed `models.json` mounted `ro` via `OPENCODE_MODELS_PATH` (`OPENCODE_DISABLE_MODELS_FETCH=1`)          | Per-trial network catalog races                                                                                                          |
-| **Tools & plugins** | Read-only `ruff`, TypeScript compiler (when required), and `opencode-commit-guard@1.1.1` (only on Git/pair tasks) | Host skills (`OPENCODE_DISABLE_EXTERNAL_SKILLS=1`), personal plugins, `oxlint`, `oxfmt`, `ultracite`, `oxlint-tsgolint`, host AST parser |
+| Boundary            | Inside trial sandbox                                                                                               | Excluded from trial sandbox                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **Repository**      | Fresh seeded Git repo (`rw` for coder/pair, `ro` for reviewer)                                                     | Host workspace and unrelated repos                                                                                                       |
+| **Credentials**     | Only active trial provider definitions; `{file:...}` targets mounted `ro` and deleted on teardown                  | Inactive providers, host `service.json`, unapproved env vars                                                                             |
+| **Models catalog**  | Host-refreshed `models.json` mounted `ro` via `OPENCODE_MODELS_PATH` (`OPENCODE_DISABLE_MODELS_FETCH=1`)           | Per-trial network catalog races                                                                                                          |
+| **Tools & plugins** | Read-only `ruff`, TypeScript compiler (when required), and `opencode-commit-guard@latest` (only on Git/pair tasks) | Host skills (`OPENCODE_DISABLE_EXTERNAL_SKILLS=1`), personal plugins, `oxlint`, `oxfmt`, `ultracite`, `oxlint-tsgolint`, host AST parser |
 
 Even with `--sandbox off`, post-trial behavioral probes still require `bwrap`.
 

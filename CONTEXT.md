@@ -25,7 +25,7 @@ Before live runs, refresh the `models.opencode.ai` v2 catalog once on the host i
 Deny `external_directory:*` across all roles.
 In both standalone reviewer and writable `pair` trials, route reviewer `git diff` and `git log` commands through `ask` and validate them with the strict AST allowlist (`isSafeReviewerShellCommand` / `isSafePairReviewerShellCommand`) so unknown flags, command chaining, and shell redirections cannot run.
 Use `plugins: []` for the 34 tasks without commit guard.
-Enable only `opencode-commit-guard@1.1.1` on the signed Git coder task and the seven pair tasks.
+Enable only `opencode-commit-guard@latest` on the signed Git coder task and the seven pair tasks.
 Keep the harness's Oxlint packages, `.oxlintrc.json`, and `tools/oxlint/anti-slop` outside trial sandboxes.
 Seed task-specific coding instructions as prose where the task needs them.
 

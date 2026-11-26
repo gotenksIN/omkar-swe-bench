@@ -12,12 +12,13 @@ import nodePath from "node:path";
 
 import { runCli } from "../../src/cli.ts";
 import { readResultsJson } from "../../src/report/markdown.ts";
+import { COMMIT_GUARD_PACKAGE } from "../../src/sandbox/tools.ts";
 import { tasksForPhase } from "../../src/tasks/index.ts";
 import { parseJsoncObject } from "../../src/util/json.ts";
 
 const coderModel = "fixture-coder/synthetic-root";
 const reviewerModel = "fixture-reviewer/synthetic-review";
-const commitGuard = "opencode-commit-guard@1.1.1";
+const commitGuard = COMMIT_GUARD_PACKAGE;
 let directory: string;
 const previousXdg = new Map<string, string | undefined>();
 let warnSpy: { mockRestore: () => void } | undefined;

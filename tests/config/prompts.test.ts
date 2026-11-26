@@ -24,6 +24,7 @@ import {
   buildTrialConfig,
   writeTrialConfig,
 } from "../../src/config/prompts.ts";
+import { COMMIT_GUARD_PACKAGE } from "../../src/sandbox/tools.ts";
 import { parseJsoncObject } from "../../src/util/json.ts";
 
 const globMatches = (pattern: string, value: string): boolean => {
@@ -101,7 +102,7 @@ for (const role of ["coder", "code-reviewer", "pair"] as const) {
     expect(config.plugins).toEqual([]);
     expect(
       buildTrialConfig({ role, needsCommitGuard: true }).config.plugins
-    ).toEqual(["opencode-commit-guard@1.1.1"]);
+    ).toEqual([COMMIT_GUARD_PACKAGE]);
     expect(reviewer.mode).toBe(role === "code-reviewer" ? "all" : "subagent");
     expect(reviewer.system).toContain("## Findings");
     expect(reviewer.system).toContain("No actionable findings.");

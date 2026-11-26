@@ -41,7 +41,7 @@ const toolNames = [
   "ssh-keygen",
 ];
 
-export const COMMIT_GUARD_PACKAGE = "opencode-commit-guard@1.1.1";
+export const COMMIT_GUARD_PACKAGE = "opencode-commit-guard@latest";
 
 export const FORBIDDEN_HARNESS_MOUNT =
   /(?:^|\/)(?:oxlint|oxlint-tsgolint|oxfmt|ultracite|oxc-parser|@oxlint|@oxlint-tsgolint|@oxfmt|@oxc-parser|@oxc-project|anti-slop|oxlint\.config\.[cm]?[jt]s|oxfmt\.config\.[cm]?[jt]s|\.oxlintrc\.jsonc?|\.oxfmtrc\.jsonc?)(?:\/|$)/u;

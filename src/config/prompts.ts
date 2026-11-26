@@ -3,6 +3,7 @@ import nodePath from "node:path";
 
 import type { PermissionRule } from "@opencode/client";
 
+import { COMMIT_GUARD_PACKAGE } from "../sandbox/tools.ts";
 import { ensureDir0700, writePrivateFile0600 } from "../util/fs.ts";
 import {
   isJsonArray,
@@ -260,7 +261,7 @@ export const buildTrialConfig = ({
       snapshots: false,
       warming: false,
       experimental: { subagent_depth: role === "pair" ? 2 : 1 },
-      plugins: needsCommitGuard ? ["opencode-commit-guard@1.1.1"] : [],
+      plugins: needsCommitGuard ? [COMMIT_GUARD_PACKAGE] : [],
       agents: {
         coder: {
           description:
