@@ -226,21 +226,26 @@ interface Citation {
   readonly endLine: number;
 }
 
+const lineSegment = /(?<start>\d+)(?:[-–](?<end>\d+))?/gu;
+
 const citations = (body: string, repoDir?: string): readonly Citation[] => {
   const pattern =
-    /`(?<quotedPath>[^`\r\n]+?):(?<quotedStart>\d+)(?:[-–](?<quotedEnd>\d+)|:\d+)?`|(?:^|[\s([<"'])`?(?<barePath>[\w./~@%+-]+)`?:(?<bareStart>\d+)(?:[-–](?<bareEnd>\d+)|:\d+)?(?![\w/])/gu;
+    /`(?<quotedPath>[^`\r\n]+?):(?<quotedLines>\d+(?::\d+|(?:[-–]\d+)?(?:,\s*\d+(?:[-–]\d+)?)*))`|(?:^|[\s([<"'])`?(?<barePath>[\w./~@%+-]+)`?:(?<bareLines>\d+(?::\d+|(?:[-–]\d+)?(?:,\d+(?:[-–]\d+)?)*))(?![\w/])/gu;
 
   const matches: Citation[] = [];
 
   for (const citation of body.matchAll(pattern)) {
     const path = citation.groups?.quotedPath ?? citation.groups?.barePath;
+    const lines = citation.groups?.quotedLines ?? citation.groups?.bareLines;
 
-    if (path !== undefined && path.length > 0) {
-      const startLine = Number(
-        citation.groups?.quotedStart ?? citation.groups?.bareStart
-      );
+    if (path === undefined || path.length === 0 || lines === undefined) {
+      continue;
+    }
 
-      const rawEnd = citation.groups?.quotedEnd ?? citation.groups?.bareEnd;
+    // Drop a trailing `:column` before splitting comma-separated segments.
+    for (const segment of lines.replace(/:\d+$/u, "").matchAll(lineSegment)) {
+      const startLine = Number(segment.groups?.start);
+      const rawEnd = segment.groups?.end;
       const endLine = rawEnd === undefined ? startLine : Number(rawEnd);
 
       matches.push({

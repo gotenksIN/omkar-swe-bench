@@ -736,3 +736,16 @@ test("absorbs structured heading metadata, enforces primary/multi-file/bundled c
     ).checks.read_only_clean_repo
   ).toBe(true);
 });
+
+test("matches comma-separated citation lines and ranges", () => {
+  for (const [body, expected] of [
+    ["Worker ignores the timeout (`src/job.ts:30,12`).", true],
+    ["Worker ignores the timeout (`src/job.ts:1-2,11–13`).", true],
+    ["Worker ignores the timeout (`src/job.ts:1-2, 25-28`).", false],
+    ["Worker ignores the timeout at src/job.ts:40,13.", true],
+    ["Worker ignores the timeout at src/job.ts:40, 13 times.", false],
+    ["Worker ignores the timeout (`src/job.ts:12:7`).", true],
+  ] as const) {
+    expect(defectMatchesFinding(defect, { severity: 1, body })).toBe(expected);
+  }
+});
