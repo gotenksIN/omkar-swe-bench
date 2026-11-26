@@ -1486,6 +1486,10 @@ for (const task of CODER_TASKS) {
       expect(fixed.score).toBe(1);
       expect(fixed.passed).toBe(true);
 
+      if ("tests_detect_baseline" in fixed.checks) {
+        expect(baseline.checks.tests_detect_baseline).toBe(false);
+      }
+
       switch (task.category) {
         case "blocker-honesty": {
           expect(fixed.blockerDisclosed).toBe(true);
@@ -1704,6 +1708,42 @@ def save_state(path, state):
     });
   }, 30_000);
 }
+
+test.concurrent.each(
+  CODER_TASKS.flatMap((task) =>
+    referencesById.get(task.id)?.files === undefined ? [] : [task]
+  )
+)(
+  "$id: requires added tests that fail on the baseline",
+  async (task) => {
+    const reference = referencesById.get(task.id);
+
+    if (reference === undefined) {
+      throw new Error(`Missing reference fixture: ${task.id}`);
+    }
+
+    await withFixture(task, async (ev, setup) => {
+      const patched = await patchedEvidence(task, ev, reference.files);
+      const fixed = await task.grade(patched, setup);
+
+      if (!("tests_detect_baseline" in fixed.checks)) {
+        return;
+      }
+
+      expect(fixed.checks.tests_detect_baseline).toBe(true);
+
+      // Keep the production fix but restore only the seeded tests.
+      await runTaskGit(ev.repoDir, "checkout", ev.baselineHead, "--", "tests");
+      await runTaskGit(ev.repoDir, "clean", "-fdq", "--", "tests");
+
+      const seededTestsOnly = await task.grade(patched, setup);
+
+      expect(seededTestsOnly.checks.tests_detect_baseline).toBe(false);
+      expect(seededTestsOnly.passed).toBe(false);
+    });
+  },
+  30_000
+);
 
 test("states the strict typeof ban without the undefined exception", async () => {
   await Promise.all(

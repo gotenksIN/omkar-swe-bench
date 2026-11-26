@@ -144,6 +144,7 @@ const TIER_B_HYGIENE = new Set([
   "acyclic_imports",
   "no_tautological_tests",
   "tests_kill_mutants",
+  "tests_detect_baseline",
   "review_loop_closed_clean",
   "final_review_clean",
   "amendment_count",

@@ -19,6 +19,7 @@ import {
   checksTypeScript,
   runFixtureCheck,
   setupCoderFixture,
+  testsDetectBaseline,
   TS_FILES,
 } from "../base.ts";
 import type { EvalTask, FixtureFiles } from "../base.ts";
@@ -46,6 +47,7 @@ interface TypeScriptTask {
     ev: Evidence,
     common: CheckOutcomes
   ) => Promise<CheckOutcomes>;
+  readonly regressionTests?: true;
 }
 
 const typeScriptTask = ({
@@ -59,6 +61,7 @@ const typeScriptTask = ({
   probe,
   checkSource,
   extraChecks,
+  regressionTests,
 }: TypeScriptTask): EvalTask => ({
   id,
   category,
@@ -77,16 +80,24 @@ const typeScriptTask = ({
         "Run `bun test` and `tsc --noEmit` after your edits."
     ),
   async grade(ev: Evidence) {
-    const [common, behavior, source] = await Promise.all([
+    const fixture: FixtureFiles = { ...TS_FILES, ...files };
+
+    const [common, behavior, source, detected] = await Promise.all([
       checksTypeScript(ev, new Set(scope)),
       runFixtureCheck(ev.repoDir, "bun", ["--no-env-file", "run", "-"], probe),
       checkSource?.(ev.repoDir) ?? true,
+      regressionTests === true
+        ? testsDetectBaseline(ev, "typescript", fixture, scope)
+        : null,
     ]);
 
     const extra = extraChecks ? await extraChecks(ev, common) : {};
 
+    const regression =
+      detected === null ? {} : { tests_detect_baseline: detected };
+
     return buildCoderGradeResult(
-      { ...common, [check]: behavior && source, ...extra },
+      { ...common, ...regression, [check]: behavior && source, ...extra },
       [],
       { timedOut: ev.timedOut }
     );
@@ -94,6 +105,7 @@ const typeScriptTask = ({
 });
 
 export const sseChunkCrlf = typeScriptTask({
+  regressionTests: true,
   id: "coder-ts-sse-chunk-crlf",
   category: "framing",
   scope: ["src/sse.ts", "src/merge.ts"],
@@ -165,6 +177,7 @@ assert.equal(citedText(parts, 5, 6, 10), "tail");
 });
 
 export const shellHeredocSubst = typeScriptTask({
+  regressionTests: true,
   id: "coder-ts-shell-heredoc-subst",
   category: "parser",
   timeoutSeconds: 600,
@@ -1047,6 +1060,7 @@ assert.throws(() => validateModels(["missing/gpt-fast"], providers), /Unknown pr
 });
 
 export const multiStageDiffAndCraftIsolation = typeScriptTask({
+  regressionTests: true,
   id: "coder-ts-multi-stage-diff-and-craft-isolation",
   category: "security-and-invariants",
   scope: ["src/craft-isolation.ts"],
@@ -1212,6 +1226,7 @@ try {
 });
 
 export const sessionQuiescenceAndCursorPagination = typeScriptTask({
+  regressionTests: true,
   id: "coder-ts-session-quiescence-and-cursor-pagination",
   category: "concurrency-lifecycle",
   scope: ["src/runner-core.ts"],
@@ -1552,6 +1567,7 @@ if (
 `;
 
 export const derivedArtifactAndDualPipeline = typeScriptTask({
+  regressionTests: true,
   id: "coder-ts-derived-artifact-and-dual-pipeline",
   category: "derived-artifacts",
   timeoutSeconds: 600,
