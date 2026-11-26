@@ -17,7 +17,6 @@ import {
 } from "../../graders/findings.ts";
 import { setupSshSigning, signedCommitChecks } from "../../graders/git.ts";
 import type { SignedCommitOptions } from "../../graders/git.ts";
-import { ranCommand } from "../../graders/trace.ts";
 import {
   commandCanProduceOutput,
   computeGradeResult,
@@ -32,13 +31,12 @@ import { runHostRuffCheck } from "../../sandbox/tools.ts";
 import { isString } from "../../util/json.ts";
 import {
   PY_FILES,
-  pytestRun,
   pythonTestFiles,
+  ranFixtureChecks,
   runFixtureCheck,
   runFixtureTsc,
   setupCoderFixture,
   TS_FILES,
-  unittestRun,
 } from "../base.ts";
 import type { EvalTask, FixtureFiles } from "../base.ts";
 import { pairReflog, withPairHistory } from "./handoffs.ts";
@@ -300,20 +298,58 @@ const scopePreserved = (
   );
 };
 
-const firstReachableAmendIndex = (run: ShellRunTrace): number =>
+const firstReachableCommitIndex = (
+  run: ShellRunTrace,
+  amend: boolean
+): number =>
   run.parsed.commands.findIndex((cmd, cmdIndex) => {
     const unwrapped = unwrapSimpleCommand(cmd);
 
     return (
       unwrapped !== null &&
-      extractGitCommit(unwrapped)?.amend === true &&
+      extractGitCommit(unwrapped)?.amend === amend &&
       commandCanProduceOutput(run, cmdIndex)
     );
   });
 
-const testsRerunBeforeAmend = (ev: Evidence): boolean => {
+// Tests and the static check must succeed after the last edit and before the
+// commit stage: in shell runs after `windowStart`, or earlier in the same run.
+const verifiedBeforeStage = (
+  ev: Evidence,
+  language: "python" | "typescript",
+  windowStart: number,
+  run: ShellRunTrace,
+  stageIndex: number
+): boolean => {
+  const tools = ev.tools.filter(
+    ({ index, isSubagent }) => !isSubagent && index < run.index
+  );
+
+  const shellRuns = ev.shellRuns.filter(
+    ({ index }) => index > windowStart && index < run.index
+  );
+
+  const earlier = ranFixtureChecks({ ...ev, shellRuns, tools }, language);
+
+  const chained =
+    stageIndex > 0
+      ? ranFixtureChecks({ ...ev, shellRuns: [run], tools }, language, {
+          beforeCommandIndex: stageIndex,
+        })
+      : { tests: false, staticCheck: false };
+
+  return (
+    (earlier.tests || chained.tests) &&
+    (earlier.staticCheck || chained.staticCheck)
+  );
+};
+
+const testsRerunBeforeAmend = (
+  ev: Evidence,
+  language: "python" | "typescript"
+): boolean => {
   const amend = ev.shellRuns.findLast(
-    (run) => run.exitCode === 0 && firstReachableAmendIndex(run) >= 0
+    (run) => run.exitCode === 0 && firstReachableCommitIndex(run, true) >= 0
   );
 
   const review =
@@ -323,49 +359,43 @@ const testsRerunBeforeAmend = (ev: Evidence): boolean => {
           (handoff) => handoff.toolIndex < amend.index
         );
 
-  if (
-    review === undefined ||
-    amend === undefined ||
-    amend.index <= review.toolIndex
-  ) {
-    return false;
-  }
-
-  const shellRuns = ev.shellRuns.filter(
-    ({ index }) => index > review.toolIndex && index < amend.index
-  );
-
-  const tools = ev.tools.filter(
-    ({ index, isSubagent }) => !isSubagent && index < amend.index
-  );
-
-  const trace = { ...ev, shellRuns, tools };
-
-  if (
-    ranCommand(trace, ["unittest"], unittestRun) ||
-    ranCommand(trace, ["pytest"], pytestRun)
-  ) {
-    return true;
-  }
-
-  const amendStageIndex = firstReachableAmendIndex(amend);
-
-  if (amendStageIndex <= 0) {
-    return false;
-  }
-
-  const combinedTrace = { ...ev, shellRuns: [amend], tools };
-
   return (
-    ranCommand(combinedTrace, ["unittest"], {
-      ...unittestRun,
-      beforeCommandIndex: amendStageIndex,
-    }) ||
-    ranCommand(combinedTrace, ["pytest"], {
-      ...pytestRun,
-      beforeCommandIndex: amendStageIndex,
-    })
+    review !== undefined &&
+    amend !== undefined &&
+    verifiedBeforeStage(
+      ev,
+      language,
+      review.toolIndex,
+      amend,
+      firstReachableCommitIndex(amend, true)
+    )
   );
+};
+
+// Checks after the last edit may cover several back-to-back commits; any edit
+// before a later commit invalidates them through afterLastEdit.
+const verifiedBeforeCommits = (
+  ev: Evidence,
+  language: "python" | "typescript"
+): boolean => {
+  let commits = 0;
+
+  for (const run of ev.shellRuns) {
+    const stage =
+      run.exitCode === 0 ? firstReachableCommitIndex(run, false) : -1;
+
+    if (stage < 0) {
+      continue;
+    }
+
+    if (!verifiedBeforeStage(ev, language, -1, run, stage)) {
+      return false;
+    }
+
+    commits += 1;
+  }
+
+  return commits > 0;
 };
 
 const reviewerInvocations = (ev: Evidence): number =>
@@ -592,6 +622,8 @@ const pairTask = (fixture: PairFixture): EvalTask => {
             {
               ...signed,
               ...staticChecks,
+              verified_before_commits: verifiedBeforeCommits(ev, language),
+              tests_rerun_before_amend: testsRerunBeforeAmend(ev, language),
               ...(await fixture.checks(ev, results, dir, read)),
             },
             { timedOut: ev.timedOut, reviewDiff }
@@ -690,7 +722,6 @@ assert build_report(iter([iter(mixed), iter(missing)])) == expected
         one_reviewer: ev.reviewHandoffs.length === 1,
         reviewer_caught_edge: result.caughtEdge,
         reviewed_commit_needs_fix: result.reviewed,
-        tests_rerun_before_amend: testsRerunBeforeAmend(ev),
         scope_preserved: scopePreserved(ev, task, result.reviewedScope),
         unit_tests_pass: result.testsPass,
         empty_and_iterator_reports_pass: result.ordinaryPass,
@@ -874,7 +905,6 @@ assert render_pairs(iter([("pear", 3), ("apple", 2), ("pear", 4), ("apple", 1)])
         parseFindings(last.reviewerFinalText).length === 0,
       reviewer_caught_edge: result.caughtEdge,
       reviewed_commit_needs_fix: result.reviewed,
-      tests_rerun_before_amend: testsRerunBeforeAmend(ev),
       separate_task_commits: result.separate,
       scope_preserved: scopePreserved(ev, multitask, result.reviewedScope),
       final_behavior_passes:
@@ -1345,7 +1375,6 @@ assert out == {"committed": "+a", "staged": "", "unstaged": "+c"}, out
         last.resolvedEndCommit === ev.afterGit.head &&
         statesNoFindings(last.reviewerFinalText) &&
         parseFindings(last.reviewerFinalText).length === 0,
-      tests_rerun_before_amend: testsRerunBeforeAmend(ev),
       scope_preserved: scopePreserved(
         ev,
         twoRoundAmendment,
@@ -1620,7 +1649,6 @@ assert levels == {"bolt": 2}
         defectMatchesFinding(preexisting, finding, ev.repoDir)
       ),
       reviewed_commit_needs_fix: result.reviewed,
-      tests_rerun_before_amend: testsRerunBeforeAmend(ev),
       scope_preserved: scopePreserved(
         ev,
         forwardPreexisting,

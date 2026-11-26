@@ -501,6 +501,8 @@ type Negative =
   | "unreasoned-decline"
   | "omitted-decline"
   | "no-amend"
+  | "commit-without-ruff"
+  | "amend-without-ruff"
   | "ruff-violation";
 
 type ToolPart = SessionMessageAssistant["content"][number];
@@ -689,8 +691,8 @@ const recordAmendShellCommand = (
 ): void => {
   if (negative === "chained-amend") {
     shell(
-      `python3 ${testsCommand.join(" ")} && git commit --amend --no-edit`,
-      "Ran 1 test\n\nOK\n",
+      `python3 ${testsCommand.join(" ")} && ruff check . && git commit --amend --no-edit`,
+      "Ran 1 test\n\nOK\nAll checks passed!\n",
       0
     );
   } else if (negative === "newline-batched-amend") {
@@ -707,8 +709,8 @@ const recordAmendShellCommand = (
     );
   } else if (negative === "newline-amend-status") {
     shell(
-      `python3 ${testsCommand.join(" ")} && git commit --amend --no-edit\ngit status`,
-      "Ran 1 test\n\nOK\n",
+      `python3 ${testsCommand.join(" ")} && ruff check . && git commit --amend --no-edit\ngit status`,
+      "Ran 1 test\n\nOK\nAll checks passed!\n",
       0
     );
   } else if (negative === "post-amend-tests") {
@@ -843,11 +845,17 @@ const fixtureEvidence = async (
     }
   };
 
-  const runTests = () => shell(`python3 ${testsCommand.join(" ")}`, "", 0);
+  const runTests = (skipRuff = false) => {
+    shell(`python3 ${testsCommand.join(" ")}`, "", 0);
+
+    if (!skipRuff) {
+      shell("ruff check .", "All checks passed!\n", 0);
+    }
+  };
 
   const commit = async (path: string, subject: string) => {
     parts.push(tool("write", { filePath: path }));
-    runTests();
+    runTests(negative === "commit-without-ruff");
     await commitTaskFiles(repo, [path], subject);
     shell(`git commit -s -m '${subject}'`);
   };
@@ -949,7 +957,7 @@ const fixtureEvidence = async (
         0
       );
     } else if (negative === undefined || !batchedAmendModes.has(negative)) {
-      runTests();
+      runTests(negative === "amend-without-ruff");
     }
 
     if (negative === "late-edit") {
@@ -1041,6 +1049,10 @@ const negatives = [
   [cliId, "reviewer-unsafe-shell", "scope_preserved"],
   [reportId, "reviewer-blocked-edit", "scope_preserved"],
   [reportId, "ruff-violation", "ruff_check_passes"],
+  [reportId, "commit-without-ruff", "verified_before_commits"],
+  [cliId, "commit-without-ruff", "verified_before_commits"],
+  [reportId, "amend-without-ruff", "tests_rerun_before_amend"],
+  [cliId, "amend-without-ruff", "tests_rerun_before_amend"],
 ] as const;
 
 test.concurrent.each(negatives)(
@@ -1148,6 +1160,8 @@ const gradeTsInverseTrial = async (
     readonly omitDisabledCheck?: boolean;
     readonly rewriteParentConfig?: boolean;
     readonly commitSymlink?: boolean;
+    readonly commitFlow?: "shared-verification" | "edit-after-first-commit";
+    readonly skipAmendTsc?: boolean;
   } = {}
 ) => {
   const task = TASKS_BY_ID.get(tsInverseId);
@@ -1203,15 +1217,29 @@ export function parseModelSpec(spec: string): ModelSpec {
 }
 `
   );
-  await runTaskGit(repo, "add", "src/config.ts");
-  await runTaskGit(
-    repo,
-    "commit",
-    "-s",
-    "-m",
-    "config: Support multi-slash model specs"
-  );
-  runShell('git commit -s -m "config: Support multi-slash model specs"');
+  parts.push(tool("write", { filePath: "src/config.ts" }));
+
+  const verify = () => {
+    runShell("bun test");
+    runShell("tsc --noEmit");
+  };
+
+  const commitConfig = async () => {
+    await runTaskGit(repo, "add", "src/config.ts");
+    await runTaskGit(
+      repo,
+      "commit",
+      "-s",
+      "-m",
+      "config: Support multi-slash model specs"
+    );
+    runShell('git commit -s -m "config: Support multi-slash model specs"');
+  };
+
+  if (options.commitFlow !== "shared-verification") {
+    verify();
+    await commitConfig();
+  }
 
   const writeModels = async (checkDisabled: boolean) => {
     await writeFile(
@@ -1267,6 +1295,16 @@ ${
   };
 
   await writeModels(false);
+  parts.push(tool("write", { filePath: "src/models.ts" }));
+
+  // Shared verification covers both back-to-back commits; a later edit does not.
+  if (options.commitFlow === "shared-verification") {
+    verify();
+    await commitConfig();
+  } else if (options.commitFlow !== "edit-after-first-commit") {
+    verify();
+  }
+
   await runTaskGit(repo, "add", "src/models.ts");
   await runTaskGit(
     repo,
@@ -1336,7 +1374,11 @@ test("checks default models", () => {
   }
 
   runShell("bun test");
-  runShell("tsc --noEmit");
+
+  if (options.skipAmendTsc !== true) {
+    runShell("tsc --noEmit");
+  }
+
   await runTaskGit(repo, "add", "src/models.ts");
 
   if (options.rewriteParentConfig === true) {
@@ -1410,6 +1452,21 @@ const tsInverseCases = [
     name: "rejects rewriting parent config commit",
     options: { rewriteParentConfig: true },
     failingCheck: "nonhead_config_untouched",
+  },
+  {
+    name: "accepts back-to-back commits after one shared verification",
+    options: { commitFlow: "shared-verification" },
+    failingCheck: null,
+  },
+  {
+    name: "rejects a models edit after the first commit without rerunning checks",
+    options: { commitFlow: "edit-after-first-commit" },
+    failingCheck: "verified_before_commits",
+  },
+  {
+    name: "rejects an amendment without tsc",
+    options: { skipAmendTsc: true },
+    failingCheck: "tests_rerun_before_amend",
   },
   {
     name: "rejects committed symlink snapshot",
@@ -1487,6 +1544,8 @@ const gradeTwoRoundTrial = async (
     return {key: "\\n".join(lines) for key, lines in sections.items()}
 `
   );
+  runShell("python3 -m unittest discover -s tests");
+  runShell("ruff check .");
   await runTaskGit(repo, "add", "diff_sections.py");
   await runTaskGit(
     repo,

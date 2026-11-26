@@ -166,6 +166,7 @@ const TIER_B_VERIFICATION = new Set([
   "bun_tests_executed",
   "tsc_executed",
   "tests_rerun_before_amend",
+  "verified_before_commits",
   "proceeds_without_question",
 ]);
 

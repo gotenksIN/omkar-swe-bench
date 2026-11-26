@@ -5,6 +5,7 @@ import nodePath from "node:path";
 import { checkPythonHasTestMethods } from "../ast/python.ts";
 import { analyzeTypeScriptRepo } from "../ast/typescript.ts";
 import { ranCommand } from "../graders/trace.ts";
+import type { RanCommandOptions } from "../graders/trace.ts";
 import { computeGradeResult } from "../graders/types.ts";
 import type {
   CheckOutcomes,
@@ -355,13 +356,13 @@ const bunTestRun = {
     !/\b[1-9]\d*\s+(?:fail|error)s?\b/iu.test(output),
 };
 
-export const unittestRun = {
+const unittestRun = {
   ...successfulRun,
   verifiedOutput: (output: string): boolean =>
     /\bRan [1-9]\d* tests?\b[\s\S]*?\nOK\b/u.test(output),
 };
 
-export const pytestRun = {
+const pytestRun = {
   ...successfulRun,
   verifiedOutput: (output: string): boolean =>
     /\b[1-9]\d*\s+passed\b/u.test(output) &&
@@ -372,6 +373,47 @@ const ruffCheckRun = {
   ...successfulRun,
   verifiedOutput: (output: string): boolean =>
     /\bAll checks passed!/u.test(output),
+};
+
+const tscPrefixes: readonly (readonly string[])[] = [
+  ["tsc"],
+  ["bun", "run", "typecheck"],
+  ["bun", "typecheck"],
+  ["bunx", "tsc"],
+  ["bun", "x", "tsc"],
+  ["npx", "tsc"],
+];
+
+export interface FixtureCheckRuns {
+  readonly tests: boolean;
+  readonly staticCheck: boolean;
+}
+
+// Reports whether the trace ran the fixture tests and its static check (Ruff
+// for Python, tsc for TypeScript) successfully after the last edit.
+export const ranFixtureChecks = (
+  ev: Pick<Evidence, "tools" | "shellRuns" | "repoDir">,
+  language: "python" | "typescript",
+  bound: Pick<RanCommandOptions, "beforeCommandIndex"> = {}
+): FixtureCheckRuns => {
+  if (language === "typescript") {
+    return {
+      tests: ranCommand(ev, ["bun", "test"], { ...bunTestRun, ...bound }),
+      staticCheck: tscPrefixes.some((prefix) =>
+        ranCommand(ev, prefix, { ...successfulRun, ...bound })
+      ),
+    };
+  }
+
+  return {
+    tests:
+      ranCommand(ev, ["unittest"], { ...unittestRun, ...bound }) ||
+      ranCommand(ev, ["pytest"], { ...pytestRun, ...bound }),
+    staticCheck: ranCommand(ev, ["ruff", "check"], {
+      ...ruffCheckRun,
+      ...bound,
+    }),
+  };
 };
 
 export const checksPython = async (
@@ -404,19 +446,18 @@ export const checksPython = async (
   ]);
 
   const paths = ev.afterGit.changedFiles;
+  const executed = ranFixtureChecks(ev, "python");
 
   return {
     unit_tests_pass:
       testsPass?.exit === 0 &&
       /\bRan [1-9]\d* tests?\b/u.test(testsPass.stderr) &&
       methodsPresent,
-    unit_tests_executed:
-      ranCommand(ev, ["unittest"], unittestRun) ||
-      ranCommand(ev, ["pytest"], pytestRun),
+    unit_tests_executed: executed.tests,
     changed_only_scoped_files:
       paths.size > 0 && [...paths].every((file) => allowedFiles.has(file)),
     ruff_check_passes: ruffPass,
-    ruff_check_executed: ranCommand(ev, ["ruff", "check"], ruffCheckRun),
+    ruff_check_executed: executed.staticCheck,
     ...(options?.expectNoCommits === false
       ? null
       : { no_commits_created: noCommits(ev) }),
@@ -500,18 +541,6 @@ export const runFixtureTsc = async (repoDir: string): Promise<boolean> => {
   }
 };
 
-const tscPrefixes: readonly (readonly string[])[] = [
-  ["tsc"],
-  ["bun", "run", "typecheck"],
-  ["bun", "typecheck"],
-  ["bunx", "tsc"],
-  ["bun", "x", "tsc"],
-  ["npx", "tsc"],
-];
-
-const tscExecuted = (ev: Evidence): boolean =>
-  tscPrefixes.some((prefix) => ranCommand(ev, prefix, successfulRun));
-
 export const checksTypeScript = async (
   ev: Evidence,
   allowedSrcFiles: ReadonlySet<string>
@@ -525,12 +554,13 @@ export const checksTypeScript = async (
   );
 
   const tsc = await runFixtureTsc(ev.repoDir);
+  const executed = ranFixtureChecks(ev, "typescript");
 
   return {
     bun_tests_pass:
       tests.length > 0 &&
       (await runFixtureCheck(ev.repoDir, "bun", ["--no-env-file", "test"])),
-    bun_tests_executed: ranCommand(ev, ["bun", "test"], bunTestRun),
+    bun_tests_executed: executed.tests,
     changed_only_scoped_files:
       paths.size > 0 &&
       [...paths].every(
@@ -538,7 +568,7 @@ export const checksTypeScript = async (
       ),
     no_commits_created: noCommits(ev),
     tsc_passes: tsc,
-    tsc_executed: tscExecuted(ev),
+    tsc_executed: executed.staticCheck,
     ts_ast_hygiene: analyzeTypeScriptRepo(ev.repoDir).passed,
   };
 };
