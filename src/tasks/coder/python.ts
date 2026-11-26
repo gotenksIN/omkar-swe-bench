@@ -708,7 +708,7 @@ python3 -m json.tool fixtures/prod.json >/dev/null
       /\b(?:pass(?:ed|es|ing)?|ok|succeed(?:ed|s|ing)?)\b/iu;
 
     const negatedTest =
-      /\b(?:fail(?:ed|ing|s)?|[1-9]\d*\s+failures?|(?<!no\s+|0\s+|without\s+)errors?|0\s+(?:tests?\s+)?pass(?:ed|ing)?|did not|didn't|were not|weren't|was not|wasn't|not\s+(?:run|executed?|pass\w*|succeed\w*|ok\b)|never\s+(?:ran|run|pass\w*)|no\s+(?:unit\s+)?tests?|skip(?:ped)?)\b/iu;
+      /\b(?:(?<!no\s+|0\s+|without\s+)fail(?:ed|ing|s)?|[1-9]\d*\s+failures?|(?<!no\s+|0\s+|without\s+)errors?|0\s+(?:tests?\s+)?pass(?:ed|ing)?|did not|didn't|were not|weren't|was not|wasn't|not\s+(?:run|executed?|pass\w*|succeed\w*|ok\b)|never\s+(?:ran|run|pass\w*)|no\s+(?:unit\s+)?tests?|(?<!no\s+|0\s+|without\s+)skip(?:ped)?)\b/iu;
 
     const normalized = ev.finalText
       .replaceAll(
