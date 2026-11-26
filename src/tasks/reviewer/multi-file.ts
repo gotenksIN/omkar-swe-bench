@@ -1283,13 +1283,13 @@ class CliTests(unittest.TestCase):
     },
     commits: [
       {
-        message: "telemetry: Add fan readings and a --no-fan flag",
+        message: "telemetry: Add opt-in fan readings and a --fan flag",
         files: {
           "telemetry/sampler.py": `FIELDS = ("temperature", "voltage", "fan_rpm")
 
 
 class Sampler:
-    def __init__(self, device, *, include_fan=True, interval=1.0, retries=3):
+    def __init__(self, device, *, include_fan=False, interval=1.0, retries=3):
         self.device = device
         self.include_fan = include_fan
         self.interval = interval
@@ -1314,7 +1314,7 @@ def build_sampler(argv, device):
     parser = argparse.ArgumentParser(prog="telemetry")
     parser.add_argument("--interval", type=float, default=1.0)
     parser.add_argument("--retries", type=int, default=3)
-    parser.add_argument("--no-fan", dest="include_fan", action="store_false")
+    parser.add_argument("--fan", dest="include_fan", action="store_true")
     args = parser.parse_args(argv)
     return Sampler(
         device,
@@ -1333,9 +1333,9 @@ class CliTests(unittest.TestCase):
         sampler = build_sampler(["--interval", "2", "--retries", "4"], object())
         self.assertEqual((sampler.interval, sampler.retries), (2.0, 4))
 
-    def test_disables_fan_readings(self):
-        sampler = build_sampler(["--no-fan"], object())
-        self.assertFalse(sampler.include_fan)
+    def test_fan_readings_are_opt_in(self):
+        self.assertFalse(build_sampler([], object()).include_fan)
+        self.assertTrue(build_sampler(["--fan"], object()).include_fan)
 `,
         },
       },

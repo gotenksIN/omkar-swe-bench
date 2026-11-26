@@ -444,7 +444,7 @@ const cases: readonly ReviewCase[] = [
         file: "telemetry/sampler.py",
         range: [5, 9],
         severity: 2,
-        needles: ["def __init__(self, device, *, include_fan=True"],
+        needles: ["def __init__(self, device, *, include_fan=False"],
         finding:
           "[P2] `telemetry/sampler.py:5` — The bare `*` makes `interval` and `retries` keyword-only, so the positional call `Sampler(device, 0.5, 5)` in `telemetry/scheduler.py:5` raises `TypeError` even though the keyword CLI tests pass.",
       },
