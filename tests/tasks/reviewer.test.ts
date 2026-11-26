@@ -378,14 +378,14 @@ const cases: readonly ReviewCase[] = [
       {
         id: "empty_pdf_clobber",
         file: "archive/sync.py",
-        range: [6, 24],
+        range: [4, 14],
         severity: 1,
         needles: [
           'content_type != "application/pdf"',
-          "os.replace(tmp_name, dest)",
+          "dest.write_bytes(resp.body)",
         ],
         finding:
-          "[P1] `archive/sync.py:12` — Replacing cached PDFs without checking `%PDF-` magic bytes and non-zero size clobbers valid cached files with 0-byte or HTML bodies.",
+          "[P1] `archive/sync.py:13` — Overwriting cached PDFs without checking `%PDF-` magic bytes and non-zero size clobbers valid cached files with 0-byte or HTML bodies.",
       },
     ],
   },

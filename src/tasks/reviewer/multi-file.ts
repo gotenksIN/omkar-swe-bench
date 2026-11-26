@@ -724,7 +724,7 @@ test("rejects direct oxlint mount and includes @types/bun", () => {
         {
           id: "empty_pdf_clobber",
           file: "archive/sync.py",
-          lineRange: [6, 24],
+          lineRange: [4, 14],
           locations: [{ file: "CONTEXT.md", lineRange: [1, 8] }],
           minSeverity: 1,
           conceptGroups: [
@@ -754,6 +754,9 @@ The upstream exam portal frequently responds with HTTP 200 and
 \`Content-Type: application/pdf\` with a 0-byte body or an HTML login page
 for unpublished papers. Existing valid cached PDFs must never be overwritten
 by empty or non-PDF payloads.
+
+The \`fetch\` adapter returns a response with \`.status\` (int), \`.headers\`
+(a case-preserving mapping of response headers), and \`.body\` (bytes).
 `,
       "scripts/fetch_archive.zsh": `#!/usr/bin/env zsh
 set -euo pipefail
@@ -792,9 +795,7 @@ for path in "\${endpoints[@]}"; do
   python3 -m archive.sync "$path"
 done
 `,
-          "archive/sync.py": `import os
-import tempfile
-from pathlib import Path
+          "archive/sync.py": `from pathlib import Path
 
 
 def sync_pdf(endpoint: str, dest: Path, fetch) -> bool:
@@ -806,15 +807,7 @@ def sync_pdf(endpoint: str, dest: Path, fetch) -> bool:
     if resp.status != 200 or content_type != "application/pdf":
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=".sync-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(resp.body)
-        os.replace(tmp_name, dest)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
+    dest.write_bytes(resp.body)
     return True
 `,
           "tests/test_sync.py": `from pathlib import Path
