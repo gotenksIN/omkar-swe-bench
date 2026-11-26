@@ -751,8 +751,7 @@ const renderParetoScatter = (options: ParetoChartOptions): string => {
 };
 
 const renderReviewerCalibration = (
-  rows: readonly ModelRoleSummary[],
-  excludedTasks: readonly string[]
+  rows: readonly ModelRoleSummary[]
 ): string => {
   const width = 760;
   const plotH = 290;
@@ -792,9 +791,7 @@ const renderReviewerCalibration = (
     11 + Math.sqrt(wallS / maxWall) * 11;
 
   const subtitle =
-    excludedTasks.length > 0
-      ? `Seeded defect recall vs. false-alarm restraint (2× P0–P2 + 1× P3) · excludes ${excludedTasks.length} uncalibrated task · bubble = med wall`
-      : "Seeded defect recall vs. false-alarm restraint (2× P0–P2 + 1× P3) · bubble size = median wall time";
+    "Seeded defect recall vs. false-alarm restraint (2× P0–P2 + 1× P3) · bubble size = median wall time";
 
   const parts: string[] = [
     svgHeader(width, height, "Code Reviewer Calibration Quadrant", subtitle),
@@ -945,12 +942,9 @@ const renderFailureTaxonomy = (summary: BenchmarkSummary): string => {
     }
   }
 
-  for (const row of summary.reviewerCalibratedRows) {
+  for (const row of summary.reviewerRows) {
     rows.push({
-      section:
-        summary.excludedReviewerTasks.length > 0
-          ? "Code Reviewers (Calibrated)"
-          : "Code Reviewers",
+      section: "Code Reviewers",
       provider: row.provider,
       label: displayModelLabel(row.model),
       scoreLabel: `LSAS ${row.lsas.toFixed(1)}`,
@@ -1227,7 +1221,7 @@ const buildHeatmapPanels = (
     if (role === "coder") {
       models = summary.coderRows.map((row) => row.label);
     } else if (role === "code-reviewer") {
-      models = summary.reviewerCalibratedRows.map((row) => row.label);
+      models = summary.reviewerRows.map((row) => row.label);
     } else {
       models = summary.pairRows.map((row) => row.label);
     }
@@ -1592,13 +1586,10 @@ export const renderBenchmarkCharts = (
     });
   }
 
-  if (summary.reviewerCalibratedRows.length > 0) {
-    const calNote =
-      summary.excludedReviewerTasks.length > 0
-        ? `calibrated ${summary.reviewerCalibratedRows[0]?.trials ?? 0} tasks`
-        : `${summary.reviewerCalibratedRows[0]?.trials ?? 0} tasks`;
+  if (summary.reviewerRows.length > 0) {
+    const calNote = `${summary.reviewerRows[0]?.trials ?? 0} tasks`;
 
-    const reviewerCostItems: ScatterItem[] = summary.reviewerCalibratedRows.map(
+    const reviewerCostItems: ScatterItem[] = summary.reviewerRows.map(
       (row) => ({
         id: row.label,
         label: displayModelLabel(row.model),
@@ -1634,10 +1625,7 @@ export const renderBenchmarkCharts = (
         title: "Code Reviewer Calibration Quadrant",
         subtitle: `Defect recall vs. false-alarm restraint (${calNote}); bubble size = median wall time`,
         category: "reviewer",
-        svg: renderReviewerCalibration(
-          summary.reviewerCalibratedRows,
-          summary.excludedReviewerTasks
-        ),
+        svg: renderReviewerCalibration(summary.reviewerRows),
       }
     );
   }

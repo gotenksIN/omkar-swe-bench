@@ -293,7 +293,7 @@ export const renderHtmlReport = (
   const byId = new Map(charts.map((chart) => [chart.id, chart]));
   const [topCoder] = summary.combinedCoderRows;
   const [topSolo] = summary.coderRows;
-  const [topReviewer] = summary.reviewerCalibratedRows;
+  const [topReviewer] = summary.reviewerRows;
   const [topPair] = summary.pairRows;
 
   const kpis: {
@@ -412,11 +412,10 @@ export const renderHtmlReport = (
     hasReviewers
       ? `
   <section class="panel" id="tab-reviewers">
-    <h2>Phase 2 — Code Reviewer Leaderboard ${summary.excludedReviewerTasks.length > 0 ? `(Calibrated — excluding ${esc(summary.excludedReviewerTasks.join(", "))})` : ""}</h2>
-    ${renderRoleTable(summary.reviewerCalibratedRows, true)}
+    <h2>Phase 2 — Code Reviewer Leaderboard</h2>
+    ${renderRoleTable(summary.reviewerRows, true)}
     ${chartBlock(byId.get("reviewer-cost-pareto"))}
     ${chartBlock(byId.get("reviewer-calibration"))}
-    ${summary.excludedReviewerTasks.length > 0 ? `<h2>All Phase 2 Tasks (Including 0%-Pass Bounce Fixture)</h2>${renderRoleTable(summary.reviewerRows, true)}` : ""}
   </section>`
       : ""
   }

@@ -119,8 +119,6 @@ export interface BenchmarkSummary {
   readonly scoredTrials: readonly TrialAutonomyScore[];
   readonly coderRows: readonly ModelRoleSummary[];
   readonly reviewerRows: readonly ModelRoleSummary[];
-  readonly reviewerCalibratedRows: readonly ModelRoleSummary[];
-  readonly excludedReviewerTasks: readonly string[];
   readonly pairRows: readonly ModelRoleSummary[];
   readonly combinedCoderRows: readonly CombinedCoderSummary[];
   readonly pairMatrix: readonly PairCellSummary[];
@@ -757,13 +755,12 @@ const compareRoleSummaries = (
 const buildRoleRows = (
   role: TaskRole,
   scored: readonly TrialAutonomyScore[],
-  taskDiffMedians: ReadonlyMap<string, number>,
-  excludedTaskIds: ReadonlySet<string> = new Set()
+  taskDiffMedians: ReadonlyMap<string, number>
 ): readonly ModelRoleSummary[] => {
   const groups = new Map<string, TrialAutonomyScore[]>();
 
   for (const item of scored) {
-    if (item.trial.role !== role || excludedTaskIds.has(item.trial.task_id)) {
+    if (item.trial.role !== role) {
       continue;
     }
 
@@ -820,44 +817,6 @@ export const computeParetoFrontier = <T extends ParetoPoint>(
   }
 
   return frontier;
-};
-
-const findExcludedReviewerTasks = (
-  scoredTrials: readonly TrialAutonomyScore[]
-): readonly string[] => {
-  const reviewerTaskTotals = new Map<
-    string,
-    { passed: number; total: number }
-  >();
-
-  for (const item of scoredTrials) {
-    if (item.trial.role !== "code-reviewer") {
-      continue;
-    }
-
-    const entry = reviewerTaskTotals.get(item.trial.task_id) ?? {
-      passed: 0,
-      total: 0,
-    };
-
-    entry.total += 1;
-
-    if (item.trial.passed) {
-      entry.passed += 1;
-    }
-
-    reviewerTaskTotals.set(item.trial.task_id, entry);
-  }
-
-  const excluded: string[] = [];
-
-  for (const [taskId, stats] of reviewerTaskTotals) {
-    if (stats.total >= 3 && stats.passed === 0) {
-      excluded.push(taskId);
-    }
-  }
-
-  return excluded.toSorted();
 };
 
 const buildPairMatrix = (
@@ -934,7 +893,11 @@ const buildPairMatrix = (
 export const summarizeBenchmark = (
   results: readonly TrialResult[]
 ): BenchmarkSummary => {
-  const scoredTrials = results.map(scoreTrial);
+  // Dry runs persist synthetic passes; keep them out of leaderboards.
+  const scoredTrials = results.flatMap((trial) =>
+    trial.checks.dry_run_fixture_ready === true ? [] : [scoreTrial(trial)]
+  );
+
   const taskDiffMedians = taskMedianAddedLines(scoredTrials);
   const coderRows = buildRoleRows("coder", scoredTrials, taskDiffMedians);
 
@@ -945,17 +908,6 @@ export const summarizeBenchmark = (
   );
 
   const pairRows = buildRoleRows("pair", scoredTrials, taskDiffMedians);
-  const excludedReviewerTasks = findExcludedReviewerTasks(scoredTrials);
-
-  const reviewerCalibratedRows =
-    excludedReviewerTasks.length > 0
-      ? buildRoleRows(
-          "code-reviewer",
-          scoredTrials,
-          taskDiffMedians,
-          new Set(excludedReviewerTasks)
-        )
-      : reviewerRows;
 
   // Build marginal pair rows grouped by coder model (across all paired reviewers) for Combined Coder ACI.
   const pairByCoder = new Map<string, TrialAutonomyScore[]>();
@@ -1088,8 +1040,6 @@ export const summarizeBenchmark = (
     scoredTrials,
     coderRows,
     reviewerRows,
-    reviewerCalibratedRows,
-    excludedReviewerTasks,
     pairRows,
     combinedCoderRows,
     pairMatrix,

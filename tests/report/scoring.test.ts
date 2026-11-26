@@ -240,7 +240,7 @@ test("parses diff line counts and computes upper-left Pareto frontiers", () => {
   ]);
 });
 
-test("summarizes combined coder ACI, reviewer calibration exclusion, and pair matrix", () => {
+test("summarizes combined coder ACI, all reviewer tasks, and pair matrix", () => {
   const results: TrialResult[] = [
     makeTrial({
       task_id: "c1",
@@ -275,7 +275,7 @@ test("summarizes combined coder ACI, reviewer calibration exclusion, and pair ma
       total_cost_usd: 0.04,
       wall_s: 35,
     }),
-    // Reviewer tasks: r-bounce fails across 3 models -> excluded from calibrated view.
+    // Reviewer tasks: r-bounce fails across 3 models and still counts.
     ...[
       "openai/gpt-6.2-astra#medium",
       "google/gemini-4-carbon#medium",
@@ -300,11 +300,9 @@ test("summarizes combined coder ACI, reviewer calibration exclusion, and pair ma
 
   const summary = summarizeBenchmark(results);
 
-  expect(summary.excludedReviewerTasks).toEqual(["r-bounce"]);
+  expect(summary.reviewerRows).toHaveLength(3);
   expect(
-    summary.reviewerCalibratedRows.every(
-      (row) => row.lsas === 100 && row.trials === 1
-    )
+    summary.reviewerRows.every((row) => row.lsas === 57.5 && row.trials === 2)
   ).toBe(true);
   expect(summary.combinedCoderRows.map((row) => row.model)).toEqual([
     "anthropic/claude-opus-5-5#medium",
@@ -313,4 +311,15 @@ test("summarizes combined coder ACI, reviewer calibration exclusion, and pair ma
   expect(summary.combinedCoderRows[0]?.aci).toBe(100);
   expect(summary.combinedCoderRows[1]?.aci).toBe(65);
   expect(summary.pairMatrix).toHaveLength(2);
+});
+
+test("excludes dry-run fixture rows from benchmark summaries", () => {
+  const summary = summarizeBenchmark([
+    makeTrial({ passed: false, score: 0, checks: { unit_tests_pass: false } }),
+    makeTrial({ checks: { dry_run_fixture_ready: true } }),
+  ]);
+
+  expect(summary.totalTrials).toBe(1);
+  expect(summary.totalPassed).toBe(0);
+  expect(summary.coderRows[0]?.trials).toBe(1);
 });

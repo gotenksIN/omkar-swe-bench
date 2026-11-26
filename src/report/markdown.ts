@@ -578,7 +578,7 @@ const highlightRows = (summary: BenchmarkSummary): string[] => {
     }
   }
 
-  const [topReviewer] = summary.reviewerCalibratedRows;
+  const [topReviewer] = summary.reviewerRows;
 
   if (topReviewer !== undefined) {
     items.push([
@@ -739,40 +739,19 @@ export const renderDetailedReport = (
     );
   }
 
-  if (summary.reviewerCalibratedRows.length > 0) {
-    const heading =
-      summary.excludedReviewerTasks.length > 0
-        ? `## Phase 2 — Code reviewer leaderboard (calibrated)`
-        : "## Phase 2 — Code reviewer leaderboard";
-
-    lines.push(heading, "");
-
-    if (summary.excludedReviewerTasks.length > 0) {
-      lines.push(
-        `Excludes uncalibrated bounce fixture: \`${summary.excludedReviewerTasks.join("`, `")}\`.`,
-        ""
-      );
-    }
-
+  if (summary.reviewerRows.length > 0) {
     lines.push(
-      ...compactRoleTableLines(summary.reviewerCalibratedRows, true),
+      "## Phase 2 — Code reviewer leaderboard",
+      "",
+      ...compactRoleTableLines(summary.reviewerRows, true),
       "",
       ...embed("reviewer-cost-pareto"),
       ...embed("reviewer-calibration"),
       ...detailsBlock(
-        "Full Phase 2 telemetry (13 metrics, calibrated)",
-        fullRoleTableLines(summary.reviewerCalibratedRows, true)
+        "Full Phase 2 telemetry (13 metrics)",
+        fullRoleTableLines(summary.reviewerRows, true)
       )
     );
-
-    if (summary.excludedReviewerTasks.length > 0) {
-      lines.push(
-        ...detailsBlock(
-          "All Phase 2 tasks (including uncalibrated bounce fixture)",
-          fullRoleTableLines(summary.reviewerRows, true)
-        )
-      );
-    }
   }
 
   if (summary.pairRows.length > 0) {
