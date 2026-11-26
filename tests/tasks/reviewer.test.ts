@@ -691,6 +691,23 @@ const verifyAuditedGraderCases = async (
 
     expect(werentUpdated.passed).toBe(true);
     expect(werentUpdated.checks.caught_stale_derived_artifacts).toBe(true);
+
+    const nothingReferences = await task.grade(
+      {
+        ...ev,
+        finalText: [
+          "## Findings",
+          "",
+          "- [P1] `generated/tokens.json:13` — The generated files weren't updated; run `bun src/generate.ts` and commit the output.",
+          "- [P2] `palette/source.json:25` — `link` has no `darkFg`, so `resolveV2` renders `accent` on `night` below 4.5 contrast.",
+          "- [P2] `palette/source.json:10` — No entry references `sky` any more; remove defs keys that nothing references.",
+        ].join("\n"),
+      },
+      setup
+    );
+
+    expect(nothingReferences.passed).toBe(true);
+    expect(nothingReferences.checks.caught_orphaned_def_key).toBe(true);
   }
 };
 
