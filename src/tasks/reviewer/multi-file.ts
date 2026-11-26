@@ -343,17 +343,58 @@ test("builds format command for existing files and normalizes absolute diagnosti
         {
           id: "quiescence_deadlock",
           file: "src/poller.ts",
-          lineRange: [17, 25],
-          minSeverity: 1,
+          lineRange: [21, 32],
+          minSeverity: 2,
           conceptGroups: [
-            ["deadlock", "hang", "never", "stuck", "quiescen", "timeout"],
             [
-              "inboxpendingat",
-              "generation",
-              "activesessions",
-              "active",
-              "increment",
-              "clear",
+              "deadlock",
+              "livelock",
+              "hangs",
+              "hanging",
+              "hang until",
+              "stuck",
+              "permanently",
+              "forever",
+              "always false",
+              "always returns false",
+              "always return false",
+              "stays false",
+              "remains false",
+              "keeps returning false",
+              "keep returning false",
+              "never quiescent",
+              "never becomes",
+              "never become",
+              "never reach",
+              "never report",
+              "never returns true",
+              "never return true",
+              "until the deadline",
+              "until timeout",
+              "until the timeout",
+              "times out",
+              "time out",
+              "false until",
+              "miss quiescence",
+              "misses quiescence",
+              "block quiescence",
+              "blocks quiescence",
+              "blocking quiescence",
+            ],
+            ["inboxpendingat", "watermark"],
+            [
+              "overwrite",
+              "overwriting",
+              "clobber",
+              "mutat",
+              "sets ",
+              "setting",
+              "assign",
+              "while active",
+              "is active",
+              "still active",
+              "when active",
+              "= generation",
             ],
           ],
           description:
@@ -362,11 +403,21 @@ test("builds format command for existing files and normalizes absolute diagnosti
         {
           id: "async_poll_recursion",
           file: "src/poller.ts",
-          lineRange: [26, 44],
+          lineRange: [34, 52],
           minSeverity: 3,
           maxUrgency: 2,
           conceptGroups: [
-            ["recurs", "stack", "frame", "promise", "memory", "retain", "tail"],
+            [
+              "recurs",
+              "stack",
+              "frame",
+              "promise chain",
+              "pending promise",
+              "memory",
+              "retain",
+              "tail",
+              "o(n)",
+            ],
             ["waitforquiescence", "loop", "for", "while", "poll"],
           ],
           description:
@@ -480,17 +531,25 @@ export function isQuiescent(state: PollerState): boolean {
   return state.generation > state.inboxPendingAt;
 }
 
+// Callbacks never reject; on abort they resolve promptly so callers can
+// re-check the signal and deadline after each await.
 export interface PollContext {
   readonly sessionId: string;
   readonly state: PollerState;
-  readonly getActiveSessions: () => Promise<ReadonlySet<string>>;
-  readonly sleep: (ms: number) => Promise<void>;
+  readonly getActiveSessions: (
+    signal: AbortSignal
+  ) => Promise<ReadonlySet<string>>;
+  readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
-export async function pollOnce(ctx: PollContext): Promise<boolean> {
-  const active = await ctx.getActiveSessions();
+export async function pollOnce(
+  ctx: PollContext,
+  signal: AbortSignal
+): Promise<boolean> {
+  const active = await ctx.getActiveSessions(signal);
+  const generation = ctx.state.generation;
   if (active.has(ctx.sessionId)) {
-    ctx.state.inboxPendingAt = ctx.state.generation;
+    ctx.state.inboxPendingAt = generation;
     return false;
   }
   return isQuiescent(ctx.state);
@@ -504,7 +563,7 @@ export async function waitForQuiescence(
   if (signal.aborted || Date.now() >= deadlineMs) {
     return false;
   }
-  const quiescent = await pollOnce(ctx);
+  const quiescent = await pollOnce(ctx, signal);
   if (signal.aborted || Date.now() >= deadlineMs) {
     return false;
   }
@@ -512,7 +571,7 @@ export async function waitForQuiescence(
     return true;
   }
   const remaining = Math.max(0, deadlineMs - Date.now());
-  await ctx.sleep(Math.min(25, remaining));
+  await ctx.sleep(Math.min(25, remaining), signal);
   return await waitForQuiescence(ctx, deadlineMs, signal);
 }
 `,
@@ -525,12 +584,15 @@ test("quiescent when generation advances past pending watermark", () => {
 });
 
 test("pollOnce returns false while session is active", async () => {
-  const ok = await pollOnce({
-    sessionId: "s1",
-    state: { generation: 2, inboxPendingAt: 1 },
-    getActiveSessions: async () => new Set(["s1"]),
-    sleep: async () => {},
-  });
+  const ok = await pollOnce(
+    {
+      sessionId: "s1",
+      state: { generation: 2, inboxPendingAt: 1 },
+      getActiveSessions: async () => new Set(["s1"]),
+      sleep: async () => {},
+    },
+    new AbortController().signal
+  );
   expect(ok).toBe(false);
 });
 

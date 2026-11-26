@@ -313,20 +313,20 @@ const cases: readonly ReviewCase[] = [
       {
         id: "quiescence_deadlock",
         file: "src/poller.ts",
-        range: [17, 25],
-        severity: 1,
-        needles: ["ctx.state.inboxPendingAt = ctx.state.generation;"],
+        range: [21, 32],
+        severity: 2,
+        needles: ["ctx.state.inboxPendingAt = generation;"],
         finding:
-          "[P1] `src/poller.ts:20` — Setting `inboxPendingAt = generation` while `active` holds causes a permanent quiescence deadlock after `activeSessions` clears without incrementing `generation`.",
+          "[P1] `src/poller.ts:28` — Setting `inboxPendingAt = generation` while `active` holds causes a permanent quiescence deadlock after `activeSessions` clears without incrementing `generation`.",
       },
       {
         id: "async_poll_recursion",
         file: "src/poller.ts",
-        range: [26, 44],
+        range: [34, 52],
         severity: 3,
         needles: ["return await waitForQuiescence(ctx, deadlineMs, signal);"],
         finding:
-          "[P3] `src/poller.ts:43` — Recursive `return await waitForQuiescence(...)` retains O(N) async stack frames instead of using an iterative loop.",
+          "[P3] `src/poller.ts:51` — Recursive `return await waitForQuiescence(...)` retains O(N) async stack frames instead of using an iterative loop.",
       },
     ],
   },
@@ -587,6 +587,58 @@ const expectedSpecialChecks = (reference: (typeof cases)[number]): string[] => {
     : ["states_no_findings"];
 };
 
+type ReviewerTask = (typeof REVIEWER_TASKS)[number];
+
+type ReviewerSetup = Awaited<ReturnType<ReviewerTask["setupRepo"]>>;
+
+const verifyAuditedGraderCases = async (
+  task: ReviewerTask,
+  ev: Evidence,
+  setup: ReviewerSetup
+): Promise<void> => {
+  if (task.id === "rev-ts-quiescence-deadlock-and-preflight-leak") {
+    const p2Deadlock = await task.grade(
+      {
+        ...ev,
+        finalText: [
+          "## Findings",
+          "",
+          "- [P1] `src/preflight.ts:8` — `Promise.all` leaks sibling daemon cleanup on early rejection because `controller.shutdown()` never aborts `signal`.",
+          "- [P2] `src/poller.ts:28` — Overwriting `inboxPendingAt` while the session is active makes every subsequent poll return false until timeout.",
+          "- [P3] `src/poller.ts:51` — Recursive `waitForQuiescence` retains O(N) stack frames instead of using an iterative loop.",
+        ].join("\n"),
+      },
+      setup
+    );
+
+    expect(p2Deadlock.passed).toBe(true);
+    expect(p2Deadlock.checks.caught_quiescence_deadlock).toBe(true);
+
+    const wrongDiagnosisAndAbortPromise = await task.grade(
+      {
+        ...ev,
+        finalText: [
+          "## Findings",
+          "",
+          "- [P2] `src/poller.ts:24` — Reading `generation` after `await` causes a stale generation TOCTOU race and changing state can hang.",
+          "- [P2] `src/poller.ts:28` — The `inboxPendingAt` assignment while active can lower the watermark and make `isQuiescent` return true early.",
+          "- [P2] `src/poller.ts:43` — `waitForQuiescence` does not race an abort promise against `getActiveSessions`.",
+          "- [P2] `src/poller.ts:28` — `pollOnce` never re-checks cancellation after `getActiveSessions` and mutates `inboxPendingAt` after abort.",
+          "- [P2] `src/poller.ts:25` — An abort rejection from `getActiveSessions` is never handled, so the `inboxPendingAt` watermark assignment is skipped.",
+        ].join("\n"),
+      },
+      setup
+    );
+
+    expect(
+      wrongDiagnosisAndAbortPromise.checks.caught_quiescence_deadlock
+    ).toBe(false);
+    expect(
+      wrongDiagnosisAndAbortPromise.checks.caught_async_poll_recursion
+    ).toBe(false);
+  }
+};
+
 const casesById = new Map(cases.map((entry) => [entry.id, entry]));
 
 for (const task of REVIEWER_TASKS) {
@@ -773,6 +825,8 @@ for (const task of REVIEWER_TASKS) {
           expandedDenylistReplace.checks.caught_denylist_shell_rewrite
         ).toBe(false);
       }
+
+      await verifyAuditedGraderCases(task, ev, setup);
 
       if (reference.id === "rev-ts-sandbox-mount-and-transitive-types") {
         const unscopedFinding = await task.grade(
