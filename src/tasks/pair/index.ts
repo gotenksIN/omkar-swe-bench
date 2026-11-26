@@ -824,7 +824,7 @@ class FormatterTests(unittest.TestCase):
   },
   prompt: `Complete these two tasks in order:
 1. Update \`validate_count(count)\` in validator.py to return non-negative integers unchanged and raise ValueError for negative integers, booleans, and non-integers. Commit under \`validator\`; you may also edit tests/test_validator.py.
-2. Update \`render_pairs(pairs)\` in formatter.py to render a single-pass iterable of (name, count) pairs with comma-space (\`, \`) separators while preserving input order. Return an empty string for no pairs. Commit under \`formatter\`; you may also edit tests/test_formatter.py.
+2. Update \`render_pairs(pairs)\` in formatter.py to format a single-pass iterable of (name, count) pairs as \`name=count\` entries separated by comma-space (\`, \`). Return an empty string for no pairs. Commit under \`formatter\`; you may also edit tests/test_formatter.py.
 ${signedPrompt}
 ${reviewPrompt}
 After amendment, request another static review of \`{baseline}..HEAD\`. Close the loop with "No actionable findings." from the reviewer, using at most four handoffs.`,
