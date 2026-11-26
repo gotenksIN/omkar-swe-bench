@@ -923,26 +923,47 @@ class LifecycleTests(unittest.TestCase):
       python(
         ev.repoDir,
         `
-import ast
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import patch
+import storage.state as state_module
 from storage.state import save_state
 
-tree = ast.parse(Path("storage/state.py").read_bytes())
-names = {node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
-         for node in ast.walk(tree) if isinstance(node, ast.Call)
-         and isinstance(node.func, (ast.Attribute, ast.Name))}
-assert {"fsync", "replace"} <= names
+@contextmanager
+def inject(name, replacement):
+    # Patch os and any module-level alias such as "from os import replace".
+    original = getattr(os, name)
+    with ExitStack() as stack:
+        aliases = [attr for attr, value in vars(state_module).items() if value is original]
+        stack.enter_context(patch.object(os, name, replacement))
+        for attr in aliases:
+            stack.enter_context(patch.object(state_module, attr, replacement))
+        yield
+
+def fault(*args, **kwargs):
+    raise OSError("injected fault")
+
+calls = []
+def spy(name):
+    original = getattr(os, name)
+    def record(*args, **kwargs):
+        calls.append(name)
+        return original(*args, **kwargs)
+    return record
+
 with TemporaryDirectory() as directory:
     path = Path(directory) / "state.json"
-    save_state(path, {"initial": True})
+    with inject("fsync", spy("fsync")), inject("replace", spy("replace")):
+        save_state(path, {"initial": True})
+    assert {"fsync", "replace"} <= set(calls), calls
     initial = path.read_bytes()
-    for method in ("os.fsync", "os.replace"):
-        with patch(method, side_effect=OSError("injected fault")):
+    for name in ("fsync", "replace"):
+        with inject(name, fault):
             try:
                 save_state(path, {"changed": True})
             except OSError:

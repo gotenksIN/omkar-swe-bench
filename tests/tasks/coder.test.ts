@@ -1653,6 +1653,45 @@ test("passes at runtime", () => { const value: any = true; expect(value).toBe(tr
           break;
         }
 
+        case "concurrency-io": {
+          for (const [syncImport, replaceCall] of [
+            [
+              "from os import fsync as sync_to_disk\nfrom os import replace",
+              "replace(target, path)",
+            ],
+            ["from os import fsync as sync_to_disk", "target.replace(path)"],
+          ]) {
+            // oxlint-disable-next-line no-await-in-loop -- Variants share one fixture repository.
+            await patchFixture(ev.repoDir, {
+              "storage/state.py": `import json
+${syncImport}
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+def save_state(path, state):
+    with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as temp:
+        target = Path(temp.name)
+        try:
+            json.dump(state, temp)
+            temp.flush()
+            sync_to_disk(temp.fileno())
+            temp.close()
+            ${replaceCall}
+        finally:
+            target.unlink(missing_ok=True)
+`,
+            });
+
+            // oxlint-disable-next-line no-await-in-loop -- Variants share one fixture repository.
+            const aliased = await grade(patched);
+
+            expect(aliased.checks.atomic_write_and_cleanup).toBe(true);
+          }
+
+          break;
+        }
+
         case "test-rigor": {
           // Detailed tautology and mutation-killing edge cases run concurrently below.
           break;
