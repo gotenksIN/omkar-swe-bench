@@ -73,7 +73,7 @@ export const MULTI_FILE_REVIEWER_FIXTURES: readonly ReviewFixture[] = [
         {
           id: "formatter_rce_and_symlink",
           file: "src/craft-runner.ts",
-          lineRange: [32, 44],
+          lineRange: [32, 48],
           minSeverity: 1,
           conceptGroups: [
             ["symlink", "lstat", "existssync", "config", "flag", "--", "rce"],
@@ -200,7 +200,7 @@ test("splits empty diff", () => {
         message:
           "craft: Add section splitter, formatter runner, and diagnostics",
         files: {
-          "src/craft-runner.ts": `import { existsSync } from "node:fs";
+          "src/craft-runner.ts": `import { existsSync, statSync } from "node:fs";
 import nodePath from "node:path";
 
 export interface DiffSections {
@@ -236,9 +236,13 @@ export function buildFormatCommand(
   repoDir: string,
   changedFiles: readonly string[]
 ): readonly string[] {
-  const existing = changedFiles.filter((file) =>
-    existsSync(nodePath.join(repoDir, file))
-  );
+  const existing: string[] = [];
+  for (const file of changedFiles) {
+    const target = nodePath.join(repoDir, file);
+    if (existsSync(target) && statSync(target).isFile()) {
+      existing.push(target);
+    }
+  }
   if (existing.length === 0) {
     return [];
   }
@@ -277,12 +281,13 @@ test("splits committed and unstaged headers", () => {
 test("builds format command for existing files and normalizes absolute diagnostics", () => {
   const dir = mkdtempSync(nodePath.join(tmpdir(), "craft-test-"));
   try {
-    writeFileSync(nodePath.join(dir, "app.ts"), "export const x = 1;\\n");
+    const appPath = nodePath.join(dir, "app.ts");
+    writeFileSync(appPath, "export const x = 1;\\n");
     const cmd = buildFormatCommand("oxfmt", dir, ["app.ts"]);
     expect(cmd[0]).toBe("oxfmt");
-    expect(cmd).toContain("app.ts");
+    expect(cmd).toContain(appPath);
     expect(
-      normalizeDiagnostics(dir, [{ filename: nodePath.join(dir, "app.ts"), rule: "no-var" }])
+      normalizeDiagnostics(dir, [{ filename: appPath, rule: "no-var" }])
     ).toEqual([{ filename: "app.ts", rule: "no-var" }]);
   } finally {
     rmSync(dir, { recursive: true, force: true });

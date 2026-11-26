@@ -266,7 +266,7 @@ const cases: readonly ReviewCase[] = [
       {
         id: "formatter_rce_and_symlink",
         file: "src/craft-runner.ts",
-        range: [32, 44],
+        range: [32, 48],
         severity: 1,
         needles: ["existsSync(", 'return [oxfmtBin, "--write", ...existing]'],
         finding:
