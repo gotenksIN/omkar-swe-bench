@@ -70,7 +70,7 @@ export const requireGlobalRuff = (): string => {
 
   if (executable === null) {
     throw new Error(
-      "Install ruff globally on PATH (for example: uv tool install ruff==0.17.5)."
+      "Install ruff globally on PATH (for example: uv tool install ruff)."
     );
   }
 

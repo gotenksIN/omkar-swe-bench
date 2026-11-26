@@ -3,7 +3,7 @@
 ## ADR-001: Run isolated OpenCode servers over HTTP and SSE
 
 Start `opencode serve --stdio --hostname 127.0.0.1 --port 0` inside `bwrap` for each sandboxed trial attempt.
-Read the loopback URL from the first stdout line and use `@opencode/client@2.3.2` for HTTP and server-sent events (SSE).
+Read the loopback URL from the first stdout line and use `@opencode/client` for HTTP and server-sent events (SSE).
 Generate a fresh `OPENCODE_PASSWORD` per attempt and authenticate client requests with HTTP Basic auth as `opencode`.
 Collect messages through the API instead of reading the session database.
 
@@ -31,9 +31,9 @@ Seed task-specific coding instructions as prose where the task needs them.
 
 ## ADR-003: Analyze syntax without WASM
 
-Use the native `tsgo` compiler from `typescript@7.0.2` for `tsc --noEmit`.
+Use the native `tsgo` compiler from `typescript` for `tsc --noEmit`.
 The TypeScript package does not expose the compiler AST API in its JavaScript entry point.
-Use the native N-API binding in `oxc-parser@0.159.0` to parse TypeScript into ESTree in `src/ast/typescript.ts` on the host.
+Use the native N-API binding in `oxc-parser` to parse TypeScript into ESTree in `src/ast/typescript.ts` on the host.
 
 Analyze Python with a host `python3` subprocess that uses the standard library `ast` module and exchanges JSON with the harness.
 Parse shell traces with a pure-TypeScript parser to inspect heredocs, command substitutions, and wrapper commands without executing them.
@@ -41,7 +41,7 @@ None of the three analyzers needs a WASM grammar or runtime.
 
 ## ADR-004: Bind the global Ruff binary read-only
 
-Install the standalone `ruff` executable globally on `PATH` (for example with `uv tool install ruff==0.17.5`).
+Install the standalone `ruff` executable globally on `PATH` (for example with `uv tool install ruff`).
 Expose `ruff` and any allowlisted host tool (`opencode`, `bun`, `node`, `git`, `python3`, `ssh-keygen`) whose resolved executable lives outside `/usr` and `/bin` by bind-mounting each binary read-only inside a read-only `${trialDir}/host-bin` tmpfs directory.
 For TypeScript `coder` tasks, mount only `typescript`, `@typescript`, `@types`, `bun-types`, and `undici-types` read-only into `${trialDir}/node_modules`.
 This removes per-trial `uv` cache clones, eliminates `tmpfs` duplication across concurrent workers, and avoids shadowing `/usr/bin/python3` with a tool virtualenv.

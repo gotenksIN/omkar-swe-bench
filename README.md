@@ -72,7 +72,7 @@ Full per-stage tables, inference overhead & diff discipline charts, and all 421 
 ```mermaid
 flowchart LR
   A[Host preflight<br/>Refresh models cache<br/>Check bwrap, ruff, commit-guard] --> B[Trial pool<br/>4 workers total<br/>Max 2 per provider]
-  B --> C[Isolated bwrap trial<br/>Ephemeral HOME<br/>Read-only host tools<br/>OpenCode 2.3.2 server]
+  B --> C[Isolated bwrap trial<br/>Ephemeral HOME<br/>Read-only host tools<br/>OpenCode server]
   C --> D[Deterministic grading<br/>Sandboxed behavioral probes<br/>Python & TS AST analysis<br/>Git reflog & trace checks]
   D --> E[Artifacts<br/>results.json checkpoints<br/>summary.md leaderboard]
 ```
@@ -100,11 +100,11 @@ sequenceDiagram
 ### 1. Prepare the host
 
 Use Linux with `bwrap` (bubblewrap) and working user namespaces.
-Install Bun `1.4.4`, OpenCode `2.3.2`, `ruff` (`0.17.5`), `python3`, `node`, `git`, and `ssh-keygen` on `PATH`.
+Install Bun, OpenCode, `ruff`, `python3`, `node`, `git`, and `ssh-keygen` on `PATH`.
 
 ```sh
 bun install
-uv tool install ruff==0.17.5
+uv tool install ruff
 ```
 
 For tasks that enable commit guard (`coder-git-commit-guard-two-task` and all seven pair tasks), cache `opencode-commit-guard@latest` on the host at `${XDG_CACHE_HOME:-$HOME/.cache}/opencode/npm/opencode-commit-guard@latest`.

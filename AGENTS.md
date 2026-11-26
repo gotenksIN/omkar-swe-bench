@@ -2,10 +2,10 @@
 
 ## Toolchain
 
-- Use Bun `1.4.4`, TypeScript `7.0.2`, and the strict options in `tsconfig.json`.
-- Use TypeScript for type checking and native `oxc-parser@0.159.0` for TypeScript AST analysis.
+- Use Bun, TypeScript, and the strict options in `tsconfig.json`.
+- Use TypeScript for type checking and native `oxc-parser` for TypeScript AST analysis.
   Keep the toolchain free of WASM dependencies.
-- Use Ultracite (`ultracite@8.3.1`), `oxlint@1.94.0`, `oxlint-tsgolint@7.0.2007`, and `oxfmt@0.79.0` via `oxlint.config.ts` and `oxfmt.config.ts` (`ultracite/oxlint/core`, `ultracite/oxlint/anti-slop`, and `ultracite/oxfmt`).
+- Use Ultracite, `oxlint`, `oxlint-tsgolint`, and `oxfmt` via `oxlint.config.ts` and `oxfmt.config.ts` (`ultracite/oxlint/core`, `ultracite/oxlint/anti-slop`, and `ultracite/oxfmt`).
   Never mount these packages or their configurations into trial sandboxes.
   Do not seed trial repositories with the harness lint configuration or load anti-slop in trial configurations.
 
