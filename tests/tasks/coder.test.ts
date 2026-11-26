@@ -1705,6 +1705,31 @@ def save_state(path, state):
   }, 30_000);
 }
 
+test("states the strict typeof ban without the undefined exception", async () => {
+  await Promise.all(
+    [
+      "coder-ts-boundary-decoder-http",
+      "coder-ts-derived-artifact-and-dual-pipeline",
+    ].map(async (id) => {
+      const task = CODER_TASKS.find((entry) => entry.id === id);
+
+      if (task === undefined) {
+        throw new Error(`Missing task: ${id}`);
+      }
+
+      await withFixture(task, async (ev) => {
+        const agents = await readFile(
+          nodePath.join(ev.repoDir, "AGENTS.md"),
+          "utf-8"
+        );
+
+        expect(agents).toContain("instead of runtime `typeof`.");
+        expect(agents).not.toContain('"undefined"');
+      });
+    })
+  );
+});
+
 const testRigorTask = CODER_TASKS.find(
   (task) => task.id === "coder-ts-catalog-alias-and-test-rigor"
 );

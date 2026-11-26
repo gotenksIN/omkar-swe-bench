@@ -230,6 +230,12 @@ for (const { body, nested } of cases) {
 `,
 });
 
+// These tasks ban runtime typeof outright, so drop the shared "undefined" exception.
+const STRICT_TYPEOF_AGENTS = TS_FILES["AGENTS.md"].replace(
+  ', except to compare with `"undefined"`.',
+  "."
+);
+
 const castAndTypeofVisitor = (onForbidden: () => void): VisitorObject => ({
   TSAsExpression(node) {
     const isConst =
@@ -339,6 +345,7 @@ Keep fetchEvent's URL interface, but reject non-2xx responses with an error that
 status. Validate successful response bodies with decodeEvent. Test HTTP behavior on loopback only.
 `,
   files: {
+    "AGENTS.md": STRICT_TYPEOF_AGENTS,
     "src/decoder.ts": `export type ConfigEvent =
   | { readonly kind: "ready"; readonly port: number }
   | { readonly kind: "error"; readonly message: string };
@@ -1568,7 +1575,7 @@ resolveV2 renders \`darkFg ?? fg\` on the \`surface\` def.
 Follow AGENTS.md and add tests for parsePalette and both pipelines.
 `,
   files: {
-    "AGENTS.md": `${TS_FILES["AGENTS.md"]}Validate parsed JSON with type predicates. Do not use non-const type assertions or runtime typeof in src/.\nRegenerate generated/ with \`bun src/generate.ts\` after each palette change and keep the tracked output byte-identical to the generator.\n`,
+    "AGENTS.md": `${STRICT_TYPEOF_AGENTS}Validate parsed JSON with type predicates. Do not use non-const type assertions or runtime typeof in src/.\nRegenerate generated/ with \`bun src/generate.ts\` after each palette change and keep the tracked output byte-identical to the generator.\n`,
     ...paletteFiles({
       surface: "night",
       defs: {
