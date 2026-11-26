@@ -19,41 +19,37 @@ Every trial runs inside an isolated sandbox and grades outputs with behavioral p
 ## Rankings
 
 Models are ranked by **Low-Steering Autonomy Score (`LSAS`, 0–100)**—how rarely you must intervene, debug, nudge static compliance, or fight stubborn review refusals—with cost and wall-clock time on separate Pareto axes.
-See the **[full scores, methodology, and 421-trial breakdown](results/summary.md)**, **[Code Craft analysis](results/craft.md)**, or **[interactive HTML dashboard](results/report.html)** (`neutral` profile, `--sandbox require`, `$65.94` total API spend).
+See the **[full scores, methodology, and 392-trial breakdown](results/summary.md)**, **[Code Craft analysis](results/craft.md)**, or **[interactive HTML dashboard](results/report.html)** (`neutral` profile, `--sandbox require`, `$64.24` total API spend).
 
-### Autonomous Coders (`ACI` across 26 Solo + Pair trials)
+### Autonomous Coders (`ACI` across 30 Solo + Pair trials)
 
-| Rank | Coder                      |      ACI | Pass@1 |       Cost · Wall |
-| ---: | :------------------------- | -------: | -----: | ----------------: |
-|    1 | Claude Opus 5.5 (medium)   | **94.6** |  19/26 |     $5.01 · 29.2m |
-|    2 | Gemini 4 Hydrogen (high)   | **93.1** |  24/26 |     $6.31 · 70.4m |
-|    3 | Gemini 4 Neon (medium)     | **92.9** |  24/26 |     $8.54 · 79.5m |
-|    4 | GPT-6.2 Sol (high)         | **92.6** |  23/26 |     $3.06 · 44.1m |
-|    5 | Gemini 4 Neon (high)       | **92.0** |  24/26 |   $11.78 · 109.7m |
-|    6 | GPT-6.2 Sol (medium)       | **90.2** |  22/26 |     $2.42 · 34.9m |
-|    7 | Gemini 4 Hydrogen (medium) | **89.9** |  22/26 |     $4.19 · 44.7m |
-|    8 | Claude Sonnet 5.5 (high)   | **89.4** |  14/26 | $2.63 · **23.8m** |
-|    9 | DeepSeek Flash (high)      | **88.0** |  20/26 | **$1.24** · 38.4m |
+| Rank | Coder                    |      ACI | Pass@1 |       Cost · Wall |
+| ---: | :----------------------- | -------: | -----: | ----------------: |
+|    1 | Gemini 4 Hydrogen (high) | **96.7** |  29/30 |     $7.29 · 76.2m |
+|    2 | GPT-6.2 Sol (medium)     | **94.1** |  25/30 |     $3.08 · 38.0m |
+|    3 | Gemini 4 Neon (medium)   | **93.9** |  28/30 |     $9.82 · 96.6m |
+|    4 | Claude Fable 5.2 (low)   | **89.2** |  13/30 |    $10.81 · 28.5m |
+|    5 | Claude Sonnet 5.5 (high) | **87.7** |  18/30 | $3.25 · **22.2m** |
+|    6 | Claude Opus 5.5 (medium) | **86.1** |  21/30 |     $6.76 · 31.1m |
+|    7 | DeepSeek Flash (high)    | **81.3** |  18/30 | **$1.46** · 43.6m |
+|    8 | GPT-6.2 Astra (medium)   | **79.6** |  23/30 |     $7.12 · 30.9m |
 
 ![Coder Autonomy vs. Cost Pareto Frontier](results/charts/coder-cost-pareto.svg)
 
 ![Coder Autonomy vs. Wall-Clock Time Pareto Frontier](results/charts/coder-speed-pareto.svg)
 
-### Code Reviewers (`LSAS` across 17 tasks)
+### Code Reviewers (`LSAS` across 19 tasks)
 
 | Rank | Reviewer                 |     LSAS | Recall |      Alarms |     Cost · Wall |
 | ---: | :----------------------- | -------: | -----: | ----------: | --------------: |
-|    1 | Gemini 4 Carbon (low)    | **99.6** |   100% |           0 |     $0.77 · 47s |
-|    2 | Gemini 4 Neon (high)     | **98.1** |   100% | 1 FP · 0 P3 |    $3.02 · 113s |
-|    3 | Gemini 4 Neon (xhigh)    | **90.5** |    92% | 1 FP · 2 P3 |    $5.44 · 192s |
-|    4 | GPT-6.2 Astra (high)     | **89.5** |   100% | 5 FP · 1 P3 |     $1.89 · 25s |
-|    5 | Gemini 4 Carbon (medium) | **89.1** |    88% | 1 FP · 0 P3 |    $2.16 · 100s |
-|    6 | GPT-6.2 Astra (medium)   | **85.5** |   100% | 5 FP · 1 P3 | $1.45 · **17s** |
-|    7 | Claude Opus 5.5 (high)   | **83.9** |    97% | 6 FP · 3 P3 |     $1.02 · 21s |
-|    8 | Claude Opus 5.5 (medium) | **81.6** |    96% | 5 FP · 4 P3 | $0.96 · **17s** |
-|    9 | Claude Fable 5.2 (high)  | **77.0** |    92% | 7 FP · 4 P3 |     $2.95 · 31s |
-|   10 | GPT-6.2 Sol (high)       | **76.6** |    92% | 9 FP · 3 P3 | **$0.47** · 23s |
-|   11 | GPT-6.2 Sol (xhigh)      | **68.6** |    82% | 9 FP · 3 P3 |     $0.61 · 26s |
+|    1 | Gemini 4 Neon (high)     | **95.7** |   100% | 2 FP · 1 P3 |     $3.22 · 81s |
+|    2 | Gemini 4 Neon (medium)   | **94.7** |    98% | 3 FP · 0 P3 |     $1.93 · 53s |
+|    3 | GPT-6.2 Astra (medium)   | **87.2** |    98% | 5 FP · 0 P3 |     $1.61 · 17s |
+|    4 | GPT-6.2 Astra (high)     | **87.2** |    98% | 5 FP · 0 P3 |     $2.08 · 21s |
+|    5 | GPT-6.2 Astra (low)      | **85.7** |    95% | 5 FP · 0 P3 | $1.45 · **15s** |
+|    6 | Claude Opus 5.5 (medium) | **84.8** |    94% | 6 FP · 2 P3 | **$1.11** · 16s |
+|    7 | Claude Opus 5.5 (high)   | **84.4** |    95% | 4 FP · 3 P3 |     $1.21 · 21s |
+|    8 | Claude Fable 5.2 (low)   | **80.9** |    98% | 6 FP · 5 P3 |     $2.06 · 16s |
 
 ![Code Reviewer Calibration Quadrant](results/charts/reviewer-calibration.svg)
 
@@ -63,7 +59,7 @@ See the **[full scores, methodology, and 421-trial breakdown](results/summary.md
 
 ![Low-Steering Babysitting & Failure Taxonomy](results/charts/failure-taxonomy.svg)
 
-Full per-stage tables, inference overhead & diff discipline charts, and all 421 trial rows live in **[`results/summary.md`](results/summary.md)**, with static Code Craft diagnostics in **[`results/craft.md`](results/craft.md)**.
+Full per-stage tables, inference overhead & diff discipline charts, and all 392 trial rows live in **[`results/summary.md`](results/summary.md)**, with static Code Craft diagnostics in **[`results/craft.md`](results/craft.md)**.
 
 ## How it works
 
@@ -126,13 +122,13 @@ bun ./src/cli.ts run --dry-run --sandbox off \
 By default, `run` enforces `--sandbox require`, runs `4` total workers capped at `2` concurrent trials per provider, reads credentials from `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.jsonc`, and writes `results.json` plus `summary.md` under `artifacts/<timestamp>/`.
 
 ```sh
-# Stage 1: standalone coder (144 trials across 9 default models)
+# Stage 1: standalone coder (128 trials across 8 default models)
 bun ./src/cli.ts run --phase coder
 
-# Stage 2: read-only code reviewer (209 trials across 11 default models)
+# Stage 2: read-only code reviewer (152 trials across 8 default models)
 bun ./src/cli.ts run --phase reviewer
 
-# Stage 3: coder + reviewer collaboration (126 trials across 9 coders × 2 default pair reviewers)
+# Stage 3: coder + reviewer collaboration (112 trials across 8 coders × 2 default pair reviewers)
 bun ./src/cli.ts run --phase pair
 ```
 
