@@ -635,7 +635,7 @@ const reportTask = (calibration: boolean): EvalTask => {
     timeoutSeconds: 600,
     files: {
       "AGENTS.md":
-        "# Report contract\n\nReturn plain dictionaries from `summarize()` and `build_report()`.\nTest public functions with unittest.\n",
+        "# Report contract\n\n`summarize()` returns a plain dictionary, and `build_report()` returns a list of those dictionaries in batch order.\nTest public functions with unittest.\n",
       "summary.py": `def summarize(batch):
     return {"count": len(batch), "mean": sum(batch) / len(batch)}
 `,
