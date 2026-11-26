@@ -737,7 +737,7 @@ def test_summarizes_on_cache_miss(tmp_path):
         files: {
           "modules/gemini.py": cacheClient.replace(
             "except json.JSONDecodeError:",
-            "except (OSError, json.JSONDecodeError):"
+            "except (OSError, UnicodeDecodeError, json.JSONDecodeError):"
           ),
           "tests/test_e2e_pipeline.py": `from unittest.mock import patch
 

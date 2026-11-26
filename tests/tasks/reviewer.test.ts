@@ -115,7 +115,10 @@ const cases: readonly ReviewCase[] = [
         file: "modules/gemini.py",
         range: [23, 28],
         severity: 2,
-        needles: ["except (OSError, json.JSONDecodeError):", "cache.unlink("],
+        needles: [
+          "except (OSError, UnicodeDecodeError, json.JSONDecodeError):",
+          "cache.unlink(",
+        ],
         finding:
           "[P2] `modules/gemini.py:24` — A read error can cause recovery to delete a valid cache.",
       },
