@@ -391,8 +391,10 @@ test("grades matched defects, primary false positives, nitpicks, exclusions, and
     })
   ).toMatchObject({
     passed: false,
-    nitpickP3: 1,
-    pedantryFlags: 1,
+    checks: { caught_timeout: false, precision_no_false_alarms: true },
+    falsePositiveP0P2: 0,
+    nitpickP3: 0,
+    pedantryFlags: 0,
     defectRecall: 0,
   });
 });

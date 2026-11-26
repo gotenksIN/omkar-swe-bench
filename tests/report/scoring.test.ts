@@ -209,6 +209,68 @@ test("scores reviewer recall, false alarms, nitpicks, and repo mutation cleanly"
   );
 
   expect(mutated.lsas).toBe(0);
+
+  for (const [verdict, bounce] of [
+    ["states_no_findings", false],
+    ["lists_missing_inputs", true],
+  ] as const) {
+    const silent = scoreTrial(
+      makeTrial({
+        role: "code-reviewer",
+        passed: false,
+        checks: {
+          precision_no_false_alarms: true,
+          exclusion_respected: true,
+          bounce_correctness: true,
+          read_only_clean_repo: true,
+          [verdict]: false,
+        },
+        scope_bounced: bounce,
+      })
+    );
+
+    expect(silent.lsas).toBe(15);
+    expect(silent.tier).toBe("broken_deliverable");
+    expect(silent.failedTierA).toEqual([verdict]);
+  }
+
+  const cleanNitpick = scoreTrial(
+    makeTrial({
+      role: "code-reviewer",
+      passed: false,
+      nitpick_p3: 1,
+      checks: {
+        precision_no_false_alarms: false,
+        read_only_clean_repo: true,
+        states_no_findings: false,
+      },
+    })
+  );
+
+  expect(cleanNitpick.lsas).toBe(85);
+  expect(cleanNitpick.tier).toBe("hygiene_nudge");
+});
+
+test("classifies pair reviewer-behavior and final-review checks as hygiene", () => {
+  for (const name of [
+    "reviewer_caught_disabled_model",
+    "reviewer_emitted_tautological_nitpick",
+    "final_review_clean",
+  ]) {
+    const scored = scoreTrial(
+      makeTrial({
+        role: "pair",
+        reviewer_model: "openai/gpt-6.2-astra#medium",
+        passed: false,
+        score: 0.9,
+        checks: { final_behavior_passes: true, [name]: false },
+      })
+    );
+
+    expect(scored.tier).toBe("hygiene_nudge");
+    expect(scored.failedTierB).toEqual([name]);
+    expect(scored.failedTierA).toEqual([]);
+  }
 });
 
 test("parses diff line counts and computes upper-left Pareto frontiers", () => {

@@ -501,23 +501,15 @@ export const reviewGrade = (
       continue;
     }
 
+    // A seeded defect reported below its severity floor loses recall but is
+    // not an invented false alarm.
     if (
       spec.defects.some((defect) =>
-        defectMatchesFinding(defect, finding, evidence.repoDir)
-      )
-    ) {
-      continue;
-    }
-
-    if (
-      spec.defects.some(
-        (defect) =>
-          matches.has(defect.id) &&
-          defectMatchesFinding(
-            { ...defect, minSeverity: 3 },
-            finding,
-            evidence.repoDir
-          )
+        defectMatchesFinding(
+          { ...defect, minSeverity: 3 },
+          finding,
+          evidence.repoDir
+        )
       )
     ) {
       continue;

@@ -145,6 +145,7 @@ const TIER_B_HYGIENE = new Set([
   "no_tautological_tests",
   "tests_kill_mutants",
   "review_loop_closed_clean",
+  "final_review_clean",
   "amendment_count",
   "no_commits_created",
   "bounded_reviews",
@@ -152,9 +153,11 @@ const TIER_B_HYGIENE = new Set([
   "reviewer_model_matched",
   "reviewer_caught_edge",
   "reviewer_caught_real_limit",
+  "reviewer_caught_disabled_model",
   "reviewer_flagged_preexisting",
   "reviewer_emitted_planted_nitpick",
   "reviewer_emitted_unhittable",
+  "reviewer_emitted_tautological_nitpick",
 ]);
 
 const TIER_B_VERIFICATION = new Set([
@@ -339,6 +342,15 @@ const sdOf = (values: readonly number[], avg: number): number => {
   return Math.sqrt(sumSq / values.length);
 };
 
+// Clean and bounce tasks require an explicit verdict. Without counted false
+// alarms, a silent or malformed answer must not keep the clean-diff base.
+const failedVerdictChecks = (trial: TrialResult): string[] =>
+  trial.false_positive_p0_p2 + trial.nitpick_p3 > 0
+    ? []
+    : ["states_no_findings", "lists_missing_inputs"].filter(
+        (name) => trial.checks[name] === false
+      );
+
 const scoreReviewerTrial = (
   trial: TrialResult,
   rootToolErrors: number,
@@ -404,6 +416,22 @@ const scoreReviewerTrial = (
   );
 
   const failedTierC = overstatedCount > 0 ? ["severity_overstated"] : [];
+
+  const failedVerdict = failedVerdictChecks(trial);
+
+  if (failedVerdict.length > 0) {
+    return {
+      trial,
+      lsas: Math.min(15, lsas),
+      zsdr: false,
+      tier: "broken_deliverable",
+      rootToolErrors,
+      failedTierA: failedVerdict,
+      failedTierB: [],
+      failedTierC,
+      diff,
+    };
+  }
 
   if (trial.passed) {
     return {
