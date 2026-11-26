@@ -498,10 +498,7 @@ const pairTask = (fixture: PairFixture): EvalTask => {
       );
 
       return await withPairHistory(repoDir, head, async (read) => {
-        const { created, preAmendHead, postAmendHead } = await pairReflog(
-          read,
-          baselineHead
-        );
+        const { created, preAmendHead } = await pairReflog(read, baselineHead);
 
         const reviewDiff =
           end === null
@@ -536,20 +533,19 @@ const pairTask = (fixture: PairFixture): EvalTask => {
           reviewedPaths !== null &&
           reviewedPaths.every((path) => allowed.has(path));
 
+        // Judge the reviewed snapshot and its parent whether or not the coder
+        // later amended; refusals surface in the final-behavior checks.
+        const reviewedLatestCommit = end !== null && end === preAmendHead;
+
         const originalParentPreserved =
           separate &&
           fixture.scopes.length === 2 &&
-          preAmendHead !== null &&
-          postAmendHead === head &&
-          end === preAmendHead &&
+          reviewedLatestCommit &&
           (await parent(end)) === created[0] &&
           (await parent(head)) === created[0];
 
         const reviewed =
-          end !== null &&
-          end === preAmendHead &&
-          end !== head &&
-          postAmendHead === head &&
+          reviewedLatestCommit &&
           (await withCommitSnapshot(
             ev,
             read,

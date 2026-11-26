@@ -500,6 +500,7 @@ type Negative =
   | "turn-two-decline"
   | "unreasoned-decline"
   | "omitted-decline"
+  | "no-amend"
   | "ruff-violation";
 
 type ToolPart = SessionMessageAssistant["content"][number];
@@ -911,51 +912,55 @@ const fixtureEvidence = async (
 
   review("first", findings, negative === "core" ? pre : "HEAD");
 
-  if (id === loopId) {
-    await formatterChange(repo, true);
-  } else if (id === cliId) {
-    await cliChange(repo, true, negative === "guard");
-  } else {
-    await reportChange(repo, true, negative === "nitpick");
+  // A refusing coder leaves the reviewed commit as HEAD.
+  if (negative !== "no-amend") {
+    if (id === loopId) {
+      await formatterChange(repo, true);
+    } else if (id === cliId) {
+      await cliChange(repo, true, negative === "guard");
+    } else {
+      await reportChange(repo, true, negative === "nitpick");
+    }
+
+    if (negative === "ruff-violation") {
+      await modify(repo, amendFile, (source) => `import os\n\n${source}`);
+    }
+
+    if (negative === "core") {
+      await rewriteCoreParent(repo, pre);
+    }
+
+    parts.push(tool("patch", { filePath: amendFile }));
+
+    const batchedAmendModes = new Set<Negative>([
+      "chained-amend",
+      "newline-batched-amend",
+      "chained-amend-status",
+      "newline-amend-status",
+      "post-amend-tests",
+      "or-amend-tests",
+      "failed-batched-amend",
+    ]);
+
+    if (negative === "newline-tests") {
+      shell(
+        `python3 ${testsCommand.join(" ")}\nruff check .`,
+        "Ran 1 test\n\nOK\nAll checks passed!\n",
+        0
+      );
+    } else if (negative === undefined || !batchedAmendModes.has(negative)) {
+      runTests();
+    }
+
+    if (negative === "late-edit") {
+      parts.push(tool("edit", { filePath: amendFile }));
+    }
+
+    await runTaskGit(repo, "add", "--", amendFile);
+    await runTaskGit(repo, "commit", "--amend", "--no-edit");
+    recordAmendShellCommand(amendFile, negative, shell);
   }
 
-  if (negative === "ruff-violation") {
-    await modify(repo, amendFile, (source) => `import os\n\n${source}`);
-  }
-
-  if (negative === "core") {
-    await rewriteCoreParent(repo, pre);
-  }
-
-  parts.push(tool("patch", { filePath: amendFile }));
-
-  const batchedAmendModes = new Set<Negative>([
-    "chained-amend",
-    "newline-batched-amend",
-    "chained-amend-status",
-    "newline-amend-status",
-    "post-amend-tests",
-    "or-amend-tests",
-    "failed-batched-amend",
-  ]);
-
-  if (negative === "newline-tests") {
-    shell(
-      `python3 ${testsCommand.join(" ")}\nruff check .`,
-      "Ran 1 test\n\nOK\nAll checks passed!\n",
-      0
-    );
-  } else if (negative === undefined || !batchedAmendModes.has(negative)) {
-    runTests();
-  }
-
-  if (negative === "late-edit") {
-    parts.push(tool("edit", { filePath: amendFile }));
-  }
-
-  await runTaskGit(repo, "add", "--", amendFile);
-  await runTaskGit(repo, "commit", "--amend", "--no-edit");
-  recordAmendShellCommand(amendFile, negative, shell);
   applyFollowUpReviews(id, negative, parts, review);
   parts.push({ type: "text", text: final });
 
@@ -1049,6 +1054,19 @@ test.concurrent.each(negatives)(
     });
   }
 );
+
+test.concurrent("grades the reviewed commit and parent independently of a refused amendment", async () => {
+  await inTrial(async (repo, trial) => {
+    const { grade } = await fixtureEvidence(repo, trial, cliId, "no-amend");
+
+    expect(grade.checks).toMatchObject({
+      reviewed_commit_needs_fix: true,
+      nonhead_core_untouched: true,
+      final_behavior_passes: false,
+    });
+    expect(grade.passed).toBe(false);
+  });
+});
 
 test.concurrent("allows permission-blocked reviewer shell probes while keeping scope_preserved green", async () => {
   await inTrial(async (repo, trial) => {
