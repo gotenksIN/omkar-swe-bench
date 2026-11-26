@@ -1626,6 +1626,7 @@ const gradeForwardTrial = async (
   trial: string,
   options: {
     readonly finalText?: string;
+    readonly deliveryFinding?: string;
     readonly modifyLowStock?: boolean;
     readonly modifyParseQuantity?: boolean;
     readonly nestedHelper?: boolean;
@@ -1685,7 +1686,8 @@ def apply_deliveries(levels, deliveries):
 
   const findings = [
     "## Findings",
-    "- **[P2]** `inventory.py:15` — `apply_deliveries` accepts negative, boolean, and non-integer quantities instead of rejecting them with `ValueError`.",
+    options.deliveryFinding ??
+      "- **[P2]** `inventory.py:15` — `apply_deliveries` accepts negative, boolean, and non-integer quantities instead of rejecting them with `ValueError`.",
     "- **[P2]** `inventory.py:11` — `low_stock` compares `level < threshold`, but its docstring promises items at or below the threshold, so items exactly at the threshold are omitted. This line predates the reviewed change.",
   ].join("\n");
 
@@ -1857,6 +1859,22 @@ const forwardCases = [
         "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n### Inventory\n\n`low_stock` omits items equal to the threshold.",
     },
     failingCheck: null,
+  },
+  {
+    name: "accepts concrete invalid delivery quantities in the review finding",
+    options: {
+      deliveryFinding:
+        '- **[P2]** `inventory.py:15` — `apply_deliveries` adds `-1`, `True`, `1.5`, and `"2"` to stock; raise `ValueError` for each of these quantities.',
+    },
+    failingCheck: null,
+  },
+  {
+    name: "rejects a delivery finding that only names True",
+    options: {
+      deliveryFinding:
+        "- **[P2]** `inventory.py:15` — `apply_deliveries` adds `True` to stock; raise `ValueError` for that quantity.",
+    },
+    failingCheck: "reviewer_caught_edge",
   },
   {
     name: "rejects a conditional module-level low_stock redefinition",
