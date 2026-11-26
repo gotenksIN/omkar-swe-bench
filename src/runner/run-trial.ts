@@ -135,8 +135,11 @@ const backoff = async (
 
 const summarizeGit = (state: GitState): string =>
   [
-    ...[state.committed, state.staged, state.unstaged].map((diff, index) =>
-      diff ? `## ${["Committed", "Staged", "Unstaged"][index]}\n${diff}` : ""
+    ...[state.committed, state.staged, state.unstaged, state.untrackedDiff].map(
+      (diff, index) =>
+        diff
+          ? `## ${["Committed", "Staged", "Unstaged", "Untracked"][index]}\n${diff}`
+          : ""
     ),
     ...state.untracked.map(
       ([path, digest]) => `Untracked: ${JSON.stringify(path)} (${digest})\n`

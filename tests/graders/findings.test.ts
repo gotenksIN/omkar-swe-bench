@@ -22,6 +22,7 @@ const clean: GitState = {
   staged: "",
   unstaged: "",
   untracked: [],
+  untrackedDiff: "",
   changedFiles: new Set(),
 };
 

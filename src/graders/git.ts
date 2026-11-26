@@ -276,12 +276,39 @@ const inspectGitState = async (
     }
   }
 
+  // Intent-to-add only touches the copied inspection index, so new regular
+  // files appear as patches without writing objects into the trial repository.
+  let untrackedDiff = "";
+
+  for (let start = 0; start < regularFiles.length; start += hashChunkSize) {
+    const chunk = regularFiles.slice(start, start + hashChunkSize);
+    const chunkPaths = chunk.map(({ path }) => path);
+
+    // oxlint-disable-next-line no-await-in-loop -- Stage intent-to-add entries in bounded sequential chunks.
+    await read(
+      "--literal-pathspecs",
+      "add",
+      "--intent-to-add",
+      "--",
+      ...chunkPaths
+    );
+    // oxlint-disable-next-line no-await-in-loop -- Diff the same bounded chunk sequentially.
+    untrackedDiff += await read(
+      "--literal-pathspecs",
+      ...diff,
+      "--binary",
+      "--",
+      ...chunkPaths
+    );
+  }
+
   return {
     head: head.trim(),
     committed,
     staged,
     unstaged,
     untracked,
+    untrackedDiff,
     changedFiles: new Set([
       ...nulPaths(committedPaths),
       ...nulPaths(stagedPaths),

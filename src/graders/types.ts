@@ -43,6 +43,7 @@ export interface GitState {
   readonly staged: string;
   readonly unstaged: string;
   readonly untracked: readonly (readonly [path: string, digest: string])[];
+  readonly untrackedDiff: string;
   readonly changedFiles: ReadonlySet<string>;
 }
 

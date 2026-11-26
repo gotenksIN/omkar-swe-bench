@@ -129,6 +129,10 @@ const buildTaskDiff = async (
       parts.push(`## Unstaged\n${gitState.unstaged.trim()}`);
     }
 
+    if (gitState.untrackedDiff.trim().length > 0) {
+      parts.push(`## Untracked\n${gitState.untrackedDiff.trim()}`);
+    }
+
     return `${parts.join("\n\n")}\n`;
   } finally {
     await rm(repoDir, { recursive: true, force: true });
@@ -154,16 +158,22 @@ test("splitGitDiffSections splits multi-stage diff sections and skips Untracked 
     "+z = 2",
     "Untracked: tmp.txt",
     "diff --git a/d.py b/d.py",
+    "## Untracked",
+    "diff --git a/tests/test_e.py b/tests/test_e.py",
+    "new file mode 100644",
+    'Untracked: "tests/test_e.py" (100644:abc)',
   ].join("\n");
 
   const sections = splitGitDiffSections(raw);
 
-  expect(sections).toHaveLength(4);
+  expect(sections).toHaveLength(5);
   expect(sections[0]).toContain("diff --git a/a.py b/a.py");
   expect(sections[1]).toContain("diff --git a/b.py b/b.py");
   expect(sections[2]).toContain("diff --git a/c.py b/c.py");
   expect(sections[2]).not.toContain("Untracked:");
   expect(sections[3]).toContain("diff --git a/d.py b/d.py");
+  expect(sections[4]).toContain("diff --git a/tests/test_e.py");
+  expect(sections[4]).not.toContain("Untracked");
 });
 
 test("analyzeTrialCodeCraft cancels pre-seeded unstaged edits and applies multi-stage Python diffs", async () => {
@@ -185,10 +195,15 @@ test("analyzeTrialCodeCraft cancels pre-seeded unstaged edits and applies multi-
         nodePath.join(repoDir, "slug.py"),
         "def slugify(text: str) -> str:\n    cleaned = '-'.join(text.strip().lower().split())\n    return cleaned\n"
       );
+      await writeFile(
+        nodePath.join(repoDir, "test_slug_extra.py"),
+        "from slug import slugify\n\n\ndef test_spaces() -> None:\n    assert slugify(' a  b ') == 'a-b'\n"
+      );
     }
   );
 
   expect(gitDiff).toContain("NOTES.md");
+  expect(gitDiff).toContain("## Untracked");
 
   const metrics = await analyzeTrialCodeCraft(
     makeTrial({
@@ -200,7 +215,7 @@ test("analyzeTrialCodeCraft cancels pre-seeded unstaged edits and applies multi-
 
   expect(metrics).not.toBeNull();
   expect(metrics?.language).toBe("python");
-  expect(metrics?.changedFiles).toEqual(["slug.py"]);
+  expect(metrics?.changedFiles).toEqual(["slug.py", "test_slug_extra.py"]);
   expect(metrics?.prodFiles).toEqual(["slug.py"]);
   expect(metrics?.addedProdLines).toBeGreaterThan(0);
   expect(metrics?.normalizedAddedProdLines).toBeGreaterThan(0);

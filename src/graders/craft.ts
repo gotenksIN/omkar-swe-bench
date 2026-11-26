@@ -101,7 +101,7 @@ const RUFF_CONFIG_TOML = 'target-version = "py312"\nline-length = 100\n';
 
 const DIFF_FILE_HEADER = /^diff --git a\/.+ b\/(?<file>.+)$/u;
 const DIFF_HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(?<start>\d+)(?:,\d+)? @@/u;
-const SECTION_HEADER = /^## (?:Committed|Staged|Unstaged)$/u;
+const SECTION_HEADER = /^## (?:Committed|Staged|Unstaged|Untracked)$/u;
 
 const DISABLED_CATEGORIES = {
   correctness: "off",

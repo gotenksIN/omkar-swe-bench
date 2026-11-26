@@ -72,6 +72,7 @@ test("captures committed, staged, unstaged, and sorted untracked changes includi
       staged: "",
       unstaged: "",
       untracked: [],
+      untrackedDiff: "",
       changedFiles: new Set(),
     });
 
@@ -109,6 +110,10 @@ test("captures committed, staged, unstaged, and sorted untracked changes includi
       ["subrepo/", expect.stringMatching(/:directory$/u)],
       ["z\nnew.txt", `100644:${digest}`],
     ]);
+    expect(state.untrackedDiff).toContain("new file mode 100644");
+    expect(state.untrackedDiff).toContain("+untracked\n");
+    expect(state.untrackedDiff).not.toContain("missing.txt");
+    expect(state.untrackedDiff).not.toContain("subrepo");
     expect(state.changedFiles).toEqual(
       new Set([
         "committed.txt",
