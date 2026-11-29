@@ -1,13 +1,6 @@
+import type { TrialTelemetry } from "../driver/telemetry.ts";
 import type { CheckOutcomes, Defect } from "../graders/types.ts";
 import type { EvalTask } from "../tasks/base.ts";
-
-export interface SubagentTokenTotals {
-  readonly input_tokens: number;
-  readonly output_tokens: number;
-  readonly reasoning_tokens: number;
-  readonly cache_read_tokens: number;
-  readonly cache_write_tokens: number;
-}
 
 export interface SeededDefectRecord {
   readonly id: string;
@@ -18,7 +11,7 @@ export interface SeededDefectRecord {
   readonly description: string;
 }
 
-export interface TrialResult {
+export interface TrialResult extends TrialTelemetry {
   readonly task_id: string;
   readonly role: "coder" | "code-reviewer" | "pair";
   readonly category: string;
@@ -33,30 +26,6 @@ export interface TrialResult {
   readonly partial: boolean;
   readonly sandboxed: boolean;
   readonly wall_s: number;
-  readonly retries: number;
-  readonly outer_retries: number;
-  readonly first_ttfrt_s: number | null;
-  readonly median_ttfrt_s: number | null;
-  readonly first_ttfvt_s: number | null;
-  readonly median_ttfvt_s: number | null;
-  readonly output_decode_tok_per_s: number | null;
-  readonly total_model_tok_per_s: number | null;
-  readonly reasoning_share: number;
-  readonly steps: number;
-  readonly tool_calls: number;
-  readonly tool_errors: number;
-  readonly input_tokens: number;
-  readonly cache_read_tokens: number;
-  readonly cache_write_tokens: number;
-  readonly cache_hit_ratio: number;
-  readonly output_tokens: number;
-  readonly reasoning_tokens: number;
-  readonly root_cost_usd: number;
-  readonly subagent_cost_usd: number;
-  readonly retry_cost_usd: number;
-  readonly total_cost_usd: number;
-  readonly subagent_tokens: SubagentTokenTotals;
-  readonly subagent_tool_errors: number;
   readonly passed: boolean;
   readonly score: number;
   readonly checks: CheckOutcomes;

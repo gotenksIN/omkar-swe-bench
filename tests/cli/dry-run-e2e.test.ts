@@ -11,7 +11,7 @@ import {
 import nodePath from "node:path";
 
 import { runCli } from "../../src/cli.ts";
-import { readResultsJson } from "../../src/report/markdown.ts";
+import { readResultsJson } from "../../src/report/results-io.ts";
 import { COMMIT_GUARD_PACKAGE } from "../../src/sandbox/tools.ts";
 import { tasksForPhase } from "../../src/tasks/index.ts";
 import { parseJsoncObject } from "../../src/util/json.ts";

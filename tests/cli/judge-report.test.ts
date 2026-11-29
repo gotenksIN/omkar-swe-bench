@@ -14,11 +14,11 @@ import {
   exportCoderDiffJudgePacket,
   validateBlindJudgeAnswers,
 } from "../../src/judge/blind.ts";
+import { renderMarkdownReport } from "../../src/report/markdown.ts";
 import {
   readResultsJson,
-  renderMarkdownReport,
   writeResultsJson,
-} from "../../src/report/markdown.ts";
+} from "../../src/report/results-io.ts";
 import { runPool, scheduleTrials } from "../../src/runner/pool.ts";
 import { runTrial } from "../../src/runner/run-trial.ts";
 import type { TrialResult } from "../../src/runner/types.ts";

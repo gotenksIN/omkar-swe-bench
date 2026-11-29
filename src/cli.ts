@@ -21,11 +21,10 @@ import { renderBenchmarkCharts } from "./report/charts.ts";
 import { renderCraftMarkdown } from "./report/craft.ts";
 import { renderHtmlReport } from "./report/html.ts";
 import {
-  readResultsJson,
   renderDetailedReport,
   renderMarkdownReport,
-  writeResultsJson,
 } from "./report/markdown.ts";
+import { readResultsJson, writeResultsJson } from "./report/results-io.ts";
 import { summarizeBenchmark } from "./report/scoring.ts";
 import { runPool, scheduleTrials } from "./runner/pool.ts";
 import { runTrial, validateTrialCatalog } from "./runner/run-trial.ts";
