@@ -59,17 +59,17 @@ const exportPng = (svgPath: string, pngPath: string): void => {
 };
 
 interface ReportOptions {
-  readonly input?: readonly string[] | undefined;
-  readonly out?: string | undefined;
-  readonly "out-dir"?: string | undefined;
-  readonly png?: boolean | undefined;
+  readonly input: readonly string[];
+  readonly out: string | undefined;
+  readonly outDir: string | undefined;
+  readonly png: boolean;
 }
 
 export const report = (values: ReportOptions): number => {
-  const results = readInputResults(values.input ?? []);
+  const results = readInputResults(values.input);
 
-  if (values["out-dir"] !== undefined) {
-    const outDir = nodePath.resolve(values["out-dir"]);
+  if (values.outDir !== undefined) {
+    const outDir = nodePath.resolve(values.outDir);
     const chartsDir = nodePath.join(outDir, "charts");
     mkdirSync(chartsDir, { recursive: true, mode: 0o700 });
 
@@ -80,7 +80,7 @@ export const report = (values: ReportOptions): number => {
       const svgPath = nodePath.join(chartsDir, chart.filename);
       atomicWriteFile(svgPath, `${chart.svg}\n`);
 
-      if (values.png === true) {
+      if (values.png) {
         exportPng(
           svgPath,
           nodePath.join(chartsDir, chart.filename.replace(/\.svg$/u, ".png"))
@@ -109,10 +109,6 @@ export const report = (values: ReportOptions): number => {
 };
 
 const readInputResults = (inputs: readonly string[]): TrialResult[] => {
-  if (inputs.length === 0) {
-    throw new Error("Provide at least one --input <results.json>.");
-  }
-
   const results: TrialResult[] = [];
 
   for (const inputPath of inputs) {
@@ -123,26 +119,20 @@ const readInputResults = (inputs: readonly string[]): TrialResult[] => {
 };
 
 interface JudgeOptions {
-  readonly input?: readonly string[] | undefined;
-  readonly out?: string | undefined;
-  readonly answers?: string | undefined;
-  readonly target?: string | undefined;
-  readonly "no-normalize"?: boolean | undefined;
+  readonly input: readonly string[];
+  readonly out: string | undefined;
+  readonly answers: string | undefined;
+  readonly target: "reviewer" | "coder";
+  readonly noNormalize: boolean;
 }
 
 export const judge = async (values: JudgeOptions): Promise<number> => {
-  const target = values.target ?? "reviewer";
-
-  if (target !== "reviewer" && target !== "coder") {
-    throw new Error("Set --target to reviewer or coder.");
-  }
-
-  const results = readInputResults(values.input ?? []);
+  const results = readInputResults(values.input);
 
   const packet =
-    target === "coder"
+    values.target === "coder"
       ? await exportCoderDiffJudgePacket(results, {
-          normalize: values["no-normalize"] !== true,
+          normalize: !values.noNormalize,
         })
       : exportBlindJudgePacket(results);
 
@@ -160,22 +150,21 @@ export const judge = async (values: JudgeOptions): Promise<number> => {
 };
 
 interface CraftOptions {
-  readonly input?: readonly string[] | undefined;
-  readonly out?: string | undefined;
-  readonly markdown?: boolean | undefined;
-  readonly all?: boolean | undefined;
+  readonly input: readonly string[];
+  readonly out: string | undefined;
+  readonly markdown: boolean;
+  readonly all: boolean;
 }
 
 export const craft = async (values: CraftOptions): Promise<number> => {
-  const results = readInputResults(values.input ?? []);
+  const results = readInputResults(values.input);
 
   const craftReport = await analyzeTrialsCodeCraft(results, {
-    passingOnly: values.all !== true,
+    passingOnly: !values.all,
   });
 
   const asMarkdown =
-    values.markdown === true ||
-    values.out?.toLowerCase().endsWith(".md") === true;
+    values.markdown || values.out?.toLowerCase().endsWith(".md") === true;
 
   const rendered = asMarkdown
     ? renderCraftMarkdown(craftReport)

@@ -26,49 +26,13 @@ import type { EvalTask } from "../tasks/base.ts";
 import { TASKS_BY_ID, tasksForPhase } from "../tasks/index.ts";
 import { atomicWriteFile } from "../util/fs.ts";
 
-export const phase = (value = "all") => {
-  if (
-    value === "all" ||
-    value === "coder" ||
-    value === "reviewer" ||
-    value === "pair"
-  ) {
-    return value;
-  }
+type TaskPhase = "all" | "coder" | "reviewer" | "pair";
 
-  throw new Error("Set --phase to all, coder, reviewer, or pair.");
-};
+type SandboxMode = "require" | "auto" | "off";
 
-const integerFlag = (
-  value: string | undefined,
-  fallback: number,
-  minimum: number,
-  name: string
-): number => {
-  if (value === undefined) {
-    return fallback;
-  }
-
-  const number = Number(value);
-
-  if (
-    !/^\d+$/u.test(value) ||
-    !Number.isSafeInteger(number) ||
-    number < minimum
-  ) {
-    throw new Error(`Set --${name} to an integer of at least ${minimum}.`);
-  }
-
-  return number;
-};
-
-const sandboxEnabled = async (mode = "require"): Promise<boolean> => {
+const sandboxEnabled = async (mode: SandboxMode): Promise<boolean> => {
   if (mode === "off") {
     return false;
-  }
-
-  if (mode !== "require" && mode !== "auto") {
-    throw new Error("Set --sandbox to require, auto, or off.");
   }
 
   const { available, reason } = await probeSandbox();
@@ -157,7 +121,7 @@ const formatTrialStatus = (result: TrialResult): string => {
 
 const validateRunPrerequisites = (
   tasks: readonly EvalTask[],
-  sandboxMode: string | undefined,
+  sandboxMode: SandboxMode,
   sandboxed: boolean,
   dryRun: boolean,
   aborted: boolean
@@ -199,28 +163,28 @@ const buildRunConfig = (
   signal: AbortSignal,
   values: Pick<
     RunOptions,
-    "workspace-root" | "keep-workspaces" | "providers-file" | "agents-file"
+    "workspaceRoot" | "keepWorkspaces" | "providersFile" | "agentsFile"
   >
 ): RunConfig => {
   let options: RunConfig = {
     runId,
     workspaceRoot: nodePath.resolve(
-      values["workspace-root"] ?? "/tmp/opencode/omkar-swe-bench"
+      values.workspaceRoot ?? "/tmp/opencode/omkar-swe-bench"
     ),
     sandboxed,
     timeoutScale,
     apiRetries,
-    keepWorkspaces: values["keep-workspaces"] ?? false,
+    keepWorkspaces: values.keepWorkspaces,
     dryRun,
     signal,
   };
 
-  if (values["providers-file"] !== undefined) {
-    options = { ...options, providersFile: values["providers-file"] };
+  if (values.providersFile !== undefined) {
+    options = { ...options, providersFile: values.providersFile };
   }
 
-  if (values["agents-file"] !== undefined) {
-    options = { ...options, agentsFile: values["agents-file"] };
+  if (values.agentsFile !== undefined) {
+    options = { ...options, agentsFile: values.agentsFile };
   }
 
   return options;
@@ -269,28 +233,28 @@ const validateTimeoutScale = (
 };
 
 interface RunOptions {
-  readonly phase?: string | undefined;
-  readonly task?: readonly string[] | undefined;
-  readonly "coder-model"?: readonly string[] | undefined;
-  readonly "reviewer-model"?: readonly string[] | undefined;
-  readonly "all-pairs"?: boolean | undefined;
-  readonly "trials-per-cell"?: string | undefined;
-  readonly workers?: string | undefined;
-  readonly "api-retries"?: string | undefined;
-  readonly sandbox?: string | undefined;
-  readonly "providers-file"?: string | undefined;
-  readonly "agents-file"?: string | undefined;
-  readonly out?: string | undefined;
-  readonly "workspace-root"?: string | undefined;
-  readonly "timeout-scale"?: string | undefined;
-  readonly "keep-workspaces"?: boolean | undefined;
-  readonly "dry-run"?: boolean | undefined;
+  readonly phase: TaskPhase;
+  readonly task: readonly string[];
+  readonly coderModel: readonly string[];
+  readonly reviewerModel: readonly string[];
+  readonly allPairs: boolean;
+  readonly trialsPerCell: number;
+  readonly workers: number;
+  readonly apiRetries: number;
+  readonly sandbox: SandboxMode;
+  readonly providersFile: string | undefined;
+  readonly agentsFile: string | undefined;
+  readonly out: string | undefined;
+  readonly workspaceRoot: string | undefined;
+  readonly timeoutScale: string | undefined;
+  readonly keepWorkspaces: boolean;
+  readonly dryRun: boolean;
 }
 
 export const run = async (values: RunOptions): Promise<number> => {
-  const phaseTasks = tasksForPhase(phase(values.phase));
+  const phaseTasks = tasksForPhase(values.phase);
 
-  for (const id of values.task ?? []) {
+  for (const id of values.task) {
     if (!TASKS_BY_ID.has(id)) {
       throw new Error(`Unknown task ID: ${id}`);
     }
@@ -307,24 +271,23 @@ export const run = async (values: RunOptions): Promise<number> => {
       ? phaseTasks
       : phaseTasks.filter((task) => requested.has(task.id));
 
-  const coderModels = values["coder-model"] ?? CODER_MODELS;
-  const reviewerModels = values["reviewer-model"] ?? REVIEWER_MODELS;
+  const coderModels =
+    values.coderModel.length > 0 ? values.coderModel : CODER_MODELS;
+
+  const reviewerModels =
+    values.reviewerModel.length > 0 ? values.reviewerModel : REVIEWER_MODELS;
+
+  const defaultPairReviewers = values.allPairs
+    ? reviewerModels
+    : PAIR_REVIEWER_MODELS;
 
   const pairReviewerModels =
-    values["reviewer-model"] ??
-    (values["all-pairs"] === true ? reviewerModels : PAIR_REVIEWER_MODELS);
+    values.reviewerModel.length > 0
+      ? values.reviewerModel
+      : defaultPairReviewers;
 
-  const trialsPerCell = integerFlag(
-    values["trials-per-cell"],
-    1,
-    1,
-    "trials-per-cell"
-  );
-
-  const workers = integerFlag(values.workers, 4, 1, "workers");
-  const apiRetries = integerFlag(values["api-retries"], 3, 0, "api-retries");
-  const timeoutScale = validateTimeoutScale(values["timeout-scale"], tasks);
-  const dryRun = values["dry-run"] ?? false;
+  const { trialsPerCell, workers, apiRetries, dryRun } = values;
+  const timeoutScale = validateTimeoutScale(values.timeoutScale, tasks);
 
   const jobs = scheduleTrials({
     tasks,
@@ -336,8 +299,8 @@ export const run = async (values: RunOptions): Promise<number> => {
 
   const modelSpecs = collectModelSpecs(
     jobs,
-    values["coder-model"],
-    values["reviewer-model"]
+    values.coderModel,
+    values.reviewerModel
   );
 
   const syntaxWarnings = await validateModels(modelSpecs);
