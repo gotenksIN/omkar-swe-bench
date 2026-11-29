@@ -745,12 +745,19 @@ export const runSession = async ({
   let pendingReplies = 0;
   let connected = false;
   let rootIdle = false;
-  let rootActivity = 0;
-  let rootInboxPendingAt = -1;
+  let treeActivity = 0;
+  const sessionActivity = new Map<string, number>();
+  const inboxPendingAt = new Map<string, number>();
   let streamFailure: ErrorDiagnostic | null = null;
   let executionFailure: ErrorDiagnostic | null = null;
   const childExecutionFailures = new Map<string, ErrorDiagnostic>();
   let failure: ErrorDiagnostic | null = null;
+
+  const recordActivity = (sessionID: string): void => {
+    treeActivity += 1;
+    sessionActivity.set(sessionID, (sessionActivity.get(sessionID) ?? 0) + 1);
+    activity.notify();
+  };
 
   const timer = setTimeout(() => {
     wall.abort(
@@ -763,7 +770,7 @@ export const runSession = async ({
 
   const fail = (error: ErrorDiagnostic): void => {
     if (!runSignal.aborted) {
-      failure = error;
+      failure ??= error;
       stop.abort();
     }
   };
@@ -901,7 +908,6 @@ export const runSession = async ({
         event.type === "session.execution.succeeded" ||
         event.type === "session.execution.failed" ||
         (event.type === "session.status" && event.data.status.type === "idle");
-      rootActivity += 1;
 
       if (event.type === "session.execution.failed") {
         executionFailure = diagnostic(event.data.error);
@@ -912,7 +918,7 @@ export const runSession = async ({
         executionFailure = null;
       }
 
-      activity.notify();
+      recordActivity(event.data.sessionID);
 
       return;
     }
@@ -927,6 +933,10 @@ export const runSession = async ({
       event.type === "session.execution.started"
     ) {
       childExecutionFailures.delete(event.data.sessionID);
+    }
+
+    if (rootSessionId !== null) {
+      recordActivity(event.data.sessionID);
     }
   };
 
@@ -958,9 +968,11 @@ export const runSession = async ({
       event.type === "session.inbox.delivered" ||
       event.type === "session.inbox.cancelled"
     ) {
-      if (event.data.sessionID === rootSessionId) {
-        rootActivity += 1;
-        activity.notify();
+      if (
+        event.data.sessionID === rootSessionId ||
+        owned.has(event.data.sessionID)
+      ) {
+        recordActivity(event.data.sessionID);
       }
     } else if (isLifecycleEvent(event)) {
       handleExecutionOrStatusEvent(event);
@@ -1027,7 +1039,8 @@ export const runSession = async ({
 
   const discoverChildren = async (
     sessionID: string,
-    pollSignal: AbortSignal
+    pollSignal: AbortSignal,
+    replayUnowned: boolean
   ): Promise<boolean> => {
     const jobs = await client.experimental.job.list(
       { sessionID, descendants: true },
@@ -1038,7 +1051,11 @@ export const runSession = async ({
 
     for (const job of jobs) {
       if (job.kind === "subagent") {
-        own(job.childSessionID);
+        if (replayUnowned) {
+          own(job.childSessionID);
+        } else {
+          owned.add(job.childSessionID);
+        }
       }
 
       running ||= job.status === "running";
@@ -1060,39 +1077,59 @@ export const runSession = async ({
     id: string,
     generation: number
   ): Promise<boolean> => {
-    const running = await discoverChildren(id, runSignal);
+    const running = await discoverChildren(id, runSignal, true);
 
     if (!rootIdle) {
       return false;
     }
 
-    const [rootInbox, ...childInboxes] = await Promise.all([
-      client.session.inbox.list({ sessionID: id }, request),
-      ...owned
-        .values()
-        .flatMap((sessionID) =>
-          sessionID === id
-            ? []
-            : [client.session.inbox.list({ sessionID }, request)]
-        ),
-    ]);
+    const polledSessions = Array.from(owned, (sessionID) => ({
+      sessionID,
+      activityBefore: sessionActivity.get(sessionID) ?? 0,
+    }));
+
+    const inboxes = await Promise.all(
+      polledSessions.map(
+        async ({ sessionID }) =>
+          await client.session.inbox.list({ sessionID }, request)
+      )
+    );
 
     runSignal.throwIfAborted();
 
-    if (rootInbox.length > 0) {
-      rootInboxPendingAt = generation;
+    let hasPendingInbox = false;
 
+    for (const [
+      index,
+      { sessionID, activityBefore },
+    ] of polledSessions.entries()) {
+      const items = inboxes[index];
+
+      if (items !== undefined && items.length > 0) {
+        inboxPendingAt.set(sessionID, activityBefore);
+        hasPendingInbox = true;
+      }
+    }
+
+    if (hasPendingInbox) {
       return false;
     }
+
+    const hasUnresolvedInbox = inboxPendingAt
+      .entries()
+      .some(
+        ([sessionID, pendingAt]) =>
+          (sessionActivity.get(sessionID) ?? 0) <= pendingAt
+      );
 
     if (
       !(
         rootIdle &&
-        generation === rootActivity &&
-        rootActivity > rootInboxPendingAt &&
+        generation === treeActivity &&
+        !hasUnresolvedInbox &&
         !running &&
         pendingReplies === 0 &&
-        childInboxes.every((items) => items.length === 0)
+        unowned.size === 0
       )
     ) {
       return false;
@@ -1102,27 +1139,33 @@ export const runSession = async ({
     const active = await client.session.active(request);
     runSignal.throwIfAborted();
 
-    return (
-      !Object.hasOwn(active, id) &&
-      generation === rootActivity &&
-      pendingReplies === 0
-    );
+    if (
+      !rootIdle ||
+      owned.values().some((sessionID) => Object.hasOwn(active, sessionID)) ||
+      unowned.size > 0 ||
+      generation !== treeActivity ||
+      pendingReplies !== 0
+    ) {
+      return false;
+    }
+
+    quiescent = true;
+    failure ??= executionFailure;
+
+    return true;
   };
 
   const waitForQuiescence = async (id: string): Promise<void> => {
     for (;;) {
       runSignal.throwIfAborted();
       const wakeup = activity.current();
-      const generation = rootActivity;
+      const generation = treeActivity;
 
       if (
         (rootIdle || unowned.size > 0) &&
         // oxlint-disable-next-line no-await-in-loop -- Long-lived session polling must be iterative to keep memory O(1) across multi-minute trials.
         (await checkQuiescent(id, generation))
       ) {
-        quiescent = true;
-        failure = executionFailure;
-
         return;
       }
 
@@ -1166,6 +1209,7 @@ export const runSession = async ({
     failure ??= errorDiagnostic(runSignal.aborted ? runSignal.reason : error);
   } finally {
     clearTimeout(timer);
+    stop.abort();
     stream.abort();
     await events;
   }
@@ -1199,21 +1243,18 @@ export const runSession = async ({
 
     const cleanupSignal = AbortSignal.timeout(3000);
 
-    if (!quiescent) {
-      if (
-        timedOut ||
-        signal.aborted ||
-        failure?.errorType === "ExternalFormError"
-      ) {
-        await interrupt(sessionID);
-      }
+    if (
+      !quiescent &&
+      (timedOut || signal.aborted || failure?.errorType === "ExternalFormError")
+    ) {
+      await interrupt(sessionID);
+    }
 
-      // The last job snapshot can contain children not seen before cancellation.
-      try {
-        await discoverChildren(sessionID, cleanupSignal);
-      } catch {
-        // Ignore child discovery errors during teardown.
-      }
+    // The last job snapshot can contain children spawned right before quiescence or cancellation.
+    try {
+      await discoverChildren(sessionID, cleanupSignal, false);
+    } catch {
+      // Ignore child discovery errors during teardown.
     }
 
     const collected = await Promise.allSettled(

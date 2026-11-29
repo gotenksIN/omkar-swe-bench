@@ -27,6 +27,8 @@ const fakeOpenCode = (
     | "report-race"
     | "active-overlap-no-sse"
     | "child-failure"
+    | "child-active-and-unowned"
+    | "teardown-unowned-error"
     | "external"
     | "timeout"
     | "disconnected"
@@ -45,6 +47,8 @@ const fakeOpenCode = (
 
   let processingReport =
     scenario === "report-race" || scenario === "active-overlap-no-sse";
+
+  let childActivePending = scenario === "child-active-and-unowned";
 
   let messagesGate: Promise<undefined> | undefined;
 
@@ -158,6 +162,30 @@ const fakeOpenCode = (
         },
       });
       emit("session.idle", { sessionID: "root" });
+    } else if (scenario === "child-active-and-unowned") {
+      emit("permission.asked", {
+        id: "ask",
+        sessionID: "child",
+        action: "edit",
+        resources: ["fixture"],
+      });
+      emit("session.idle", { sessionID: "root" });
+    } else if (scenario === "teardown-unowned-error") {
+      emit("permission.asked", {
+        id: "ask",
+        sessionID: "child",
+        action: "edit",
+        resources: ["fixture"],
+      });
+      emit("form.created", {
+        form: {
+          id: "child-question",
+          sessionID: "child",
+          title: "Continue?",
+          fields: [{ type: "boolean", key: "continue" }],
+        },
+      });
+      emit("session.idle", { sessionID: "root" });
     }
 
     return Response.json({ data: {} });
@@ -167,6 +195,44 @@ const fakeOpenCode = (
     expect(searchParams.get("sessionID")).toBe("root");
     expect(searchParams.get("descendants")).toBe("true");
     polls += 1;
+
+    if (scenario === "teardown-unowned-error") {
+      if (polls === 1) {
+        return Response.json(
+          { _tag: "InternalServerError", message: "Job list failed" },
+          { status: 500 }
+        );
+      }
+
+      return Response.json({
+        data: [
+          {
+            id: "job",
+            kind: "subagent",
+            sessionID: "root",
+            childSessionID: "child",
+            status: "completed",
+          },
+        ],
+      });
+    }
+
+    if (scenario === "child-active-and-unowned") {
+      return Response.json({
+        data:
+          polls >= 2
+            ? [
+                {
+                  id: "job",
+                  kind: "subagent",
+                  sessionID: "root",
+                  childSessionID: "child",
+                  status: "completed",
+                },
+              ]
+            : [],
+      });
+    }
 
     return Response.json({
       data:
@@ -205,7 +271,9 @@ const fakeOpenCode = (
       scenario === "readiness-and-settled-reply" ||
       scenario === "report-race" ||
       scenario === "active-overlap-no-sse" ||
-      scenario === "child-failure"
+      scenario === "child-failure" ||
+      scenario === "child-active-and-unowned" ||
+      scenario === "teardown-unowned-error"
     ) {
       return Response.json({ data: [] });
     }
@@ -492,6 +560,12 @@ const fakeOpenCode = (
             return Response.json({ data: { root: { type: "running" } } });
           }
 
+          if (childActivePending) {
+            childActivePending = false;
+
+            return Response.json({ data: { child: { type: "running" } } });
+          }
+
           return Response.json({ data: {} });
         }
 
@@ -652,6 +726,54 @@ test("propagates child subagent execution failures as retryable diagnostics", as
       status: 503,
       retryable: true,
     });
+  } finally {
+    await fixture.server.stop(true);
+  }
+});
+
+test("waits for buffered unowned events and owned children listed in session.active before quiescence", async () => {
+  const fixture = fakeOpenCode("child-active-and-unowned");
+
+  try {
+    const result = await fixture.run(1500);
+    expect(result.exitCode).toBe(0);
+    expect(result.errorDiagnostic).toBeNull();
+    expect(fixture.actions).toContainEqual({ type: "permission" });
+    expect(
+      fixture.calls.filter((call) => call === "GET /api/session/active")
+    ).toHaveLength(2);
+    expect(
+      fixture.calls.indexOf("GET /api/session/root/message")
+    ).toBeGreaterThan(fixture.calls.lastIndexOf("GET /api/session/active"));
+    expect(
+      result.childMessagesBySessionId.get("child")?.map(({ id }) => id)
+    ).toEqual(["review"]);
+  } finally {
+    await fixture.server.stop(true);
+  }
+});
+
+test("does not replay buffered unowned child interactions or overwrite primary failure during teardown", async () => {
+  const fixture = fakeOpenCode("teardown-unowned-error");
+
+  try {
+    const result = await fixture.run(1500);
+    expect(result.exitCode).toBe(1);
+    expect(result.errorDiagnostic).toMatchObject({
+      errorType: "UnexpectedStatus",
+      status: 500,
+      retryable: true,
+    });
+    expect(result.questionFormCount).toBe(0);
+    expect(fixture.actions).toEqual([]);
+    expect(
+      fixture.calls.some(
+        (call) => call.includes("/permission/") || call.includes("/form/")
+      )
+    ).toBe(false);
+    expect(
+      result.childMessagesBySessionId.get("child")?.map(({ id }) => id)
+    ).toEqual(["review"]);
   } finally {
     await fixture.server.stop(true);
   }
