@@ -130,80 +130,23 @@ export const parseJsonText = (text: string): JsonValue => {
   );
 };
 
-const stripJsonc = (text: string): string => {
-  const output: string[] = [];
-  let inString = false;
-  let escaped = false;
-  let lastToken = "";
-  let trailingComma: number | undefined;
+export const parseJsoncObject = (text: string): JsonObject => {
+  let parsed: unknown;
 
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text.charAt(index);
-
-    if (inString) {
-      output.push(char);
-
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === '"') {
-        inString = false;
-      }
-
-      continue;
-    }
-
-    const next = text.charAt(index + 1);
-
-    if (char === "/" && next === "/") {
-      while (
-        index + 1 < text.length &&
-        !"\r\n".includes(text.charAt(index + 1))
-      ) {
-        index += 1;
-      }
-
-      output.push(" ");
-      continue;
-    }
-
-    if (char === "/" && next === "*") {
-      const end = text.indexOf("*/", index + 2);
-
-      if (end === -1) {
-        throw new SyntaxError("Unterminated block comment in JSONC text.");
-      }
-
-      index = end + 1;
-      output.push(" ");
-      continue;
-    }
-
-    if (!" \t\r\n".includes(char)) {
-      if (trailingComma !== undefined && (char === "]" || char === "}")) {
-        output[trailingComma] = "";
-      }
-
-      trailingComma =
-        char === "," && lastToken !== "" && !"[{,:".includes(lastToken)
-          ? output.length
-          : undefined;
-      inString = char === '"';
-      lastToken = char;
-    }
-
-    output.push(char);
+  try {
+    parsed = Bun.JSONC.parse(text);
+  } catch (error) {
+    throw new SyntaxError("Invalid JSONC text.", { cause: error });
   }
 
-  return output.join("");
-};
+  if (!isJsonValue(parsed)) {
+    throw new SyntaxError(
+      "JSONC text contains a value that cannot be represented as JSON."
+    );
+  }
 
-export const parseJsoncObject = (text: string): JsonObject => {
-  const value = parseJsonText(stripJsonc(text));
-
-  if (isJsonRecord(value)) {
-    return value;
+  if (isJsonRecord(parsed)) {
+    return parsed;
   }
 
   throw new SyntaxError("Expected a JSONC object at the root.");

@@ -7,7 +7,7 @@ import type {
 import { isFiniteNumber } from "../util/json.ts";
 import type { SessionRunResult } from "./session-runner.ts";
 
-export interface SubagentTokenTotals {
+interface SubagentTokenTotals {
   readonly input_tokens: number;
   readonly output_tokens: number;
   readonly reasoning_tokens: number;

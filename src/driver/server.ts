@@ -2,11 +2,12 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { OpenCode } from "@opencode/client";
 import type { OpenCodeClient } from "@opencode/client";
+import { Schema } from "effect";
 
 import { toBwrapEnvArgs } from "../sandbox/env.ts";
 import type { MountPlan } from "../sandbox/mount-plan.ts";
 import { killProcessGroup } from "../sandbox/process.ts";
-import { isJsonObject, isString, parseJsonText } from "../util/json.ts";
+import { parseJsonText } from "../util/json.ts";
 
 interface StartServerOptions {
   readonly repoDir: string;
@@ -26,25 +27,23 @@ export interface ServerHandle {
   readonly close: () => Promise<void>;
 }
 
+const StartupPayloadSchema = Schema.Struct({
+  url: Schema.String.check(
+    Schema.isPattern(/^http:\/\/127\.0\.0\.1:\d{1,5}$/u),
+    Schema.makeFilter((url) => URL.canParse(url))
+  ),
+});
+
+const decodeStartupPayload = Schema.decodeUnknownSync(StartupPayloadSchema);
+
 const startupUrl = (line: string): string => {
   try {
-    const value = parseJsonText(line);
-
-    if (
-      isJsonObject(value) &&
-      isString(value.url) &&
-      /^http:\/\/127\.0\.0\.1:\d{1,5}$/u.test(value.url) &&
-      URL.canParse(value.url)
-    ) {
-      return value.url;
-    }
+    return decodeStartupPayload(parseJsonText(line)).url;
   } catch (error) {
     throw new Error("Invalid OpenCode startup URL on stdout.", {
       cause: error,
     });
   }
-
-  throw new Error("Invalid OpenCode startup URL on stdout.");
 };
 
 export const startOpenCodeServer = async (

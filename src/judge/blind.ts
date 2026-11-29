@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
+import { Schema } from "effect";
+
 import {
   analyzeTrialCodeCraft,
   splitGitDiffSections,
@@ -242,6 +244,8 @@ export const exportCoderDiffJudgePacket = async (
   return finalizePacket(byId);
 };
 
+const isBoolean = Schema.is(Schema.Boolean);
+
 const hasExactKeys = (values: JsonObject, keys: readonly string[]): boolean =>
   Object.keys(values).length === keys.length &&
   keys.every((key) => Object.hasOwn(values, key));
@@ -274,7 +278,7 @@ export const validateBlindJudgeAnswers = (
           rubric.map((key) => {
             const value = answers[key];
 
-            if (value !== true && value !== false) {
+            if (!isBoolean(value)) {
               throw new Error(`Answer ${id}.${key} must be a boolean.`);
             }
 
