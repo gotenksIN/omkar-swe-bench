@@ -1,7 +1,5 @@
 import { compileSystemMounts } from "./mount-plan.ts";
 
-export type SandboxMode = "require" | "auto" | "off";
-
 export const probeSandbox = async (): Promise<{
   available: boolean;
   reason: string | null;

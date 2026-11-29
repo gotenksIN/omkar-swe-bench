@@ -7,7 +7,6 @@ import { parseArgs } from "node:util";
 import {
   CODER_MODELS,
   PAIR_REVIEWER_MODELS,
-  parseModelSpec,
   REVIEWER_MODELS,
   validateModels,
 } from "./config/models.ts";
@@ -28,6 +27,7 @@ import { readResultsJson, writeResultsJson } from "./report/results-io.ts";
 import { formatModelPairLabel, summarizeBenchmark } from "./report/scoring.ts";
 import { runPool, scheduleTrials } from "./runner/pool.ts";
 import { runTrial, validateTrialCatalog } from "./runner/run-trial.ts";
+import { jobModelSpecs, jobProviderIds } from "./runner/types.ts";
 import type { RunConfig, TrialJob, TrialResult } from "./runner/types.ts";
 import { probeSandbox, RunController } from "./sandbox/process.ts";
 import {
@@ -177,15 +177,9 @@ const preflightCatalogs = async (
   jobs: readonly TrialJob[],
   options: RunConfig
 ): Promise<void> => {
-  const catalogs = Map.groupBy(jobs, ({ model, reviewerModel }) => {
-    const specs = reviewerModel === null ? [model] : [model, reviewerModel];
-
-    const providers = new Set(
-      specs.map((spec) => parseModelSpec(spec).providerID)
-    );
-
-    return JSON.stringify([...providers].toSorted());
-  });
+  const catalogs = Map.groupBy(jobs, (job) =>
+    JSON.stringify(jobProviderIds(job).toSorted())
+  );
 
   const groups = [...catalogs.values()];
 
@@ -196,15 +190,8 @@ const preflightCatalogs = async (
       break;
     }
 
-    const specs = new Set(
-      group.flatMap(({ model, reviewerModel }) =>
-        reviewerModel === null ? [model] : [model, reviewerModel]
-      )
-    );
-
-    const providers = [
-      ...new Set([...specs].map((spec) => parseModelSpec(spec).providerID)),
-    ].toSorted();
+    const specs = new Set(group.flatMap(jobModelSpecs));
+    const providers = jobProviderIds(job).toSorted();
 
     progress(
       `Preflighting catalog ${index + 1}/${groups.length} (${providers.join(", ")})...`
@@ -305,11 +292,9 @@ const collectModelSpecs = (
     ...(explicitReviewers ?? []),
   ]);
 
-  for (const { model, reviewerModel } of jobs) {
-    modelSpecs.add(model);
-
-    if (reviewerModel !== null) {
-      modelSpecs.add(reviewerModel);
+  for (const job of jobs) {
+    for (const spec of jobModelSpecs(job)) {
+      modelSpecs.add(spec);
     }
   }
 

@@ -1,5 +1,5 @@
-import { parseModelSpec } from "../config/models.ts";
 import type { EvalTask } from "../tasks/base.ts";
+import { jobProviderIds } from "./types.ts";
 import type { TrialJob, TrialResult } from "./types.ts";
 
 interface TrialMatrix {
@@ -44,16 +44,6 @@ interface PoolOptions {
   readonly onResult?: (completed: readonly TrialResult[]) => void;
 }
 
-const jobProviders = (job: TrialJob): readonly string[] => {
-  const providers = new Set([parseModelSpec(job.model).providerID]);
-
-  if (job.reviewerModel !== null) {
-    providers.add(parseModelSpec(job.reviewerModel).providerID);
-  }
-
-  return [...providers];
-};
-
 export const runPool = async (
   jobs: readonly TrialJob[],
   execute: (job: TrialJob, signal: AbortSignal) => Promise<TrialResult>,
@@ -74,7 +64,7 @@ export const runPool = async (
   const pending = jobs.map((job, index) => ({
     index,
     job,
-    providers: jobProviders(job),
+    providers: jobProviderIds(job),
   }));
 
   const activeByProvider = new Map<string, number>();

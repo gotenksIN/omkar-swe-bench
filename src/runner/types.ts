@@ -1,3 +1,4 @@
+import { parseModelSpec } from "../config/models.ts";
 import type { TrialTelemetry } from "../driver/telemetry.ts";
 import type { CheckOutcomes, Defect } from "../graders/types.ts";
 import type { EvalTask } from "../tasks/base.ts";
@@ -71,6 +72,23 @@ export interface TrialJob {
   readonly reviewerModel: string | null;
   readonly repetition: number;
 }
+
+export const jobModelSpecs = (
+  job: Pick<TrialJob, "model" | "reviewerModel">
+): readonly string[] =>
+  job.reviewerModel === null ? [job.model] : [job.model, job.reviewerModel];
+
+export const jobProviderIds = (
+  job: Pick<TrialJob, "model" | "reviewerModel">
+): readonly string[] => {
+  const providers = new Set<string>();
+
+  for (const spec of jobModelSpecs(job)) {
+    providers.add(parseModelSpec(spec).providerID);
+  }
+
+  return [...providers];
+};
 
 export interface RunConfig {
   readonly runId: string;

@@ -9,7 +9,6 @@ import { killProcessGroup } from "../sandbox/process.ts";
 import { isJsonObject, isString, parseJsonText } from "../util/json.ts";
 
 export interface StartServerOptions {
-  readonly trialDir: string;
   readonly repoDir: string;
   readonly sandboxed: boolean;
   readonly mountPlan: MountPlan | null;

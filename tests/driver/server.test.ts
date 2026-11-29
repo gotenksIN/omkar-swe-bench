@@ -66,7 +66,6 @@ test.skipIf(!sandbox.available || executable === null)(
       });
 
       const server = await startOpenCodeServer({
-        trialDir,
         repoDir,
         mountPlan,
         envVars,
@@ -160,7 +159,6 @@ test.each([
 
     await expectServerRejects(
       startOpenCodeServer({
-        trialDir,
         repoDir: trialDir,
         sandboxed: false,
         mountPlan: null,
@@ -197,7 +195,6 @@ wait
 
     await expectServerRejects(
       startOpenCodeServer({
-        trialDir,
         repoDir: trialDir,
         sandboxed: false,
         mountPlan: null,
@@ -246,7 +243,6 @@ test("drains stderr before classifying deterministic launch failures as SandboxL
 
     try {
       await startOpenCodeServer({
-        trialDir,
         repoDir: trialDir,
         sandboxed: false,
         mountPlan: null,
@@ -285,7 +281,6 @@ test("preserves SandboxLaunchError when server exits right after printing a star
 
     try {
       await startOpenCodeServer({
-        trialDir,
         repoDir: trialDir,
         sandboxed: false,
         mountPlan: null,

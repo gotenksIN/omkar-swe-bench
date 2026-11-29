@@ -45,27 +45,25 @@ const checkJsonValue = (
   ancestors.add(boxed);
 
   try {
+    const hasJsonDataProperty = (key: string | number): boolean => {
+      const entry = Object.getOwnPropertyDescriptor(boxed, key);
+
+      return (
+        entry !== undefined &&
+        Object.hasOwn(entry, "value") &&
+        checkJsonValue(entry.value, ancestors)
+      );
+    };
+
     if (array) {
       for (let index = 0; index < value.length; index += 1) {
-        const entry = Object.getOwnPropertyDescriptor(value, index);
-
-        if (
-          !entry ||
-          !Object.hasOwn(entry, "value") ||
-          !checkJsonValue(entry.value, ancestors)
-        ) {
+        if (!hasJsonDataProperty(index)) {
           return false;
         }
       }
     } else {
       for (const key of Object.getOwnPropertyNames(boxed)) {
-        const entry = Object.getOwnPropertyDescriptor(boxed, key);
-
-        if (
-          !entry ||
-          !Object.hasOwn(entry, "value") ||
-          !checkJsonValue(entry.value, ancestors)
-        ) {
+        if (!hasJsonDataProperty(key)) {
           return false;
         }
       }

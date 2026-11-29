@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import nodePath from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { parseModelSpec, validateModels } from "../config/models.ts";
+import { validateModels } from "../config/models.ts";
 import { buildTrialConfig, writeTrialConfig } from "../config/prompts.ts";
 import type { TrialConfigOptions } from "../config/prompts.ts";
 import {
@@ -47,7 +47,7 @@ import {
   reviewHandoffs,
 } from "../tasks/pair/handoffs.ts";
 import { assertNoSymlinkBoundary, ensureDir0700 } from "../util/fs.ts";
-import { serializeSeededDefects } from "./types.ts";
+import { jobProviderIds, serializeSeededDefects } from "./types.ts";
 import type { RunConfig, TrialJob, TrialResult } from "./types.ts";
 
 const stateDirs = ["repo", "home", "data", "state", "cache"];
@@ -342,11 +342,7 @@ const runTrialLifecycle = async (
   const runDir = nodePath.join(workspaceRoot, options.runId);
   const trialDir = nodePath.join(runDir, trialId);
   const repoDir = nodePath.join(trialDir, "repo");
-  const modelSpecs = reviewerModel === null ? [model] : [model, reviewerModel];
-
-  const activeProviderIds = new Set(
-    modelSpecs.map((spec) => parseModelSpec(spec).providerID)
-  );
+  const activeProviderIds = new Set(jobProviderIds(job));
 
   const tsCompilerDirs =
     catalogSpecs === undefined && task.needsTsCompiler
@@ -380,10 +376,14 @@ const runTrialLifecycle = async (
   let spentRetryUsd = 0;
   let outerRetries = 0;
 
-  const prepareFixture = async () => {
+  const ensureStateDirs = (): void => {
     for (const name of stateDirs) {
       ensureDir0700(nodePath.join(trialDir, name));
     }
+  };
+
+  const prepareFixture = async () => {
+    ensureStateDirs();
 
     const fixture = await task.setupRepo(repoDir);
     setup = fixture;
@@ -510,14 +510,30 @@ const runTrialLifecycle = async (
       return { mountPlan, envVars };
     };
 
-    const runCatalogCheck = async (specs: readonly string[]): Promise<void> => {
-      for (const name of stateDirs) {
-        ensureDir0700(nodePath.join(trialDir, name));
-      }
-
+    const writeTrialConfigs = (
+      taskSetup: TaskSetupResult | undefined
+    ): void => {
       ensureDir0700(configDir);
-      profile = writeConfig(undefined);
+      profile = writeConfig(taskSetup);
       providerPath = writeProviderConfig(trialDir, providers);
+    };
+
+    const launchTrialServer = async (
+      mountPlan: MountPlan,
+      envVars: ReadonlyMap<string, string>
+    ): Promise<ServerHandle> =>
+      await startOpenCodeServer({
+        repoDir,
+        sandboxed,
+        mountPlan,
+        envVars,
+        startupTimeoutMs,
+        signal,
+      });
+
+    const runCatalogCheck = async (specs: readonly string[]): Promise<void> => {
+      ensureStateDirs();
+      writeTrialConfigs(undefined);
 
       const { mountPlan, envVars } = planTrialSandbox({
         readOnlyRepo: true,
@@ -530,15 +546,7 @@ const runTrialLifecycle = async (
 
       try {
         try {
-          server = await startOpenCodeServer({
-            trialDir,
-            repoDir,
-            sandboxed,
-            mountPlan,
-            envVars,
-            startupTimeoutMs,
-            signal,
-          });
+          server = await launchTrialServer(mountPlan, envVars);
 
           if (!signal.aborted) {
             await waitForLocationReady(
@@ -581,9 +589,7 @@ const runTrialLifecycle = async (
 
     const prepareAttempt = async () => {
       const attempt = await prepareFixture();
-      ensureDir0700(configDir);
-      profile = writeConfig(attempt.fixture);
-      providerPath = writeProviderConfig(trialDir, providers);
+      writeTrialConfigs(attempt.fixture);
 
       return attempt;
     };
@@ -607,15 +613,7 @@ const runTrialLifecycle = async (
 
       try {
         try {
-          server = await startOpenCodeServer({
-            trialDir,
-            repoDir,
-            sandboxed,
-            mountPlan,
-            envVars,
-            startupTimeoutMs,
-            signal,
-          });
+          server = await launchTrialServer(mountPlan, envVars);
         } catch (error_) {
           attemptRun = startupFailure(error_, signal);
         }
