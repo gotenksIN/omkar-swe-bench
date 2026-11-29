@@ -7,7 +7,7 @@ export type TaskLanguage = "python" | "typescript" | "git" | "mixed";
 
 export type FindingSeverity = 0 | 1 | 2 | 3;
 
-export interface DefectLocation {
+interface DefectLocation {
   readonly file: string;
   readonly lineRange: readonly [number, number];
 }

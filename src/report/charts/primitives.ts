@@ -26,7 +26,7 @@ export const FONT_SANS =
 export const FONT_MONO =
   "'Geist Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 
-export const SVG_THEME_STYLE = `<style>
+const SVG_THEME_STYLE = `<style>
 .omkar-chart {
   --c-bg: #fcfcfc;
   --c-card: #ffffff;
@@ -233,7 +233,7 @@ export const escapeMarkup = (text: string): string =>
 
 export const esc = escapeMarkup;
 
-export const providerDisplay = (provider: string): string => {
+const providerDisplay = (provider: string): string => {
   switch (provider) {
     case "anthropic": {
       return "Anthropic";

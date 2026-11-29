@@ -9,23 +9,23 @@ import type { TrialResult } from "../runner/types.ts";
 import { canonicalJsonStringify, isJsonObject } from "../util/json.ts";
 import type { JsonObject, JsonValue } from "../util/json.ts";
 
-export interface JudgeCase {
+interface JudgeCase {
   readonly id: string;
   readonly evidence: JsonObject;
   readonly rubric: readonly string[];
 }
 
-export interface JudgePacket {
+interface JudgePacket {
   readonly cases: readonly JudgeCase[];
   readonly answers: Readonly<Record<string, Readonly<Record<string, null>>>>;
 }
 
-export interface CoderDiffJudgeOptions {
+interface CoderDiffJudgeOptions {
   readonly normalize?: boolean;
   readonly passingOnly?: boolean;
 }
 
-export const CODER_DIFF_RUBRIC = [
+const CODER_DIFF_RUBRIC = [
   "idiomatic_control_flow",
   "sound_error_and_resource_handling",
   "appropriate_abstraction_size",

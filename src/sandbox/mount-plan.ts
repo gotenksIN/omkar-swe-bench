@@ -5,14 +5,14 @@ import { assertNoSymlinkBoundary } from "../util/fs.ts";
 import { COMMIT_GUARD_PACKAGE, resolveTsCompilerDir } from "./tools.ts";
 import type { HostToolFile, TsCompilerDir } from "./tools.ts";
 
-export interface BindMount {
+interface BindMount {
   readonly source: string;
   readonly target: string;
   readonly readOnly: boolean;
   readonly isFile: boolean;
 }
 
-export interface SymlinkMount {
+interface SymlinkMount {
   readonly linkTarget: string;
   readonly path: string;
 }
@@ -31,10 +31,6 @@ export interface MountPlanInput {
 }
 
 export interface MountPlan {
-  readonly unshareArgs: readonly string[];
-  readonly symlinks: readonly SymlinkMount[];
-  readonly tmpfsPaths: readonly string[];
-  readonly ensureDirs: readonly string[];
   readonly binds: readonly BindMount[];
   readonly bwrapArgs: readonly string[];
 }
@@ -50,10 +46,13 @@ const etcEntries = [
   "/etc/group",
 ];
 
-export const compileSystemMounts = (): Pick<
-  MountPlan,
-  "unshareArgs" | "symlinks" | "binds" | "bwrapArgs"
-> => {
+interface SystemMounts {
+  readonly symlinks: readonly SymlinkMount[];
+  readonly binds: readonly BindMount[];
+  readonly bwrapArgs: readonly string[];
+}
+
+export const compileSystemMounts = (): SystemMounts => {
   const unshareArgs = [
     "--unshare-pid",
     "--unshare-ipc",
@@ -83,7 +82,7 @@ export const compileSystemMounts = (): Pick<
     }
   }
 
-  return { unshareArgs, symlinks, binds, bwrapArgs };
+  return { symlinks, binds, bwrapArgs };
 };
 
 export const containsPath = (directory: string, path: string): boolean =>
@@ -115,7 +114,6 @@ const depth = (path: string): number => path.split("/").length;
 const addHostToolMounts = (
   input: MountPlanInput,
   trialDir: string,
-  tmpfsPaths: string[],
   bwrapArgs: string[],
   bind: (mount: BindMount) => void
 ): void => {
@@ -125,7 +123,6 @@ const addHostToolMounts = (
 
   const hostBin = nodePath.join(trialDir, "host-bin");
   const seenNames = new Set<string>();
-  tmpfsPaths.push(hostBin);
   bwrapArgs.push("--tmpfs", hostBin);
 
   for (const { name, sourcePath } of input.hostToolFiles) {
@@ -222,7 +219,6 @@ export const compileMountPlan = (input: MountPlanInput): MountPlan => {
   const binds = [...system.binds];
   const bwrapArgs = [...system.bwrapArgs];
   const ensureDirs = new Set<string>();
-  const tmpfsPaths = ["/tmp", hostHome];
 
   const bind = (mount: BindMount): void => {
     binds.push(mount);
@@ -252,7 +248,7 @@ export const compileMountPlan = (input: MountPlanInput): MountPlan => {
 
   bwrapArgs.push("--proc", "/proc", "--dev", "/dev");
 
-  for (const path of tmpfsPaths) {
+  for (const path of ["/tmp", hostHome]) {
     bwrapArgs.push("--tmpfs", path);
   }
 
@@ -308,14 +304,10 @@ export const compileMountPlan = (input: MountPlanInput): MountPlan => {
     bind(mount);
   }
 
-  addHostToolMounts(input, trialDir, tmpfsPaths, bwrapArgs, bind);
+  addHostToolMounts(input, trialDir, bwrapArgs, bind);
   addCacheAndTsMounts(input, trialDir, ensureParent, bind);
 
   return {
-    unshareArgs: system.unshareArgs,
-    symlinks: system.symlinks,
-    tmpfsPaths,
-    ensureDirs: [...ensureDirs],
     binds,
     bwrapArgs,
   };

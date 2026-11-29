@@ -20,10 +20,9 @@ export interface UnwrappedCommand {
   readonly executable: string;
   readonly args: readonly string[];
   readonly rejectedFlag: string | null;
-  readonly rawWords: readonly string[];
 }
 
-export interface GitCommitInvocation {
+interface GitCommitInvocation {
   readonly amend: boolean;
   readonly noEdit: boolean;
   readonly args: readonly string[];
@@ -32,7 +31,6 @@ export interface GitCommitInvocation {
 export interface ParsedShellScript {
   readonly commands: readonly SimpleCommand[];
   readonly unwrapped: readonly UnwrappedCommand[];
-  readonly gitCommits: readonly GitCommitInvocation[];
   readonly malformed: boolean;
 }
 
@@ -254,7 +252,6 @@ export const unwrapSimpleCommand = (
     executable,
     args,
     rejectedFlag: args.find((arg) => NON_EXECUTION_FLAGS.has(arg)) ?? null,
-    rawWords,
   };
 };
 

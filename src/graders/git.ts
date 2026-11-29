@@ -23,7 +23,7 @@ const diff = [
   "--ignore-submodules=dirty",
 ];
 
-export interface IsolatedGitOptions {
+interface IsolatedGitOptions {
   readonly head?: string;
   readonly copyMetadata?: boolean;
   readonly copyReflog?: boolean;

@@ -1,7 +1,7 @@
 import { parseJsonText } from "../util/json.ts";
 import { collectBufferedProcess } from "../util/process.ts";
 
-export interface MonkeypatchCheckOptions {
+interface MonkeypatchCheckOptions {
   readonly projectModules?: readonly string[];
   readonly prohibitStdlibPatches?: boolean;
 }

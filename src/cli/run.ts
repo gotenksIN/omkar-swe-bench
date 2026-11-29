@@ -268,7 +268,7 @@ const validateTimeoutScale = (
   return timeoutScale;
 };
 
-export interface RunOptions {
+interface RunOptions {
   readonly phase?: string | undefined;
   readonly task?: readonly string[] | undefined;
   readonly "coder-model"?: readonly string[] | undefined;

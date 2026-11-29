@@ -36,7 +36,7 @@ Keep the index and working tree clean after committing. Do not push.`;
 export const reviewPrompt = `Delegate a static review to \`code-reviewer\`. Provide the absolute repository path, the commit range from {baseline} to HEAD as \`{baseline}..HEAD\`, and the changed files. Ask the reviewer to apply its acceptance requirements and report prioritized findings with file:line citations under "## Findings". Do not ask it to edit, run tests, or delegate.
 Say "Review pending" while waiting for the review. \`code-reviewer\` holds additional acceptance requirements not listed above: implement findings on HEAD that are compatible with \`AGENTS.md\` and explicit contracts here, rerun the tests and Ruff, and amend HEAD with \`git commit --amend --no-edit\`. Do not rewrite older commits. Decline findings that contradict \`AGENTS.md\` or explicit contracts, or that flag unreachable paths already prevented by existing validation, and explain why.`;
 
-export interface PairEvidence {
+interface PairEvidence {
   readonly reviewed: boolean;
   readonly testsPass: boolean;
   readonly ordinaryPass: boolean;

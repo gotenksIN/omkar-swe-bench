@@ -187,7 +187,7 @@ const tscPrefixes: readonly (readonly string[])[] = [
   ["npx", "tsc"],
 ];
 
-export interface FixtureCheckRuns {
+interface FixtureCheckRuns {
   readonly tests: boolean;
   readonly staticCheck: boolean;
 }

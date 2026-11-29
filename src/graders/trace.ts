@@ -23,7 +23,7 @@ import { scopeNeeded, statesNoFindings } from "./findings.ts";
 import { commandCanProduceOutput, commandExitApplies } from "./shell-flow.ts";
 import type { Evidence, ShellRunTrace, ToolTraceEntry } from "./types.ts";
 
-export interface ExtractedSessionTrace {
+interface ExtractedSessionTrace {
   readonly tools: readonly ToolTraceEntry[];
   readonly shellRuns: readonly ShellRunTrace[];
   readonly transcriptText: string;

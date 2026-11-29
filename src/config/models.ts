@@ -31,14 +31,14 @@ export const PAIR_REVIEWER_MODELS: readonly string[] = [
   "google/gemini-4-neon#medium",
 ];
 
-export interface ParsedModelSpec {
+interface ParsedModelSpec {
   readonly spec: string;
   readonly providerID: string;
   readonly modelID: string;
   readonly variant: string | undefined;
 }
 
-export type ModelRef = NonNullable<SessionCreateInput["model"]>;
+type ModelRef = NonNullable<SessionCreateInput["model"]>;
 
 export const parseModelSpec = (spec: string): ParsedModelSpec => {
   const match =
@@ -80,7 +80,7 @@ export const parseModelRef = (spec: string): ModelRef => {
   return { id, providerID, variant };
 };
 
-export interface ValidateModelsOptions {
+interface ValidateModelsOptions {
   readonly client?: Pick<OpenCodeClient, "model">;
   readonly directory?: string;
 }

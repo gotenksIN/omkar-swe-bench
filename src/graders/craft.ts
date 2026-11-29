@@ -22,14 +22,14 @@ import {
 import { runBufferedProcess } from "../util/process.ts";
 import type { BufferedProcessResult } from "../util/process.ts";
 
-export interface CraftDiagnostic {
+interface CraftDiagnostic {
   readonly rule: string;
   readonly file: string;
   readonly line: number | null;
   readonly message: string;
 }
 
-export interface CodeCraftMetrics {
+interface CodeCraftMetrics {
   readonly language: "python" | "typescript";
   readonly changedFiles: readonly string[];
   readonly prodFiles: readonly string[];
@@ -49,7 +49,7 @@ export interface CodeCraftMetrics {
   readonly structuralViolations: readonly CraftDiagnostic[];
 }
 
-export interface TrialCraftReport {
+interface TrialCraftReport {
   readonly taskId: string;
   readonly role: "coder" | "pair";
   readonly model: string;
@@ -60,7 +60,7 @@ export interface TrialCraftReport {
   readonly logDiffExpansionRatio: number | null;
 }
 
-export interface ModelCraftSummary {
+interface ModelCraftSummary {
   readonly model: string;
   readonly trials: number;
   readonly totalAddedProdLines: number;

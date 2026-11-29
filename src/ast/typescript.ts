@@ -20,7 +20,7 @@ import {
 } from "./typescript-aliases.ts";
 import type { TypeBindings } from "./typescript-aliases.ts";
 
-export interface TypeScriptViolation {
+interface TypeScriptViolation {
   readonly file: string;
   readonly line: number;
   readonly column: number;
@@ -28,7 +28,7 @@ export interface TypeScriptViolation {
   readonly message: string;
 }
 
-export interface TypeScriptAstReport {
+interface TypeScriptAstReport {
   readonly passed: boolean;
   readonly violations: readonly TypeScriptViolation[];
 }

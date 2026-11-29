@@ -1,6 +1,5 @@
 import {
   ASSIGNMENT,
-  extractGitCommit,
   isAssignment,
   normalizeExecutable,
   quotedNonAssignments,
@@ -9,7 +8,6 @@ import {
   unwrapSimpleCommand,
 } from "./bash-commands.ts";
 import type {
-  GitCommitInvocation,
   ParsedShellScript,
   ShellOperator,
   ShellWord,
@@ -24,7 +22,6 @@ export {
 } from "./bash-commands.ts";
 
 export type {
-  GitCommitInvocation,
   ParsedShellScript,
   ShellOperator,
   ShellWord,
@@ -79,7 +76,6 @@ interface ShellAnalysis {
   malformed: boolean;
   readonly commands: SimpleCommand[];
   readonly unwrapped: UnwrappedCommand[];
-  readonly gitCommits: GitCommitInvocation[];
 }
 
 const shellOperator = (text: string): ShellOperator | null => {
@@ -592,12 +588,6 @@ class ShellScanner {
 
     this.result.unwrapped.push(unwrapped);
 
-    const commit = extractGitCommit(unwrapped);
-
-    if (commit) {
-      this.result.gitCommits.push(commit);
-    }
-
     this.inspectNestedShell(cmd, unwrapped, commandIndex, depth, nesting);
   }
 
@@ -729,7 +719,6 @@ export const parseShellScript = (command: string): ParsedShellScript => {
   const result: ShellAnalysis = {
     commands: [],
     unwrapped: [],
-    gitCommits: [],
     malformed: false,
   };
 

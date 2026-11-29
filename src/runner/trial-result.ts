@@ -17,7 +17,7 @@ import type { TrialResult } from "./types.ts";
 const interruptedMessage = "The trial was interrupted.";
 const interruptedError = `AbortError: ${interruptedMessage}`;
 
-export const summarizeGit = (state: GitState): string =>
+const summarizeGit = (state: GitState): string =>
   [
     ...[state.committed, state.staged, state.unstaged, state.untrackedDiff].map(
       (diff, index) =>
@@ -30,7 +30,7 @@ export const summarizeGit = (state: GitState): string =>
     ),
   ].join("");
 
-export const formatRunError = (
+const formatRunError = (
   partial: boolean,
   diagnostic: SessionRunResult["errorDiagnostic"]
 ): string | null => {
@@ -48,7 +48,7 @@ export const formatRunError = (
   return `${statusPrefix}${diagnostic.errorType}: ${diagnostic.message}`;
 };
 
-export const mergeChildEvidence = (
+const mergeChildEvidence = (
   run: SessionRunResult,
   root: ReturnType<typeof extractSessionEvidence>
 ) => {
@@ -91,7 +91,7 @@ export const formatUnexpectedError = (
   return `${name}: ${detail}`;
 };
 
-export interface TrialIdentityInput {
+interface TrialIdentityInput {
   readonly task: EvalTask;
   readonly model: string;
   readonly reviewerModel: string | null;
@@ -159,9 +159,9 @@ const captureFinalGit = async (
   }
 };
 
-export type TrialIdentity = ReturnType<typeof buildTrialIdentity>;
+type TrialIdentity = ReturnType<typeof buildTrialIdentity>;
 
-export interface FinalTrialResultInput {
+interface FinalTrialResultInput {
   readonly task: EvalTask;
   readonly fixture: TaskSetupResult;
   readonly beforeGit: GitState;
@@ -317,7 +317,7 @@ export const buildFinalTrialResult = async ({
   return finalResult;
 };
 
-export interface UnexpectedTrialFailureInput {
+interface UnexpectedTrialFailureInput {
   readonly identity: ReturnType<typeof buildTrialIdentity>;
   readonly message: string;
   readonly interrupted: boolean;

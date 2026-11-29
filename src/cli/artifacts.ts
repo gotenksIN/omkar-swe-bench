@@ -58,7 +58,7 @@ const exportPng = (svgPath: string, pngPath: string): void => {
   }
 };
 
-export interface ReportOptions {
+interface ReportOptions {
   readonly input?: readonly string[] | undefined;
   readonly out?: string | undefined;
   readonly "out-dir"?: string | undefined;
@@ -122,7 +122,7 @@ const readInputResults = (inputs: readonly string[]): TrialResult[] => {
   return results;
 };
 
-export interface JudgeOptions {
+interface JudgeOptions {
   readonly input?: readonly string[] | undefined;
   readonly out?: string | undefined;
   readonly answers?: string | undefined;
@@ -159,7 +159,7 @@ export const judge = async (values: JudgeOptions): Promise<number> => {
   return 0;
 };
 
-export interface CraftOptions {
+interface CraftOptions {
   readonly input?: readonly string[] | undefined;
   readonly out?: string | undefined;
   readonly markdown?: boolean | undefined;

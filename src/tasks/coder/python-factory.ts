@@ -11,7 +11,7 @@ import {
 } from "../base.ts";
 import type { EvalTask, FixtureFiles } from "../base.ts";
 
-export interface PythonTask {
+interface PythonTask {
   readonly id: string;
   readonly category: string;
   readonly files: FixtureFiles;

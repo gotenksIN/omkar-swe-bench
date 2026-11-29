@@ -52,7 +52,7 @@ export interface SessionRunResult {
   readonly errorDiagnostic: ErrorDiagnostic | null;
 }
 
-export interface RunSessionOptions {
+interface RunSessionOptions {
   readonly client: OpenCodeClient;
   readonly exitPromise?: Promise<number | null>;
   readonly repoDir: string;

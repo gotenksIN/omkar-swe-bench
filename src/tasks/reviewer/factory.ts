@@ -9,12 +9,12 @@ import {
 } from "../base.ts";
 import type { EvalTask, FixtureFiles } from "../base.ts";
 
-export interface ReviewCommit {
+interface ReviewCommit {
   readonly message: string;
   readonly files: FixtureFiles;
 }
 
-export interface ReviewFixture {
+interface ReviewFixture {
   readonly id: string;
   readonly category: string;
   readonly language: TaskLanguage;

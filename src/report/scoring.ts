@@ -9,12 +9,12 @@ export type FailureTier =
   | "broken_deliverable"
   | "timeout_crash";
 
-export interface DiffMetrics {
+interface DiffMetrics {
   readonly addedLines: number;
   readonly removedLines: number;
 }
 
-export interface TrialAutonomyScore {
+interface TrialAutonomyScore {
   readonly trial: TrialResult;
   readonly lsas: number;
   readonly zsdr: boolean;
@@ -26,7 +26,7 @@ export interface TrialAutonomyScore {
   readonly diff: DiffMetrics;
 }
 
-export interface TierCounts {
+interface TierCounts {
   readonly clean_pass: number;
   readonly self_healed_friction: number;
   readonly hygiene_nudge: number;
@@ -91,7 +91,7 @@ export interface CombinedCoderSummary {
   readonly tierCounts: TierCounts;
 }
 
-export interface PairCellSummary {
+interface PairCellSummary {
   readonly coderModel: string;
   readonly reviewerModel: string;
   readonly trials: number;
@@ -104,7 +104,7 @@ export interface PairCellSummary {
   readonly medianWallS: number;
 }
 
-export interface TaskCellOutcome {
+interface TaskCellOutcome {
   readonly taskId: string;
   readonly role: TaskRole;
   readonly modelLabel: string;
@@ -130,7 +130,7 @@ export interface BenchmarkSummary {
   readonly totalTrials: number;
 }
 
-export interface ParetoPoint {
+interface ParetoPoint {
   readonly id: string;
   readonly x: number;
   readonly y: number;
@@ -178,7 +178,7 @@ const TIER_C_FRICTION = new Set([
   "review_pending",
 ]);
 
-export const providerOf = (spec: string): string => {
+const providerOf = (spec: string): string => {
   const slash = spec.indexOf("/");
 
   return slash > 0 ? spec.slice(0, slash) : "other";

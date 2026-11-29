@@ -1,6 +1,6 @@
 import type { FixtureFiles } from "./base.ts";
 
-export interface PaletteEntry {
+interface PaletteEntry {
   readonly fg: string;
   readonly bg: string;
   readonly darkFg?: string;

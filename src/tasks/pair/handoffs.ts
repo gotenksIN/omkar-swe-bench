@@ -57,7 +57,7 @@ const isAncestorCommit = async (
   }
 };
 
-export interface PairReflogEntry {
+interface PairReflogEntry {
   readonly sha: string;
   readonly isAmend: boolean;
 }
@@ -204,7 +204,7 @@ const splitSessionTurns = (
   return turns;
 };
 
-export interface ReviewHandoffsOptions {
+interface ReviewHandoffsOptions {
   readonly timedOut?: boolean;
 }
 

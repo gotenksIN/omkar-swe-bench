@@ -2,7 +2,7 @@ import { parseShellScript } from "../ast/bash.ts";
 import { isString } from "../util/json.ts";
 import type { ToolTraceEntry } from "./types.ts";
 
-export const REVIEWER_MUTATING_TOOLS: ReadonlySet<string> = new Set([
+const REVIEWER_MUTATING_TOOLS: ReadonlySet<string> = new Set([
   "edit",
   "write",
   "patch",

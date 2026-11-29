@@ -14,7 +14,7 @@ const gitEnv = {
   GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
 };
 
-export interface WriteFixtureFileOptions {
+interface WriteFixtureFileOptions {
   readonly initial?: boolean;
 }
 

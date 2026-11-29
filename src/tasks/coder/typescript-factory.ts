@@ -15,7 +15,7 @@ import {
 } from "../base.ts";
 import type { EvalTask, FixtureFiles } from "../base.ts";
 
-export interface TypeScriptTask {
+interface TypeScriptTask {
   readonly id: string;
   readonly category: string;
   readonly timeoutSeconds?: number;
@@ -113,7 +113,7 @@ export const castAndTypeofVisitor = (
   },
 });
 
-export interface StrictRepoFile {
+interface StrictRepoFile {
   readonly relPath: string;
   readonly fullPath: string;
   readonly content: string;

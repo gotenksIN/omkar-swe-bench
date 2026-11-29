@@ -8,7 +8,7 @@ import type { MountPlan } from "../sandbox/mount-plan.ts";
 import { killProcessGroup } from "../sandbox/process.ts";
 import { isJsonObject, isString, parseJsonText } from "../util/json.ts";
 
-export interface StartServerOptions {
+interface StartServerOptions {
   readonly repoDir: string;
   readonly sandboxed: boolean;
   readonly mountPlan: MountPlan | null;
@@ -22,7 +22,6 @@ export interface ServerHandle {
   readonly baseUrl: string;
   readonly pid: number;
   readonly client: OpenCodeClient;
-  readonly stderrTail: () => string;
   readonly exitPromise: Promise<number | null>;
   readonly close: () => Promise<void>;
 }
@@ -274,7 +273,6 @@ export const startOpenCodeServer = async (
       baseUrl,
       pid: proc.pid,
       client,
-      stderrTail: () => tail,
       exitPromise,
       close,
     };

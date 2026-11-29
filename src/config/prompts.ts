@@ -66,7 +66,7 @@ interface AgentConfig {
   readonly model?: string;
 }
 
-export interface TrialConfig {
+interface TrialConfig {
   readonly $schema: "https://opencode.ai/config.json";
   readonly update: "disable";
   readonly snapshots: false;
@@ -90,7 +90,7 @@ export interface TrialConfigOptions {
   readonly reviewerBrief?: string;
 }
 
-export interface TrialConfigResult {
+interface TrialConfigResult {
   readonly config: TrialConfig;
   readonly agent_profile: string;
 }

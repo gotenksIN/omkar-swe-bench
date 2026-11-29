@@ -4,13 +4,13 @@ export interface BufferedProcessResult {
   readonly stderr: string;
 }
 
-export interface BufferedSubprocess {
+interface BufferedSubprocess {
   readonly exited: Promise<number>;
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
 }
 
-export interface BufferedProcessOptions {
+interface BufferedProcessOptions {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly stdin?: string;

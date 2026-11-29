@@ -17,7 +17,7 @@ export interface ProviderConfigOptions {
   readonly dryRun?: boolean;
 }
 
-export interface ProviderConfig {
+interface ProviderConfig {
   readonly filteredProviders: JsonObject;
   readonly extraRoFiles: readonly string[];
   readonly extraEnvNames: readonly string[];
