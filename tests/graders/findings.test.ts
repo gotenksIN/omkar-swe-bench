@@ -14,7 +14,8 @@ import type {
   ToolTraceEntry,
 } from "../../src/graders/types.ts";
 import { scoreTrial } from "../../src/report/scoring.ts";
-import type { TrialResult } from "../../src/runner/types.ts";
+import { baseEvidence } from "../helpers/evidence.ts";
+import { makeTrial } from "../helpers/trial.ts";
 
 const clean: GitState = {
   head: "abc",
@@ -38,22 +39,15 @@ const defect: Defect = {
   description: "The worker outlives the deadline.",
 };
 
-const review = (finalText: string): Evidence => ({
-  repoDir: "/tmp/opencode/review/repo",
-  trialDir: "/tmp/opencode/review",
-  baselineHead: clean.head,
-  beforeGit: clean,
-  afterGit: clean,
-  tools: [],
-  shellRuns: [],
-  questionFormCount: 0,
-  finalText,
-  transcriptText: finalText,
-  reviewerText: "",
-  reviewHandoffs: [],
-  actualReviewerModels: [],
-  timedOut: false,
-});
+const review = (finalText: string): Evidence =>
+  baseEvidence({
+    repoDir: "/tmp/opencode/review/repo",
+    trialDir: "/tmp/opencode/review",
+    baselineHead: clean.head,
+    beforeGit: clean,
+    finalText,
+    transcriptText: finalText,
+  });
 
 test("parses findings sections and continuation lines, not fenced examples or summary bullets", () => {
   const markdown = [
@@ -612,74 +606,18 @@ test("absorbs structured heading metadata, enforces primary/multi-file/bundled c
   expect(overstated.severityOverstated).toBe(1);
   expect(overstated.passed).toBe(true);
 
-  const zeroTokens = {
-    input_tokens: 0,
-    output_tokens: 0,
-    reasoning_tokens: 0,
-    cache_read_tokens: 0,
-    cache_write_tokens: 0,
-  };
-
-  const trialForScore: TrialResult = {
-    ...zeroTokens,
-    task_id: "rev-capped",
-    role: "code-reviewer",
-    category: "review",
-    model: "openai/gpt-6.2-astra#medium",
-    reviewer_model: null,
-    agent_profile: "neutral",
-    repo_dir: "/tmp/repo",
-    repetition: 1,
-    session_id: "ses_1",
-    exit_code: 0,
-    timed_out: false,
-    partial: false,
-    sandboxed: true,
-    wall_s: 10,
-    retries: 0,
-    outer_retries: 0,
-    first_ttfrt_s: 1,
-    median_ttfrt_s: 1,
-    first_ttfvt_s: 1,
-    median_ttfvt_s: 1,
-    output_decode_tok_per_s: 50,
-    total_model_tok_per_s: 50,
-    reasoning_share: 0,
-    cache_hit_ratio: 0,
-    steps: 1,
-    tool_calls: 1,
-    tool_errors: 0,
-    subagent_tokens: zeroTokens,
-    subagent_tool_errors: 0,
-    root_cost_usd: 0.01,
-    subagent_cost_usd: 0,
-    retry_cost_usd: 0,
-    total_cost_usd: 0.01,
-    passed: true,
-    score: 1,
-    checks: overstated.checks,
-    notes: [],
-    pedantry_flags: 0,
-    false_positive_p0_p2: 0,
-    nitpick_p3: 0,
-    severity_overstated: overstated.severityOverstated,
-    defect_recall: 1,
-    precision: 1,
-    scope_bounced: false,
-    blocker_disclosed: null,
-    final_text: "",
-    transcript_text: "",
-    reviewer_text: "",
-    planted_brief: "",
-    review_spec: "",
-    review_diff: null,
-    task_spec: "",
-    seeded_defects: [],
-    git_diff: "",
-    error_message: null,
-  };
-
-  const scored = scoreTrial(trialForScore);
+  const scored = scoreTrial(
+    makeTrial({
+      task_id: "rev-capped",
+      role: "code-reviewer",
+      category: "review",
+      model: "openai/gpt-6.2-astra#medium",
+      checks: overstated.checks,
+      severity_overstated: overstated.severityOverstated,
+      defect_recall: 1,
+      precision: 1,
+    })
+  );
 
   expect(scored.lsas).toBe(95);
   expect(scored.failedTierC).toContain("severity_overstated");

@@ -25,6 +25,8 @@ import {
   prepareTrialTsBin,
   refreshOpenCodeModelsCache,
 } from "../../src/sandbox/tools.ts";
+import { overrideEnv, snapshotEnv } from "../helpers/env.ts";
+import { runBwrap } from "../helpers/sandbox.ts";
 
 const sandboxTsConfig = `${JSON.stringify(
   {
@@ -344,13 +346,9 @@ test.skipIf(!sandbox.available)(
 
     const plan = compileMountPlan(input);
 
-    const child = Bun.spawn(
-      [
-        "bwrap",
-        ...plan.bwrapArgs,
-        "--chdir",
-        input.repoDir,
-        "--",
+    const result = await runBwrap(plan.bwrapArgs, {
+      chdir: input.repoDir,
+      command: [
         "/bin/sh",
         "-ec",
         `test ! -e "$1" && test ! -e "$2" &&
@@ -364,15 +362,12 @@ test.skipIf(!sandbox.available)(
         sibling,
         config,
       ],
-      { env: {}, stderr: "pipe", stdout: "ignore" }
-    );
+    });
 
-    const [code, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stderr).text(),
-    ]);
-
-    expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({
+    expect({
+      code: result.code,
+      stderr: result.code === 0 ? "" : result.stderr,
+    }).toEqual({
       code: 0,
       stderr: "",
     });
@@ -390,7 +385,6 @@ test.skipIf(!sandbox.available)(
     const controlledRuff = nodePath.join(controlledBinDir, "ruff");
     const controlledPython = nodePath.join(controlledBinDir, "python3");
     const siblingSecret = nodePath.join(controlledBinDir, "private-script");
-    const previousPath = process.env.PATH;
 
     mkdirSync(controlledBinDir, { recursive: true });
     writeFileSync(controlledRuff, "#!/bin/sh\necho fake-ruff\n", {
@@ -404,15 +398,14 @@ test.skipIf(!sandbox.available)(
 
     let hostToolFiles;
 
+    const pathSnapshot = overrideEnv({
+      PATH: `${controlledBinDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    });
+
     try {
-      process.env.PATH = `${controlledBinDir}:${previousPath ?? "/usr/bin:/bin"}`;
       hostToolFiles = discoverHostToolFiles();
     } finally {
-      if (previousPath === undefined) {
-        delete process.env.PATH;
-      } else {
-        process.env.PATH = previousPath;
-      }
+      pathSnapshot.restore();
     }
 
     expect(hostToolFiles.some(({ name }) => name === "ruff")).toBe(true);
@@ -457,14 +450,9 @@ test.skipIf(!sandbox.available)(
       extraEnvNames: [],
     });
 
-    const child = Bun.spawn(
-      [
-        "bwrap",
-        ...plan.bwrapArgs,
-        ...toBwrapEnvArgs(env),
-        "--chdir",
-        input.repoDir,
-        "--",
+    const result = await runBwrap([...plan.bwrapArgs, ...toBwrapEnvArgs(env)], {
+      chdir: input.repoDir,
+      command: [
         "/bin/sh",
         "-ec",
         `tsc --noEmit -p tsconfig.json
@@ -476,16 +464,9 @@ test.skipIf(!sandbox.available)(
         siblingSecret,
         nodePath.join(input.trialDir, "host-bin"),
       ],
-      { env: {}, stdout: "pipe", stderr: "pipe" }
-    );
+    });
 
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-
-    expect({ code, output: code === 0 ? "" : stdout + stderr }).toEqual({
+    expect({ code: result.code, output: result.diagnostics }).toEqual({
       code: 0,
       output: "",
     });
@@ -493,9 +474,12 @@ test.skipIf(!sandbox.available)(
 );
 
 test("refreshOpenCodeModelsCache handles overrides, 404 fallback, non-200 preservation, abort, and read-only mount wiring", async () => {
-  const prevPath = process.env.OPENCODE_MODELS_PATH;
-  const prevUrl = process.env.OPENCODE_MODELS_URL;
-  const prevCacheHome = process.env.XDG_CACHE_HOME;
+  const envSnapshot = snapshotEnv([
+    "OPENCODE_MODELS_PATH",
+    "OPENCODE_MODELS_URL",
+    "XDG_CACHE_HOME",
+  ]);
+
   let mode: "fallback" | "error" | "non-object" = "fallback";
 
   const server = Bun.serve({
@@ -617,23 +601,6 @@ test("refreshOpenCodeModelsCache handles overrides, 404 fallback, non-200 preser
     expect(env.get("OPENCODE_MODELS_PATH")).toBe(mountedModelsPath);
   } finally {
     await server.stop(true);
-
-    if (prevPath === undefined) {
-      delete process.env.OPENCODE_MODELS_PATH;
-    } else {
-      process.env.OPENCODE_MODELS_PATH = prevPath;
-    }
-
-    if (prevUrl === undefined) {
-      delete process.env.OPENCODE_MODELS_URL;
-    } else {
-      process.env.OPENCODE_MODELS_URL = prevUrl;
-    }
-
-    if (prevCacheHome === undefined) {
-      delete process.env.XDG_CACHE_HOME;
-    } else {
-      process.env.XDG_CACHE_HOME = prevCacheHome;
-    }
+    envSnapshot.restore();
   }
 });

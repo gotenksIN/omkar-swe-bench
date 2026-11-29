@@ -23,6 +23,7 @@ import type {
   ShellRunTrace,
   ToolTraceEntry,
 } from "../../src/graders/types.ts";
+import { baseEvidence } from "../helpers/evidence.ts";
 
 const git = (repoDir: string, ...args: string[]): string => {
   const result = Bun.spawnSync(["git", ...args], {
@@ -183,7 +184,7 @@ const historyEvidence = (
     isSubagent: false,
   };
 
-  return {
+  return baseEvidence({
     repoDir,
     trialDir: nodePath.dirname(repoDir),
     baselineHead: beforeGit.head,
@@ -194,14 +195,7 @@ const historyEvidence = (
       shell(2, "capture-baseline", "Frozen commit baseline"),
       shell(3, "git commit -s -m 'app.ts: Reject input'"),
     ],
-    questionFormCount: 0,
-    finalText: "",
-    transcriptText: "",
-    reviewerText: "",
-    reviewHandoffs: [],
-    actualReviewerModels: [],
-    timedOut: false,
-  };
+  });
 };
 
 test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and amend rules", async () => {

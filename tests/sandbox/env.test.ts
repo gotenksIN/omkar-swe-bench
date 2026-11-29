@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import { buildTrialEnv, toBwrapEnvArgs } from "../../src/sandbox/env.ts";
 import type { BuildTrialEnvInput } from "../../src/sandbox/env.ts";
+import { snapshotEnv } from "../helpers/env.ts";
 
 const trialInput: BuildTrialEnvInput = {
   trialDir: "/tmp/trial",
@@ -33,12 +34,14 @@ test("builds only the allowlisted environment and admits defined provider names"
     "BENCH_INACTIVE_TOKEN",
   ];
 
-  const previous = hostNames.map((name) => [name, process.env[name]] as const);
+  const envSnapshot = snapshotEnv([...hostNames, "BENCH_UNDEFINED_TOKEN"]);
 
   try {
     for (const name of hostNames) {
       process.env[name] = "host-value";
     }
+
+    Reflect.deleteProperty(process.env, "BENCH_UNDEFINED_TOKEN");
 
     const env = buildTrialEnv({
       ...trialInput,
@@ -85,13 +88,7 @@ test("builds only the allowlisted environment and admits defined provider names"
     expect(env.get("OPENCODE_DISABLE_MODELS_FETCH")).toBe("1");
     expect(env.get("BENCH_ACTIVE_TOKEN")).toBe("host-value");
   } finally {
-    for (const [name, value] of previous) {
-      if (value === undefined) {
-        Reflect.deleteProperty(process.env, name);
-      } else {
-        process.env[name] = value;
-      }
-    }
+    envSnapshot.restore();
   }
 });
 

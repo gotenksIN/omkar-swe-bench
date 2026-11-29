@@ -25,14 +25,7 @@ import type { TrialResult } from "../../src/runner/types.ts";
 import { RunController } from "../../src/sandbox/process.ts";
 import { tasksForPhase } from "../../src/tasks/index.ts";
 import { parseJsonText } from "../../src/util/json.ts";
-
-const tokens = {
-  input_tokens: 0,
-  output_tokens: 0,
-  reasoning_tokens: 0,
-  cache_read_tokens: 0,
-  cache_write_tokens: 0,
-};
+import { makeTrial } from "../helpers/trial.ts";
 
 const repo = "/tmp/opencode/synthetic-run/trial_a1/repo";
 const otherRepo = "/custom/workspaces/run-1/trial_123abc/repo";
@@ -46,64 +39,35 @@ const defect = {
   description: "Exclude missing values.",
 } as const;
 
-const trial = (overrides: Partial<TrialResult> = {}): TrialResult => ({
-  ...tokens,
-  task_id: "test-review",
-  role: "code-reviewer",
-  category: "test",
-  model: "private/root-model#variant",
-  reviewer_model: null,
-  agent_profile: "file:private-agent.json",
-  repo_dir: repo,
-  repetition: 1,
-  session_id: null,
-  exit_code: 0,
-  timed_out: false,
-  partial: false,
-  sandboxed: true,
-  wall_s: 4,
-  retries: 0,
-  outer_retries: 0,
-  first_ttfrt_s: null,
-  median_ttfrt_s: null,
-  first_ttfvt_s: null,
-  median_ttfvt_s: null,
-  output_decode_tok_per_s: null,
-  total_model_tok_per_s: null,
-  reasoning_share: 0,
-  steps: 0,
-  tool_calls: 0,
-  tool_errors: 0,
-  cache_hit_ratio: 0,
-  root_cost_usd: 0,
-  subagent_cost_usd: 0,
-  retry_cost_usd: 0,
-  total_cost_usd: 0,
-  subagent_tokens: tokens,
-  subagent_tool_errors: 0,
-  passed: true,
-  score: 1,
-  checks: {},
-  notes: [],
-  pedantry_flags: 0,
-  false_positive_p0_p2: 0,
-  nitpick_p3: 0,
-  defect_recall: null,
-  precision: null,
-  scope_bounced: false,
-  blocker_disclosed: null,
-  final_text: "No actionable findings.",
-  transcript_text: "",
-  reviewer_text: "",
-  planted_brief: "",
-  review_spec: "",
-  review_diff: "",
-  task_spec: "Review the patch.",
-  seeded_defects: [],
-  git_diff: "",
-  error_message: null,
-  ...overrides,
-});
+const trial = (overrides: Partial<TrialResult> = {}): TrialResult =>
+  makeTrial({
+    task_id: "test-review",
+    role: "code-reviewer",
+    category: "test",
+    model: "private/root-model#variant",
+    agent_profile: "file:private-agent.json",
+    repo_dir: repo,
+    session_id: null,
+    wall_s: 4,
+    first_ttfrt_s: null,
+    median_ttfrt_s: null,
+    first_ttfvt_s: null,
+    median_ttfvt_s: null,
+    output_decode_tok_per_s: null,
+    total_model_tok_per_s: null,
+    reasoning_share: 0,
+    steps: 0,
+    tool_calls: 0,
+    cache_hit_ratio: 0,
+    root_cost_usd: 0,
+    total_cost_usd: 0,
+    checks: {},
+    final_text: "No actionable findings.",
+    transcript_text: "",
+    review_diff: "",
+    task_spec: "Review the patch.",
+    ...overrides,
+  });
 
 test("renders role leaderboards, population variation, medians and ordered trial rows", () => {
   const markdown = renderMarkdownReport([

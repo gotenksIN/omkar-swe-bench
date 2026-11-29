@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import nodePath from "node:path";
 
 import {
@@ -8,26 +7,24 @@ import {
   checkPythonImportDag,
   checkPythonNoTestMonkeypatches,
 } from "../../src/ast/python.ts";
+import {
+  createTempDir,
+  removeTempDir,
+  writeRelativeFile,
+} from "../helpers/fs.ts";
 
 let repo: string;
 
 beforeEach(() => {
-  mkdirSync("/tmp/opencode", { recursive: true });
-  repo = mkdtempSync("/tmp/opencode/python-ast-");
+  repo = createTempDir("python-ast-");
 });
 
 afterEach(() => {
-  rmSync(repo, { recursive: true, force: true });
+  removeTempDir(repo);
 });
 
-const write = (path: string, source: string): string => {
-  const file = nodePath.join(repo, path);
-
-  mkdirSync(nodePath.dirname(file), { recursive: true });
-  writeFileSync(file, source);
-
-  return file;
-};
+const write = (path: string, source: string): string =>
+  writeRelativeFile(repo, path, source);
 
 test("checks ranked absolute and relative Python imports", async () => {
   write("modules/__init__.py", "import os\n");

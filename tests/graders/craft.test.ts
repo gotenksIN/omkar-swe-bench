@@ -18,6 +18,7 @@ import {
   isJsonObject,
   parseJsonText,
 } from "../../src/util/json.ts";
+import { makeTrial } from "../helpers/trial.ts";
 
 let workspace = "";
 
@@ -32,73 +33,14 @@ afterAll(async () => {
   }
 });
 
-const zeroTokens = {
-  input_tokens: 0,
-  output_tokens: 0,
-  reasoning_tokens: 0,
-  cache_read_tokens: 0,
-  cache_write_tokens: 0,
-};
-
-const makeTrial = (overrides: Partial<TrialResult> = {}): TrialResult => ({
-  ...zeroTokens,
-  task_id: "coder-ts-sse-chunk-crlf",
-  role: "coder",
-  category: "typescript",
-  model: "openai/gpt-6.2-sol#medium",
-  reviewer_model: null,
-  repetition: 1,
-  repo_dir: "/tmp/repo",
-  agent_profile: "default",
-  session_id: "ses_test",
-  sandboxed: true,
-  timed_out: false,
-  wall_s: 12,
-  subagent_tokens: zeroTokens,
-  root_cost_usd: 0.05,
-  subagent_cost_usd: 0,
-  retry_cost_usd: 0,
-  total_cost_usd: 0.05,
-  steps: 2,
-  first_ttfrt_s: 0.4,
-  median_ttfrt_s: 0.4,
-  first_ttfvt_s: 0.6,
-  median_ttfvt_s: 0.6,
-  output_decode_tok_per_s: 40,
-  total_model_tok_per_s: 40,
-  reasoning_share: 0,
-  cache_hit_ratio: 0,
-  tool_calls: 2,
-  tool_errors: 0,
-  subagent_tool_errors: 0,
-  outer_retries: 0,
-  retries: 0,
-  exit_code: 0,
-  partial: false,
-  passed: true,
-  score: 1,
-  checks: { bun_tests_pass: true },
-  notes: [],
-  pedantry_flags: 0,
-  false_positive_p0_p2: 0,
-  nitpick_p3: 0,
-  severity_overstated: 0,
-  defect_recall: null,
-  precision: null,
-  scope_bounced: false,
-  blocker_disclosed: null,
-  final_text: "Done.",
-  transcript_text: "Done.",
-  reviewer_text: "",
-  review_spec: "",
-  review_diff: null,
-  planted_brief: "",
-  task_spec: "",
-  seeded_defects: [],
-  git_diff: "",
-  error_message: null,
-  ...overrides,
-});
+const makeCraftTrial = (overrides: Partial<TrialResult> = {}): TrialResult =>
+  makeTrial({
+    task_id: "coder-ts-sse-chunk-crlf",
+    category: "typescript",
+    checks: { bun_tests_pass: true },
+    severity_overstated: 0,
+    ...overrides,
+  });
 
 const buildTaskDiff = async (
   taskId: string,
@@ -206,7 +148,7 @@ test("analyzeTrialCodeCraft cancels pre-seeded unstaged edits and applies multi-
   expect(gitDiff).toContain("## Untracked");
 
   const metrics = await analyzeTrialCodeCraft(
-    makeTrial({
+    makeCraftTrial({
       task_id: "coder-git-commit-guard-two-task",
       category: "git",
       git_diff: gitDiff,
@@ -251,7 +193,7 @@ test("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink 
   );
 
   const metrics = await analyzeTrialCodeCraft(
-    makeTrial({
+    makeCraftTrial({
       task_id: "coder-ts-sse-chunk-crlf",
       git_diff: tsDiff,
     })
@@ -276,7 +218,7 @@ test("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink 
 
   expect(
     await analyzeTrialCodeCraft(
-      makeTrial({
+      makeCraftTrial({
         task_id: "coder-ts-sse-chunk-crlf",
         git_diff: symlinkPatch,
       })
@@ -285,7 +227,7 @@ test("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink 
 
   expect(
     await analyzeTrialCodeCraft(
-      makeTrial({
+      makeCraftTrial({
         role: "code-reviewer",
         git_diff: tsDiff,
       })
@@ -294,7 +236,7 @@ test("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink 
 
   expect(
     await analyzeTrialCodeCraft(
-      makeTrial({
+      makeCraftTrial({
         partial: true,
         git_diff: tsDiff,
       })
@@ -303,7 +245,7 @@ test("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink 
 
   expect(
     await analyzeTrialCodeCraft(
-      makeTrial({
+      makeCraftTrial({
         checks: { dry_run_fixture_ready: true },
         git_diff: tsDiff,
       })
@@ -370,14 +312,14 @@ test.concurrent("analyzeTrialsCodeCraft and craft CLI filter passing trials by d
   );
 
   const trials: TrialResult[] = [
-    makeTrial({
+    makeCraftTrial({
       task_id: "coder-convention-autonomy",
       category: "python",
       model: "openai/gpt-6.2-sol#medium",
       passed: true,
       git_diff: shortDiff,
     }),
-    makeTrial({
+    makeCraftTrial({
       task_id: "coder-convention-autonomy",
       category: "python",
       model: "anthropic/claude-opus-5-5#medium",

@@ -22,6 +22,20 @@ const idle = (id: string): JsonObject => ({
   time: { created: 1000 },
 });
 
+const formatSseEvent = (
+  seq: number,
+  type: string,
+  data: JsonObject = {},
+  created = 1500
+): string =>
+  `data: ${JSON.stringify({
+    id: `event-${seq}`,
+    type,
+    created,
+    data,
+    durable: { aggregateID: "root", seq, version: 1 },
+  })}\n\n`;
+
 const fakeOpenCode = (
   scenario:
     | "complete"
@@ -56,15 +70,7 @@ const fakeOpenCode = (
 
   const emit = (type: string, data: JsonObject = {}, created = 1500): void => {
     sequence += 1;
-    events?.enqueue(
-      `data: ${JSON.stringify({
-        id: `event-${sequence}`,
-        type,
-        created,
-        data,
-        durable: { aggregateID: "root", seq: sequence, version: 1 },
-      })}\n\n`
-    );
+    events?.enqueue(formatSseEvent(sequence, type, data, created));
   };
 
   const handlePrompt = async (request: Request): Promise<Response> => {
@@ -982,131 +988,55 @@ test("classifies HTTP and provider errors", () => {
 });
 
 test("validates pair reviewer git shell commands strictly against commit ranges and safe flags", () => {
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD"
-    )
-  ).toBe(true);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv -U 3 --stat a1b2c3d4..e5f6a7b8 -- docs/--output.md"
-    )
-  ).toBe(true);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git log -n 5 --no-ext-diff --no-textconv --format='%h %s' a1b2c3d4..HEAD"
-    )
-  ).toBe(true);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git log --no-ext-diff --no-textconv --oneline HEAD"
-    )
-  ).toBe(true);
+  const pairCases: readonly (readonly [string, boolean])[] = [
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD", true],
+    [
+      "git diff --no-ext-diff --no-textconv -U 3 --stat a1b2c3d4..e5f6a7b8 -- docs/--output.md",
+      true,
+    ],
+    [
+      "git log -n 5 --no-ext-diff --no-textconv --format='%h %s' a1b2c3d4..HEAD",
+      true,
+    ],
+    ["git log --no-ext-diff --no-textconv --oneline HEAD", true],
+    ["> pwned.txt; git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD", false],
+    ["git diff --no-ext-diff --no-textconv -S a1b2c3d4..HEAD HEAD", false],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD > pwned.txt", false],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD 2>&1", false],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD &", false],
+    ["git diff --no-ext-diff --no-textconv HEAD file..txt", false],
+    ["git diff --no-ext-diff --no-textconv -- a1b2c3d4..HEAD", false],
+    [
+      "git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD -- ../outside.py",
+      false,
+    ],
+    ["git diff a1b2c3d4..HEAD", false],
+    ["git diff --no-ext-diff --no-textconv --output=pwn a1b2c3d4..HEAD", false],
+    ["git log --no-ext-diff --no-textconv --show-signature HEAD", false],
+    ["git log --no-ext-diff --no-textconv --format=%GG HEAD", false],
+    ["git log --no-ext-diff --no-textconv --format=%+G? HEAD", false],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD && rm -rf .", false],
+  ];
 
-  expect(
-    isSafePairReviewerShellCommand(
-      "> pwned.txt; git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv -S a1b2c3d4..HEAD HEAD"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD > pwned.txt"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD 2>&1"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD &"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv HEAD file..txt"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv -- a1b2c3d4..HEAD"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD -- ../outside.py"
-    )
-  ).toBe(false);
-  expect(isSafePairReviewerShellCommand("git diff a1b2c3d4..HEAD")).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv --output=pwn a1b2c3d4..HEAD"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git log --no-ext-diff --no-textconv --show-signature HEAD"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git log --no-ext-diff --no-textconv --format=%GG HEAD"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git log --no-ext-diff --no-textconv --format=%+G? HEAD"
-    )
-  ).toBe(false);
-  expect(
-    isSafePairReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD && rm -rf ."
-    )
-  ).toBe(false);
+  for (const [command, expected] of pairCases) {
+    expect(isSafePairReviewerShellCommand(command)).toBe(expected);
+  }
 
-  expect(
-    isSafeReviewerShellCommand("git diff --no-ext-diff --no-textconv", {
-      allowWorktreeDiff: true,
-    })
-  ).toBe(true);
-  expect(
-    isSafeReviewerShellCommand("git diff --no-ext-diff --no-textconv HEAD", {
-      allowWorktreeDiff: true,
-    })
-  ).toBe(true);
-  expect(
-    isSafeReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv a1b2c3d4",
-      { allowWorktreeDiff: true }
-    )
-  ).toBe(true);
-  expect(
-    isSafeReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv --cached HEAD",
-      { allowWorktreeDiff: true }
-    )
-  ).toBe(true);
-  expect(
-    isSafeReviewerShellCommand("git diff HEAD", { allowWorktreeDiff: true })
-  ).toBe(false);
-  expect(
-    isSafeReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv HEAD && id",
-      { allowWorktreeDiff: true }
-    )
-  ).toBe(false);
-  expect(
-    isSafeReviewerShellCommand(
-      "git diff --no-ext-diff --no-textconv HEAD > /tmp/out",
-      { allowWorktreeDiff: true }
-    )
-  ).toBe(false);
+  const worktreeCases: readonly (readonly [string, boolean])[] = [
+    ["git diff --no-ext-diff --no-textconv", true],
+    ["git diff --no-ext-diff --no-textconv HEAD", true],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4", true],
+    ["git diff --no-ext-diff --no-textconv --cached HEAD", true],
+    ["git diff HEAD", false],
+    ["git diff --no-ext-diff --no-textconv HEAD && id", false],
+    ["git diff --no-ext-diff --no-textconv HEAD > /tmp/out", false],
+  ];
+
+  for (const [command, expected] of worktreeCases) {
+    expect(
+      isSafeReviewerShellCommand(command, { allowWorktreeDiff: true })
+    ).toBe(expected);
+  }
 });
 
 const makeSseResponse = (
@@ -1199,15 +1129,7 @@ const runPermissionScenario = async (
 
   const emit = (type: string, data: JsonObject): void => {
     seq += 1;
-    events?.enqueue(
-      `data: ${JSON.stringify({
-        id: `ev-${seq}`,
-        type,
-        created: 1500,
-        data,
-        durable: { aggregateID: "root", seq, version: 1 },
-      })}\n\n`
-    );
+    events?.enqueue(formatSseEvent(seq, type, data));
   };
 
   const server = Bun.serve({
@@ -1331,45 +1253,21 @@ const runWithExit = async (code: number) => {
   const server = Bun.serve({
     port: 0,
     fetch(request) {
-      const url = new URL(request.url);
+      const { pathname } = new URL(request.url);
 
-      if (request.method === "GET" && url.pathname === "/api/event") {
-        const stream = new ReadableStream<string>({
-          start(controller) {
-            controller.enqueue(
-              `data: ${JSON.stringify({
-                id: "open",
-                type: "server.connected",
-                created: 1000,
-                data: {},
-              })}\n\n`
-            );
-          },
-        });
-
-        return new Response(stream.pipeThrough(new TextEncoderStream()), {
-          status: 200,
-          headers: { "content-type": "text/event-stream" },
-        });
+      if (request.method === "GET" && pathname === "/api/event") {
+        return makeSseResponse();
       }
 
-      if (url.pathname === "/api/agent") {
-        return Response.json({
-          data: [{ id: "coder" }, { id: "code-reviewer" }],
-        });
-      }
+      const common = commonSessionRoute(request.method, pathname);
 
-      if (url.pathname === "/api/provider") {
-        return Response.json({ data: [{ id: "synthetic" }] });
-      }
-
-      if (request.method === "POST" && url.pathname === "/api/session") {
-        return Response.json({ data: { id: "root", directory: repoDir } });
+      if (common !== null) {
+        return common;
       }
 
       if (
         request.method === "POST" &&
-        url.pathname === "/api/session/root/prompt"
+        pathname === "/api/session/root/prompt"
       ) {
         queueMicrotask(() => {
           resolveExit(code);

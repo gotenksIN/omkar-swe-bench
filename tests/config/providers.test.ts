@@ -15,33 +15,24 @@ import {
   writeProviderConfig,
 } from "../../src/config/providers.ts";
 import { parseJsoncObject } from "../../src/util/json.ts";
+import { overrideEnv } from "../helpers/env.ts";
+import type { EnvSnapshot } from "../helpers/env.ts";
 
 let workspace: string;
-let previousHome: string | undefined;
-let previousXdgConfigHome: string | undefined;
+let envSnapshot: EnvSnapshot | undefined;
 
 beforeEach(() => {
   mkdirSync("/tmp/opencode", { recursive: true });
   workspace = mkdtempSync("/tmp/opencode/bench-providers-");
-  previousHome = process.env.HOME;
-  previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
-  process.env.HOME = workspace;
-  delete process.env.XDG_CONFIG_HOME;
+  envSnapshot = overrideEnv({
+    HOME: workspace,
+    XDG_CONFIG_HOME: undefined,
+  });
 });
 
 afterEach(() => {
-  if (previousHome === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = previousHome;
-  }
-
-  if (previousXdgConfigHome === undefined) {
-    delete process.env.XDG_CONFIG_HOME;
-  } else {
-    process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
-  }
-
+  envSnapshot?.restore();
+  envSnapshot = undefined;
   rmSync(workspace, { force: true, recursive: true });
 });
 

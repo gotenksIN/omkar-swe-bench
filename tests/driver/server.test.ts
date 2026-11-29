@@ -128,6 +128,56 @@ const waitForChildExit = async (
   await waitForChildExit(stat, attemptsRemaining - 1);
 };
 
+const withFakeServer = async (
+  prefix: string,
+  script: string,
+  verify: (
+    trialDir: string,
+    start: (options?: {
+      readonly extraEnv?: Readonly<Record<string, string>>;
+      readonly startupTimeoutMs?: number;
+      readonly shutdownGraceMs?: number;
+    }) => ReturnType<typeof startOpenCodeServer>
+  ) => Promise<void>
+): Promise<void> => {
+  const trialDir = mkdtempSync(`/tmp/opencode/${prefix}`);
+
+  try {
+    writeFileSync(path.join(trialDir, "opencode"), `#!/bin/sh\n${script}\n`, {
+      mode: 0o700,
+    });
+
+    await verify(trialDir, async (options = {}) => {
+      const envVars = new Map([
+        ["PATH", trialDir],
+        ["OPENCODE_PASSWORD", "test-password"],
+        ["HOME", trialDir],
+        ...Object.entries(options.extraEnv ?? {}),
+      ]);
+
+      const startOptions = {
+        repoDir: trialDir,
+        sandboxed: false,
+        mountPlan: null,
+        envVars,
+        startupTimeoutMs: options.startupTimeoutMs ?? 1000,
+        signal: new AbortController().signal,
+      };
+
+      if (options.shutdownGraceMs === undefined) {
+        return await startOpenCodeServer(startOptions);
+      }
+
+      return await startOpenCodeServer({
+        ...startOptions,
+        shutdownGraceMs: options.shutdownGraceMs,
+      });
+    });
+  } finally {
+    rmSync(trialDir, { recursive: true, force: true });
+  }
+};
+
 test.each([
   [
     "malformed first line",
@@ -140,165 +190,91 @@ test.each([
     "Timed out waiting for OpenCode server startup",
   ],
 ])("rejects %s and closes the child", async (_label, script, message) => {
-  const trialDir = mkdtempSync("/tmp/opencode/driver-startup-");
+  await withFakeServer(
+    "driver-startup-",
+    `printf '%s' "$$" > "$PID_FILE"\n${script}`,
+    async (trialDir, start) => {
+      const pidFile = path.join(trialDir, "pid");
 
-  try {
-    const pidFile = path.join(trialDir, "pid");
-    writeFileSync(
-      path.join(trialDir, "opencode"),
-      `#!/bin/sh\nprintf '%s' "$$" > "$PID_FILE"\n${script}\n`,
-      { mode: 0o700 }
-    );
-
-    const envVars = new Map([
-      ["PATH", trialDir],
-      ["OPENCODE_PASSWORD", "test-password"],
-      ["PID_FILE", pidFile],
-      ["HOME", trialDir],
-    ]);
-
-    await expectServerRejects(
-      startOpenCodeServer({
-        repoDir: trialDir,
-        sandboxed: false,
-        mountPlan: null,
-        envVars,
-        startupTimeoutMs: 150,
-        signal: new AbortController().signal,
-      }),
-      message
-    );
-    const pid = Number(await Bun.file(pidFile).text());
-    expect(pid).toBeGreaterThan(1);
-    expect(() => process.kill(pid, 0)).toThrow();
-  } finally {
-    rmSync(trialDir, { recursive: true, force: true });
-  }
+      await expectServerRejects(
+        start({ extraEnv: { PID_FILE: pidFile }, startupTimeoutMs: 150 }),
+        message
+      );
+      const pid = Number(await Bun.file(pidFile).text());
+      expect(pid).toBeGreaterThan(1);
+      expect(() => process.kill(pid, 0)).toThrow();
+    }
+  );
 });
 
 test("kills the detached process group when stdin closes but the server does not exit", async () => {
-  const trialDir = mkdtempSync("/tmp/opencode/driver-group-");
-
-  try {
-    const marker = path.join(trialDir, "child-finished");
-    const childFile = path.join(trialDir, "child");
-    writeFileSync(
-      path.join(trialDir, "opencode"),
-      `#!/bin/sh
-(/bin/sleep 5; : > "$MARKER") &
+  await withFakeServer(
+    "driver-group-",
+    `(/bin/sleep 5; : > "$MARKER") &
 printf '%s' "$!" > "$CHILD_FILE"
 read -r line
-wait
-`,
-      { mode: 0o700 }
-    );
+wait`,
+    async (trialDir, start) => {
+      const marker = path.join(trialDir, "child-finished");
+      const childFile = path.join(trialDir, "child");
 
-    await expectServerRejects(
-      startOpenCodeServer({
-        repoDir: trialDir,
-        sandboxed: false,
-        mountPlan: null,
-        envVars: new Map([
-          ["PATH", trialDir],
-          ["OPENCODE_PASSWORD", "test-password"],
-          ["HOME", trialDir],
-          ["MARKER", marker],
-          ["CHILD_FILE", childFile],
-        ]),
-        startupTimeoutMs: 150,
-        shutdownGraceMs: 100,
-        signal: new AbortController().signal,
-      }),
-      "Timed out waiting for OpenCode server startup"
-    );
-    const childPid = Number(await Bun.file(childFile).text());
-    expect(childPid).toBeGreaterThan(1);
+      await expectServerRejects(
+        start({
+          extraEnv: { MARKER: marker, CHILD_FILE: childFile },
+          startupTimeoutMs: 150,
+          shutdownGraceMs: 100,
+        }),
+        "Timed out waiting for OpenCode server startup"
+      );
+      const childPid = Number(await Bun.file(childFile).text());
+      expect(childPid).toBeGreaterThan(1);
 
-    const stat = Bun.file(`/proc/${childPid}/stat`);
-    await waitForChildExit(stat, 20);
+      const stat = Bun.file(`/proc/${childPid}/stat`);
+      await waitForChildExit(stat, 20);
 
-    const childState = await stat.text().catch(() => "");
-    expect(childState === "" || /\) Z /u.test(childState)).toBe(true);
-    expect(existsSync(marker)).toBe(false);
-  } finally {
-    rmSync(trialDir, { recursive: true, force: true });
-  }
+      const childState = await stat.text().catch(() => "");
+      expect(childState === "" || /\) Z /u.test(childState)).toBe(true);
+      expect(existsSync(marker)).toBe(false);
+    }
+  );
 }, 10_000);
 
 test("drains stderr before classifying deterministic launch failures as SandboxLaunchError", async () => {
-  const trialDir = mkdtempSync("/tmp/opencode/driver-launch-");
-
-  try {
-    writeFileSync(
-      path.join(trialDir, "opencode"),
-      '#!/bin/sh\nprintf "%s\\n" "bwrap: Can\'t bind mount /missing" >&2\nexit 1\n',
-      { mode: 0o700 }
-    );
-
-    const envVars = new Map([
-      ["PATH", trialDir],
-      ["OPENCODE_PASSWORD", "test-password"],
-      ["HOME", trialDir],
-    ]);
-
-    try {
-      await startOpenCodeServer({
-        repoDir: trialDir,
-        sandboxed: false,
-        mountPlan: null,
-        envVars,
-        startupTimeoutMs: 1000,
-        signal: new AbortController().signal,
-      });
-      throw new Error("Expected startOpenCodeServer to reject.");
-    } catch (error) {
-      expect(error).toBeInstanceOf(Error);
-      expect(error instanceof Error ? error.name : "").toBe(
-        "SandboxLaunchError"
-      );
-      expect(error instanceof Error ? error.message : "").toContain("bwrap:");
+  await withFakeServer(
+    "driver-launch-",
+    'printf "%s\\n" "bwrap: Can\'t bind mount /missing" >&2\nexit 1',
+    async (_trialDir, start) => {
+      try {
+        await start();
+        throw new Error("Expected startOpenCodeServer to reject.");
+      } catch (error) {
+        expect(error).toBeInstanceOf(Error);
+        expect(error instanceof Error ? error.name : "").toBe(
+          "SandboxLaunchError"
+        );
+        expect(error instanceof Error ? error.message : "").toContain("bwrap:");
+      }
     }
-  } finally {
-    rmSync(trialDir, { recursive: true, force: true });
-  }
+  );
 });
 
 test("preserves SandboxLaunchError when server exits right after printing a startup URL", async () => {
-  const trialDir = mkdtempSync("/tmp/opencode/driver-url-crash-");
-
-  try {
-    writeFileSync(
-      path.join(trialDir, "opencode"),
-      "#!/bin/sh\nprintf '{\"url\":\"http://127.0.0.1:1\"}\\n'\nprintf 'ConfigInvalid: broken config\\n' >&2\nexit 1\n",
-      { mode: 0o700 }
-    );
-
-    const envVars = new Map([
-      ["PATH", trialDir],
-      ["OPENCODE_PASSWORD", "test-password"],
-      ["HOME", trialDir],
-    ]);
-
-    try {
-      await startOpenCodeServer({
-        repoDir: trialDir,
-        sandboxed: false,
-        mountPlan: null,
-        envVars,
-        startupTimeoutMs: 1000,
-        signal: new AbortController().signal,
-      });
-      throw new Error("Expected startOpenCodeServer to reject.");
-    } catch (error) {
-      expect(error).toBeInstanceOf(Error);
-      expect(error instanceof Error ? error.name : "").toBe(
-        "SandboxLaunchError"
-      );
-      expect(error instanceof Error ? error.message : "").toContain(
-        "ConfigInvalid"
-      );
+  await withFakeServer(
+    "driver-url-crash-",
+    "printf '{\"url\":\"http://127.0.0.1:1\"}\\n'\nprintf 'ConfigInvalid: broken config\\n' >&2\nexit 1",
+    async (_trialDir, start) => {
+      try {
+        await start();
+        throw new Error("Expected startOpenCodeServer to reject.");
+      } catch (error) {
+        expect(error).toBeInstanceOf(Error);
+        expect(error instanceof Error ? error.name : "").toBe(
+          "SandboxLaunchError"
+        );
+        expect(error instanceof Error ? error.message : "").toContain(
+          "ConfigInvalid"
+        );
+      }
     }
-  } finally {
-    rmSync(trialDir, { recursive: true, force: true });
-  }
+  );
 });

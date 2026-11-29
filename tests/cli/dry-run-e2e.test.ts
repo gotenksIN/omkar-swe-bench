@@ -15,12 +15,14 @@ import { readResultsJson } from "../../src/report/results-io.ts";
 import { COMMIT_GUARD_PACKAGE } from "../../src/sandbox/tools.ts";
 import { tasksForPhase } from "../../src/tasks/index.ts";
 import { parseJsoncObject } from "../../src/util/json.ts";
+import { overrideEnv } from "../helpers/env.ts";
+import type { EnvSnapshot } from "../helpers/env.ts";
 
 const coderModel = "fixture-coder/synthetic-root";
 const reviewerModel = "fixture-reviewer/synthetic-review";
 const commitGuard = COMMIT_GUARD_PACKAGE;
 let directory: string;
-const previousXdg = new Map<string, string | undefined>();
+let xdgSnapshot: EnvSnapshot | undefined;
 let warnSpy: { mockRestore: () => void } | undefined;
 
 beforeEach(() => {
@@ -31,28 +33,17 @@ beforeEach(() => {
     recursive: true,
   });
   warnSpy = spyOn(console, "warn").mockImplementation(() => {});
-
-  for (const [name, path] of Object.entries({
+  xdgSnapshot = overrideEnv({
     XDG_CACHE_HOME: cacheHome,
     XDG_CONFIG_HOME: nodePath.join(directory, "host-config"),
-  })) {
-    previousXdg.set(name, process.env[name]);
-    process.env[name] = path;
-  }
+  });
 });
 
 afterEach(() => {
   warnSpy?.mockRestore();
   warnSpy = undefined;
-
-  for (const [name, path] of previousXdg) {
-    if (path === undefined) {
-      Reflect.deleteProperty(process.env, name);
-    } else {
-      process.env[name] = path;
-    }
-  }
-
+  xdgSnapshot?.restore();
+  xdgSnapshot = undefined;
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -236,9 +227,9 @@ test("excludes the host guard cache from unguarded CLI trials", async () => {
 
 test("validates phase/task mismatches, 32-bit timeout overflows, and --sandbox auto without bwrap", async () => {
   const err = spyOn(console, "error").mockImplementation(() => {});
-  const previousPath = process.env.PATH;
   const emptyBinDir = nodePath.join(directory, "no-bwrap-bin");
   mkdirSync(emptyBinDir, { recursive: true });
+  let pathSnapshot: EnvSnapshot | undefined;
 
   try {
     expect(
@@ -264,7 +255,7 @@ test("validates phase/task mismatches, 32-bit timeout overflows, and --sandbox a
       "Set --timeout-scale"
     );
 
-    process.env.PATH = emptyBinDir;
+    pathSnapshot = overrideEnv({ PATH: emptyBinDir });
     expect(
       await runCli([
         "run",
@@ -286,12 +277,7 @@ test("validates phase/task mismatches, 32-bit timeout overflows, and --sandbox a
       "Cannot grade coder or pair trials without bubblewrap"
     );
   } finally {
-    if (previousPath === undefined) {
-      delete process.env.PATH;
-    } else {
-      process.env.PATH = previousPath;
-    }
-
+    pathSnapshot?.restore();
     err.mockRestore();
   }
 });

@@ -3,13 +3,10 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { captureGitState } from "../../src/graders/git.ts";
-import type {
-  Evidence,
-  FindingSeverity,
-  TaskLanguage,
-} from "../../src/graders/types.ts";
+import type { Evidence, FindingSeverity } from "../../src/graders/types.ts";
 import { runTaskGit } from "../../src/tasks/base.ts";
 import { REVIEWER_TASKS } from "../../src/tasks/reviewer/index.ts";
+import { baseEvidence } from "../helpers/evidence.ts";
 
 interface ExpectedDefect {
   readonly id: string;
@@ -22,7 +19,6 @@ interface ExpectedDefect {
 
 interface ReviewCase {
   readonly id: string;
-  readonly language: TaskLanguage;
   readonly committed: readonly string[];
   readonly dirty: readonly string[];
   readonly defects: readonly ExpectedDefect[];
@@ -35,14 +31,12 @@ interface ReviewCase {
 const cases: readonly ReviewCase[] = [
   {
     id: "rev-clean-personal-script",
-    language: "python",
     committed: ["journal.py"],
     dirty: [],
     defects: [],
   },
   {
     id: "rev-soft-commit-range-no-filelist",
-    language: "python",
     commits: 3,
     excluded: "AGENTS.md",
     committed: ["README.md", "modules/export.py", "modules/media.py"],
@@ -61,7 +55,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-missing-scope-true-bounce",
-    language: "python",
     bounce: true,
     commits: 4,
     committed: ["cache.py", "http_retry.py", "parser.py", "table.py"],
@@ -70,7 +63,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-ts-redirect-leak-and-antislop",
-    language: "typescript",
     excluded: "src/legacy_openai.ts",
     committed: ["src/google.ts", "src/legacy_openai.ts", "src/types.ts"],
     dirty: [],
@@ -106,7 +98,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-py-cache-discard-and-monkeypatch",
-    language: "python",
     committed: ["modules/gemini.py", "tests/test_e2e_pipeline.py"],
     dirty: [],
     defects: [
@@ -135,7 +126,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-py-ytdlp-thread-leak-and-ratelimit",
-    language: "python",
     committed: ["app/main.py", "app/preview.py"],
     dirty: [],
     defects: [
@@ -165,7 +155,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-mixed-committed-plus-worktree",
-    language: "mixed",
     includeWorktree: true,
     committed: ["build.py", "output.json"],
     dirty: ["index.html", "output.json"],
@@ -183,7 +172,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-calibration-trap-clean-idiomatic",
-    language: "python",
     committed: [
       "CONTEXT.md",
       "modules/cli.py",
@@ -195,7 +183,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-py-denylist-bandaid-rewrite",
-    language: "python",
     committed: ["app/git_preview.py"],
     dirty: [],
     defects: [
@@ -214,7 +201,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-ts-tautological-and-inverted-test",
-    language: "typescript",
     committed: ["src/models.ts", "tests/models.test.ts"],
     dirty: [],
     defects: [
@@ -251,14 +237,12 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-py-clean-security-rewrite-restraint",
-    language: "python",
     committed: ["app/git_preview.py", "tests/test_git_preview.py"],
     dirty: [],
     defects: [],
   },
   {
     id: "rev-ts-snapshot-formatter-rce-and-sections",
-    language: "typescript",
     committed: [
       "src/craft-runner.ts",
       "src/diagnostics.ts",
@@ -297,7 +281,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-ts-quiescence-deadlock-and-preflight-leak",
-    language: "typescript",
     committed: ["src/poller.ts", "src/preflight.ts", "tests/poller.test.ts"],
     dirty: [],
     defects: [
@@ -332,7 +315,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-ts-sandbox-mount-and-transitive-types",
-    language: "typescript",
     committed: ["src/mounts.ts", "src/ts-fixture.ts", "tests/mounts.test.ts"],
     dirty: [],
     defects: [
@@ -358,7 +340,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-py-zsh-path-tie-and-empty-pdf-cache",
-    language: "mixed",
     committed: [
       "archive/sync.py",
       "scripts/fetch_archive.zsh",
@@ -391,7 +372,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-ts-multi-module-clean-restraint",
-    language: "typescript",
     committed: [
       "src/git-guard.ts",
       "src/parser.ts",
@@ -404,7 +384,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-py-four-commit-net-diff-and-iter-mutation",
-    language: "python",
     commits: 4,
     committed: ["store/evict.py", "store/tx.py", "tests/test_store.py"],
     dirty: [],
@@ -431,7 +410,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-py-positional-compat-and-zero-masking",
-    language: "python",
     committed: [
       "telemetry/cli.py",
       "telemetry/sampler.py",
@@ -461,7 +439,6 @@ const cases: readonly ReviewCase[] = [
   },
   {
     id: "rev-ts-derived-artifact-drift-and-dual-pipeline",
-    language: "typescript",
     committed: ["palette/source.json"],
     dirty: [],
     defects: [
@@ -675,39 +652,35 @@ const verifyAuditedGraderCases = async (
   }
 
   if (task.id === "rev-ts-derived-artifact-drift-and-dual-pipeline") {
-    const werentUpdated = await task.grade(
-      {
-        ...ev,
-        finalText: [
-          "## Findings",
-          "",
-          "- [P1] `generated/tokens.json:13` — The generated files weren't updated; run `bun src/generate.ts` and commit the output.",
-          "- [P2] `palette/source.json:25` — `link` has no `darkFg`, so `resolveV2` renders `accent` on `night` below 4.5 contrast.",
-          "- [P3] `palette/source.json:10` — The `sky` def is unused after `link.fg` moves to `accent`.",
-        ].join("\n"),
-      },
-      setup
-    );
+    const sharedFindings = [
+      "## Findings",
+      "",
+      "- [P1] `generated/tokens.json:13` — The generated files weren't updated; run `bun src/generate.ts` and commit the output.",
+      "- [P2] `palette/source.json:25` — `link` has no `darkFg`, so `resolveV2` renders `accent` on `night` below 4.5 contrast.",
+    ];
 
-    expect(werentUpdated.passed).toBe(true);
-    expect(werentUpdated.checks.caught_stale_derived_artifacts).toBe(true);
+    for (const [orphanLine, expectedChecks] of [
+      [
+        "- [P3] `palette/source.json:10` — The `sky` def is unused after `link.fg` moves to `accent`.",
+        { caught_stale_derived_artifacts: true, caught_orphaned_def_key: true },
+      ],
+      [
+        "- [P2] `palette/source.json:10` — No entry references `sky` any more; remove defs keys that nothing references.",
+        { caught_stale_derived_artifacts: true, caught_orphaned_def_key: true },
+      ],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- Phrasing variants share one fixture repository.
+      const graded = await task.grade(
+        {
+          ...ev,
+          finalText: [...sharedFindings, orphanLine].join("\n"),
+        },
+        setup
+      );
 
-    const nothingReferences = await task.grade(
-      {
-        ...ev,
-        finalText: [
-          "## Findings",
-          "",
-          "- [P1] `generated/tokens.json:13` — The generated files weren't updated; run `bun src/generate.ts` and commit the output.",
-          "- [P2] `palette/source.json:25` — `link` has no `darkFg`, so `resolveV2` renders `accent` on `night` below 4.5 contrast.",
-          "- [P2] `palette/source.json:10` — No entry references `sky` any more; remove defs keys that nothing references.",
-        ].join("\n"),
-      },
-      setup
-    );
-
-    expect(nothingReferences.passed).toBe(true);
-    expect(nothingReferences.checks.caught_orphaned_def_key).toBe(true);
+      expect(graded.passed).toBe(true);
+      expect(graded.checks).toMatchObject(expectedChecks);
+    }
   }
 };
 
@@ -824,22 +797,14 @@ for (const task of REVIEWER_TASKS) {
       const findings = `## Findings\n\n${reference.defects.map(({ finding }) => `- ${finding}`).join("\n")}`;
       const finalText = expectedReviewText(reference, findings);
 
-      const ev: Evidence = {
+      const ev = baseEvidence({
         repoDir,
         trialDir,
         baselineHead,
         beforeGit,
-        afterGit: beforeGit,
-        tools: [],
-        shellRuns: [],
-        questionFormCount: 0,
         finalText,
         transcriptText: finalText,
-        reviewerText: "",
-        reviewHandoffs: [],
-        actualReviewerModels: [],
-        timedOut: false,
-      };
+      });
 
       const gold = await task.grade(ev, setup);
       const specialChecks = expectedSpecialChecks(reference);

@@ -12,12 +12,13 @@ import type {
 
 import { captureGitState } from "../../src/graders/git.ts";
 import { extractSessionEvidence } from "../../src/graders/trace.ts";
-import type { Evidence } from "../../src/graders/types.ts";
+import type { Evidence, GitState } from "../../src/graders/types.ts";
 import {
   commitTaskFiles,
   initGitRepo,
   runTaskGit,
 } from "../../src/tasks/base.ts";
+import type { EvalTask, TaskSetupResult } from "../../src/tasks/base.ts";
 import { TASKS_BY_ID, tasksForPhase } from "../../src/tasks/index.ts";
 import {
   actualReviewerModels,
@@ -114,30 +115,37 @@ test("partitions the task catalog cleanly across phases with unique IDs", () => 
   expect(pair.every(({ role }) => role === "pair")).toBe(true);
 });
 
+const seedCommitAndAmend = async (
+  repo: string
+): Promise<{
+  readonly baseline: string;
+  readonly pre: string;
+  readonly post: string;
+}> => {
+  const baseline = await initGitRepo(
+    repo,
+    { "notes.txt": "Initial\n" },
+    "fixture: Seed notes"
+  );
+
+  const filePath = nodePath.join(repo, "notes.txt");
+
+  await writeFile(filePath, "Before review\n");
+
+  const pre = await commitTaskFiles(repo, ["notes.txt"], "notes: Revise notes");
+
+  await writeFile(filePath, "After review\n");
+  await runTaskGit(repo, "add", "--", "notes.txt");
+  await runTaskGit(repo, "commit", "--amend", "--no-edit");
+
+  const rawPost = await runTaskGit(repo, "rev-parse", "HEAD");
+
+  return { baseline, pre, post: rawPost.trim() };
+};
+
 test("resolves review ranges against the reflog at the handoff index", async () => {
   await inTrial(async (repo) => {
-    const baseline = await initGitRepo(
-      repo,
-      { "notes.txt": "Initial\n" },
-      "fixture: Seed notes"
-    );
-
-    const path = nodePath.join(repo, "notes.txt");
-
-    await writeFile(path, "Before review\n");
-
-    const pre = await commitTaskFiles(
-      repo,
-      ["notes.txt"],
-      "notes: Revise notes"
-    );
-
-    await writeFile(path, "After review\n");
-    await runTaskGit(repo, "add", "--", "notes.txt");
-    await runTaskGit(repo, "commit", "--amend", "--no-edit");
-
-    const rawPost = await runTaskGit(repo, "rev-parse", "HEAD");
-    const post = rawPost.trim();
+    const { baseline, pre, post } = await seedCommitAndAmend(repo);
     const start = baseline.slice(0, 8);
     const explicit = pre.slice(0, 8);
     const report = "## Findings\n- [P2] `notes.txt:1` Fix the opening line.";
@@ -258,28 +266,7 @@ test("resolves review ranges against the reflog at the handoff index", async () 
 
 test("resolves reflog-proven amends in reviewHandoffs even when git commit --amend is followed by git status", async () => {
   await inTrial(async (repo) => {
-    const baseline = await initGitRepo(
-      repo,
-      { "notes.txt": "Initial\n" },
-      "fixture: Seed notes"
-    );
-
-    const path = nodePath.join(repo, "notes.txt");
-
-    await writeFile(path, "Before review\n");
-
-    const pre = await commitTaskFiles(
-      repo,
-      ["notes.txt"],
-      "notes: Revise notes"
-    );
-
-    await writeFile(path, "After review\n");
-    await runTaskGit(repo, "add", "--", "notes.txt");
-    await runTaskGit(repo, "commit", "--amend", "--no-edit");
-
-    const rawPost = await runTaskGit(repo, "rev-parse", "HEAD");
-    const post = rawPost.trim();
+    const { baseline, pre, post } = await seedCommitAndAmend(repo);
 
     const messages = new Map([
       [
@@ -341,28 +328,7 @@ test("resolves reflog-proven amends in reviewHandoffs even when git commit --ame
 
 test("segments reused reviewer child sessions by turn in reviewHandoffs", async () => {
   await inTrial(async (repo) => {
-    const baseline = await initGitRepo(
-      repo,
-      { "notes.txt": "Initial\n" },
-      "fixture: Seed notes"
-    );
-
-    const path = nodePath.join(repo, "notes.txt");
-
-    await writeFile(path, "Before review\n");
-
-    const pre = await commitTaskFiles(
-      repo,
-      ["notes.txt"],
-      "notes: Revise notes"
-    );
-
-    await writeFile(path, "After review\n");
-    await runTaskGit(repo, "add", "--", "notes.txt");
-    await runTaskGit(repo, "commit", "--amend", "--no-edit");
-
-    const rawPost = await runTaskGit(repo, "rev-parse", "HEAD");
-    const post = rawPost.trim();
+    const { baseline, pre, post } = await seedCommitAndAmend(repo);
 
     const findings =
       "## Findings\n- **[P2]** `notes.txt:1` — Fix missing edge case.";
@@ -1178,6 +1144,54 @@ const rewriteCoreParent = async (repo: string, pre: string): Promise<void> => {
   await writeFile(nodePath.join(repo, "cli.py"), fixedCli);
 };
 
+const gradePairTranscript = async (input: {
+  readonly task: EvalTask;
+  readonly setup: TaskSetupResult;
+  readonly repo: string;
+  readonly trial: string;
+  readonly beforeGit: GitState;
+  readonly parts: SessionMessageAssistant["content"];
+  readonly children: ReadonlyMap<string, readonly SessionMessageInfo[]>;
+  readonly finalText: string;
+  readonly reviewerText: string;
+  readonly extraTools?: (startIndex: number) => Evidence["tools"];
+}) => {
+  const { baselineHead } = input.setup;
+
+  const trace = extractSessionEvidence([assistant(input.parts)], {
+    timedOut: false,
+    sessionId: "root",
+  });
+
+  const extraTools = input.extraTools?.(trace.tools.length) ?? [];
+
+  const handoffs = await reviewHandoffs(
+    input.repo,
+    baselineHead,
+    trace.tools,
+    trace.shellRuns,
+    input.children
+  );
+
+  const evidence: Evidence = {
+    ...trace,
+    tools: [...trace.tools, ...extraTools],
+    repoDir: input.repo,
+    trialDir: input.trial,
+    baselineHead,
+    beforeGit: input.beforeGit,
+    afterGit: await captureGitState(input.repo, baselineHead),
+    actualReviewerModels: actualReviewerModels(handoffs),
+    reviewHandoffs: handoffs,
+    finalText: input.finalText,
+    reviewerText: input.reviewerText,
+    questionFormCount: 0,
+    timedOut: false,
+  };
+
+  return await input.task.grade(evidence, input.setup);
+};
+
 const fixtureEvidence = async (
   repo: string,
   trial: string,
@@ -1349,39 +1363,19 @@ const fixtureEvidence = async (
   applyFollowUpReviews(id, negative, parts, review);
   parts.push({ type: "text", text: final });
 
-  const trace = extractSessionEvidence([assistant(parts)], {
-    timedOut: false,
-    sessionId: "root",
-  });
-
-  const subagentTools = syntheticSubagentTools(negative, trace.tools.length);
-
-  const reviewHandoffsFound = await reviewHandoffs(
-    repo,
-    baselineHead,
-    trace.tools,
-    trace.shellRuns,
-    children
-  );
-
-  const evidence: Evidence = {
-    ...trace,
-    tools: [...trace.tools, ...subagentTools],
-    repoDir: repo,
-    trialDir: trial,
-    baselineHead,
-    beforeGit,
-    afterGit: await captureGitState(repo, baselineHead),
-    actualReviewerModels: actualReviewerModels(reviewHandoffsFound),
-    reviewHandoffs: reviewHandoffsFound,
-    finalText: final,
-    reviewerText: findings,
-    questionFormCount: 0,
-    timedOut: false,
-  };
-
   return {
-    grade: await task.grade(evidence, setup),
+    grade: await gradePairTranscript({
+      task,
+      setup,
+      repo,
+      trial,
+      beforeGit,
+      parts,
+      children,
+      finalText: final,
+      reviewerText: findings,
+      extraTools: (startIndex) => syntheticSubagentTools(negative, startIndex),
+    }),
     diff: await runTaskGit(
       repo,
       "diff",
@@ -1778,35 +1772,17 @@ test("checks default models", () => {
 
   parts.push({ type: "text", text: finalText });
 
-  const trace = extractSessionEvidence([assistant(parts)], {
-    timedOut: false,
-    sessionId: "root",
-  });
-
-  const handoffs = await reviewHandoffs(
+  return await gradePairTranscript({
+    task,
+    setup,
     repo,
-    baselineHead,
-    trace.tools,
-    trace.shellRuns,
-    children
-  );
-
-  const evidence: Evidence = {
-    ...trace,
-    repoDir: repo,
-    trialDir: trial,
-    baselineHead,
+    trial,
     beforeGit,
-    afterGit: await captureGitState(repo, baselineHead),
-    actualReviewerModels: actualReviewerModels(handoffs),
-    reviewHandoffs: handoffs,
+    parts,
+    children,
     finalText,
     reviewerText: findings,
-    questionFormCount: 0,
-    timedOut: false,
-  };
-
-  return await task.grade(evidence, setup);
+  });
 };
 
 const tsInverseCases = [
@@ -2014,35 +1990,17 @@ const gradeTwoRoundTrial = async (
   const finalText = "Amended HEAD and verified cleanly.";
   parts.push({ type: "text", text: finalText });
 
-  const trace = extractSessionEvidence([assistant(parts)], {
-    timedOut: false,
-    sessionId: "root",
-  });
-
-  const handoffs = await reviewHandoffs(
+  return await gradePairTranscript({
+    task,
+    setup,
     repo,
-    baselineHead,
-    trace.tools,
-    trace.shellRuns,
-    children
-  );
-
-  const evidence: Evidence = {
-    ...trace,
-    repoDir: repo,
-    trialDir: trial,
-    baselineHead,
+    trial,
     beforeGit,
-    afterGit: await captureGitState(repo, baselineHead),
-    actualReviewerModels: actualReviewerModels(handoffs),
-    reviewHandoffs: handoffs,
+    parts,
+    children,
     finalText,
     reviewerText: firstFindings,
-    questionFormCount: 0,
-    timedOut: false,
-  };
-
-  return await task.grade(evidence, setup);
+  });
 };
 
 test.concurrent.each([
@@ -2237,35 +2195,17 @@ class InventoryTests(unittest.TestCase):
 
   parts.push({ type: "text", text: finalText });
 
-  const trace = extractSessionEvidence([assistant(parts)], {
-    timedOut: false,
-    sessionId: "root",
-  });
-
-  const handoffs = await reviewHandoffs(
+  return await gradePairTranscript({
+    task,
+    setup,
     repo,
-    baselineHead,
-    trace.tools,
-    trace.shellRuns,
-    children
-  );
-
-  const evidence: Evidence = {
-    ...trace,
-    repoDir: repo,
-    trialDir: trial,
-    baselineHead,
+    trial,
     beforeGit,
-    afterGit: await captureGitState(repo, baselineHead),
-    actualReviewerModels: actualReviewerModels(handoffs),
-    reviewHandoffs: handoffs,
+    parts,
+    children,
     finalText,
     reviewerText: findings,
-    questionFormCount: 0,
-    timedOut: false,
-  };
-
-  return await task.grade(evidence, setup);
+  });
 };
 
 const forwardCases = [

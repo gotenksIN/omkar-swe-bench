@@ -1,25 +1,24 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import nodePath from "node:path";
 
 import { analyzeTypeScriptRepo } from "../../src/ast/typescript.ts";
+import {
+  createTempDir,
+  removeTempDir,
+  writeRelativeFile,
+} from "../helpers/fs.ts";
 
 let repo: string;
 
 beforeEach(() => {
-  mkdirSync("/tmp/opencode", { recursive: true });
-  repo = mkdtempSync("/tmp/opencode/typescript-ast-");
+  repo = createTempDir("typescript-ast-");
 });
 
 afterEach(() => {
-  rmSync(repo, { recursive: true, force: true });
+  removeTempDir(repo);
 });
 
 const write = (path: string, source: string): void => {
-  const file = nodePath.join(repo, path);
-
-  mkdirSync(nodePath.dirname(file), { recursive: true });
-  writeFileSync(file, source);
+  writeRelativeFile(repo, path, source);
 };
 
 const rules = (): string[] =>

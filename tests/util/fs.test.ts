@@ -2,11 +2,8 @@ import { expect, test } from "bun:test";
 import {
   chmodSync,
   lstatSync,
-  mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   symlinkSync,
 } from "node:fs";
 import nodePath from "node:path";
@@ -17,20 +14,14 @@ import {
   ensureDir0700,
   writePrivateFile0600,
 } from "../../src/util/fs.ts";
+import { withTempDir } from "../helpers/fs.ts";
 
-const withTempDir = (check: (dir: string) => void): void => {
-  mkdirSync("/tmp/opencode", { recursive: true });
-  const dir = mkdtempSync("/tmp/opencode/omkar-fs-test-");
-
-  try {
-    check(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+const inTempDir = async (check: (dir: string) => void): Promise<void> => {
+  await withTempDir("omkar-fs-test-", check);
 };
 
-test("creates private files without overwriting files or symlinks", () => {
-  withTempDir((dir) => {
+test("creates private files without overwriting files or symlinks", async () => {
+  await inTempDir((dir) => {
     const file = nodePath.join(dir, "private");
     const link = nodePath.join(dir, "link");
     writePrivateFile0600(file, new Uint8Array([42]));
@@ -47,8 +38,8 @@ test("creates private files without overwriting files or symlinks", () => {
   });
 });
 
-test("creates nested private directories and tightens an existing target", () => {
-  withTempDir((dir) => {
+test("creates nested private directories and tightens an existing target", async () => {
+  await inTempDir((dir) => {
     const parent = nodePath.join(dir, "parent");
     const child = nodePath.join(parent, "child");
     ensureDir0700(child);
@@ -60,8 +51,8 @@ test("creates nested private directories and tightens an existing target", () =>
   });
 });
 
-test("replaces a file with the requested mode and removes temporary files on failure", () => {
-  withTempDir((dir) => {
+test("replaces a file with the requested mode and removes temporary files on failure", async () => {
+  await inTempDir((dir) => {
     const file = nodePath.join(dir, "file");
     const directory = nodePath.join(dir, "directory");
     atomicWriteFile(file, "old");
@@ -78,8 +69,8 @@ test("replaces a file with the requested mode and removes temporary files on fai
   });
 });
 
-test("checks the full path below and including the boundary", () => {
-  withTempDir((dir) => {
+test("checks the full path below and including the boundary", async () => {
+  await inTempDir((dir) => {
     const real = nodePath.join(dir, "real");
     const link = nodePath.join(dir, "link");
     const file = nodePath.join(real, "file");
@@ -111,8 +102,8 @@ test("checks the full path below and including the boundary", () => {
   });
 });
 
-test("rejects parent components before modifying the filesystem", () => {
-  withTempDir((dir) => {
+test("rejects parent components before modifying the filesystem", async () => {
+  await inTempDir((dir) => {
     const real = nodePath.join(dir, "real");
     const link = nodePath.join(dir, "link");
     ensureDir0700(nodePath.join(real, "child"));

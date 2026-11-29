@@ -17,6 +17,8 @@ import {
   requireGlobalRuff,
   runHostRuffCheck,
 } from "../../src/sandbox/tools.ts";
+import { overrideEnv } from "../helpers/env.ts";
+import { runBwrap } from "../helpers/sandbox.ts";
 
 const sandbox = await probeSandbox();
 const hasRuff = Bun.which("ruff") !== null;
@@ -54,17 +56,12 @@ test.skipIf(!hasRuff)(
 );
 
 test("fails fast with install instructions when ruff is absent from PATH", () => {
-  const previousPath = process.env.PATH;
+  const pathSnapshot = overrideEnv({ PATH: workspace });
 
   try {
-    process.env.PATH = workspace;
     expect(() => requireGlobalRuff()).toThrow(/Install ruff globally/u);
   } finally {
-    if (previousPath === undefined) {
-      delete process.env.PATH;
-    } else {
-      process.env.PATH = previousPath;
-    }
+    pathSnapshot.restore();
   }
 });
 
@@ -115,28 +112,12 @@ test.skipIf(!sandbox.available || !hasRuff)(
 
     const results = await Promise.all(
       trials.map(async ({ repoDir, args }) => {
-        const child = Bun.spawn(
-          [
-            "bwrap",
-            ...args,
-            "--chdir",
-            repoDir,
-            "--",
-            "ruff",
-            "check",
-            "--no-cache",
-            ".",
-          ],
-          { env: {}, stdout: "pipe", stderr: "pipe" }
-        );
+        const { code, diagnostics } = await runBwrap(args, {
+          chdir: repoDir,
+          command: ["ruff", "check", "--no-cache", "."],
+        });
 
-        const [code, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-
-        return { code, diagnostics: code === 0 ? "" : stdout + stderr };
+        return { code, diagnostics };
       })
     );
 
