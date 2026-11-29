@@ -26,19 +26,19 @@
 
 ## Module boundaries
 
-| Module                   | Owns                                                                        |
-| ------------------------ | --------------------------------------------------------------------------- |
-| `src/cli.ts`, `src/cli/` | CLI entry point and subcommands (`list`, `run`, `report`, `judge`, `craft`) |
-| `src/ast/`               | Shell, Python, and TypeScript (`oxc-parser`) static analysis                |
-| `src/config/`            | Model specs, neutral/custom agent prompts, and provider config generation   |
-| `src/driver/`            | OpenCode server lifecycle, HTTP/SSE session protocol, and telemetry         |
-| `src/graders/`           | Findings parser, Git invariants, trace checks, and host-side craft grading  |
-| `src/judge/`             | Anonymized blind-judging packet export and answer validation                |
-| `src/report/`            | LSAS/ACI/ZSDR scoring, SVG charts, Markdown, and HTML reports               |
-| `src/runner/`            | Trial scheduling (`runPool`), retry lifecycle, and attempt orchestration    |
-| `src/sandbox/`           | `bwrap` mount planning, environment filtering, host tools, and isolation    |
-| `src/tasks/`             | Benchmark task definitions, fixtures, and sandboxed behavioral probes       |
-| `src/util/`              | Atomic file writes and recursive JSON types and parsers                     |
+| Module         | Owns                                                                        |
+| -------------- | --------------------------------------------------------------------------- |
+| `src/cli.ts`   | CLI entry point and subcommands (`list`, `run`, `report`, `judge`, `craft`) |
+| `src/ast/`     | Shell, Python, and TypeScript (`oxc-parser`) static analysis                |
+| `src/config/`  | Model specs, neutral/custom agent prompts, and provider config generation   |
+| `src/driver/`  | OpenCode server lifecycle, HTTP/SSE session protocol, and telemetry         |
+| `src/graders/` | Findings parser, Git invariants, trace checks, and host-side craft grading  |
+| `src/judge/`   | Anonymized blind-judging packet export and answer validation                |
+| `src/report/`  | LSAS/ACI/ZSDR scoring, SVG charts, Markdown, and HTML reports               |
+| `src/runner/`  | Trial scheduling (`runPool`), retry lifecycle, and attempt orchestration    |
+| `src/sandbox/` | `bwrap` mount planning, environment filtering, host tools, and isolation    |
+| `src/tasks/`   | Benchmark task definitions, fixtures, and sandboxed behavioral probes       |
+| `src/util/`    | Atomic file writes and recursive JSON types and parsers                     |
 
 ## Verification and commits
 

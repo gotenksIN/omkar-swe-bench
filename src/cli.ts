@@ -1,4 +1,8 @@
 #!/usr/bin/env bun
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync } from "node:fs";
+import nodePath from "node:path";
+
 import {
   Cause,
   Effect,
@@ -20,9 +24,44 @@ import {
 } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
 
-import { craft, judge, report } from "./cli/artifacts.ts";
-import { run } from "./cli/run.ts";
-import { tasksForPhase } from "./tasks/index.ts";
+import {
+  CODER_MODELS,
+  PAIR_REVIEWER_MODELS,
+  REVIEWER_MODELS,
+  validateModels,
+} from "./config/models.ts";
+import { analyzeTrialsCodeCraft } from "./graders/craft.ts";
+import {
+  exportBlindJudgePacket,
+  exportCoderDiffJudgePacket,
+  validateBlindJudgeAnswers,
+} from "./judge/blind.ts";
+import { renderBenchmarkCharts } from "./report/charts.ts";
+import { renderCraftMarkdown } from "./report/craft.ts";
+import { renderHtmlReport } from "./report/html.ts";
+import {
+  renderDetailedReport,
+  renderMarkdownReport,
+} from "./report/markdown.ts";
+import { readResultsJson, writeResultsJson } from "./report/results-io.ts";
+import { formatModelPairLabel, summarizeBenchmark } from "./report/scoring.ts";
+import { runPool, scheduleTrials } from "./runner/pool.ts";
+import { runTrial, validateTrialCatalog } from "./runner/run-trial.ts";
+import { jobModelSpecs, jobProviderIds } from "./runner/types.ts";
+import type { RunConfig, TrialJob, TrialResult } from "./runner/types.ts";
+import { probeSandbox, RunController } from "./sandbox/process.ts";
+import {
+  COMMIT_GUARD_PACKAGE,
+  discoverOpenCodeCaches,
+  refreshOpenCodeModelsCache,
+  requireGlobalRuff,
+} from "./sandbox/tools.ts";
+import type { EvalTask } from "./tasks/base.ts";
+import { TASKS_BY_ID, tasksForPhase } from "./tasks/index.ts";
+import { atomicWriteFile } from "./util/fs.ts";
+import { parseJsonText } from "./util/json.ts";
+
+type SandboxMode = "require" | "auto" | "off";
 
 const usageMessage =
   "Usage: omkar-swe-bench <list|run|report|judge|craft> [options]";
@@ -255,6 +294,252 @@ const decimalIntFlag = (
     Flag.withDefault(fallback)
   );
 
+const progress = (line: string): void => {
+  process.stderr.write(`${line}\n`);
+};
+
+const output = (text: string, path: string | undefined): void => {
+  if (path === undefined) {
+    process.stdout.write(text);
+  } else {
+    const resolved = nodePath.resolve(path);
+    mkdirSync(nodePath.dirname(resolved), { recursive: true, mode: 0o700 });
+    atomicWriteFile(resolved, text);
+  }
+};
+
+const readInputResults = (inputs: readonly string[]): TrialResult[] => {
+  const results: TrialResult[] = [];
+
+  for (const inputPath of inputs) {
+    results.push(...readResultsJson(inputPath));
+  }
+
+  return results;
+};
+
+const resolvePngCommand = (svgPath: string, pngPath: string): string[] => {
+  const rsvg = Bun.which("rsvg-convert");
+
+  if (rsvg !== null) {
+    return [rsvg, "--background-color=#0b1120", "-o", pngPath, svgPath];
+  }
+
+  const resvg = Bun.which("resvg");
+
+  if (resvg !== null) {
+    return [resvg, svgPath, pngPath];
+  }
+
+  throw new Error("PNG export requires host rsvg-convert or resvg on PATH.");
+};
+
+const exportPng = (svgPath: string, pngPath: string): void => {
+  const cmd = resolvePngCommand(svgPath, pngPath);
+  const proc = Bun.spawnSync(cmd, { stdout: "ignore", stderr: "pipe" });
+
+  if (proc.exitCode !== 0) {
+    throw new Error(
+      `PNG export failed for ${svgPath}: ${proc.stderr.toString().trim()}`
+    );
+  }
+};
+
+const sandboxEnabled = async (mode: SandboxMode): Promise<boolean> => {
+  if (mode === "off") {
+    return false;
+  }
+
+  const { available, reason } = await probeSandbox();
+
+  if (available) {
+    return true;
+  }
+
+  if (mode === "require") {
+    throw new Error(`Sandbox unavailable: ${reason}`);
+  }
+
+  console.warn(`Sandbox unavailable. Run without isolation: ${reason}`);
+
+  return false;
+};
+
+const formatDuration = (seconds: number): string => {
+  const totalTenths = Math.max(0, Math.round(seconds * 10));
+  const hours = Math.floor(totalTenths / 36_000);
+  const minutes = Math.floor((totalTenths % 36_000) / 600);
+  const secs = ((totalTenths % 600) / 10).toFixed(1);
+
+  if (hours > 0) {
+    return `${hours}h ${minutes}m ${secs}s`;
+  }
+
+  if (minutes > 0) {
+    return `${minutes}m ${secs}s`;
+  }
+
+  return `${secs}s`;
+};
+
+const failureDetail = (result: TrialResult): string => {
+  if (result.error_message !== null) {
+    return ` (${result.error_message})`;
+  }
+
+  const failed = Object.entries(result.checks).flatMap(([name, ok]) =>
+    ok ? [] : [name]
+  );
+
+  return failed.length > 0 ? ` (${failed.join(", ")})` : "";
+};
+
+const preflightCatalogs = async (
+  jobs: readonly TrialJob[],
+  options: RunConfig
+): Promise<void> => {
+  const catalogs = Map.groupBy(jobs, (job) =>
+    JSON.stringify(jobProviderIds(job).toSorted())
+  );
+
+  const groups = [...catalogs.values()];
+
+  for (const [index, group] of groups.entries()) {
+    const [job] = group;
+
+    if (job === undefined || options.signal.aborted) {
+      break;
+    }
+
+    const specs = new Set(group.flatMap(jobModelSpecs));
+    const providers = jobProviderIds(job).toSorted();
+
+    progress(
+      `Preflighting catalog ${index + 1}/${groups.length} (${providers.join(", ")})...`
+    );
+    // oxlint-disable-next-line no-await-in-loop -- Preflight provider catalogs sequentially so early failures do not leak concurrent detached servers.
+    await validateTrialCatalog(job, options, [...specs]);
+  }
+};
+
+const formatTrialStatus = (result: TrialResult): string => {
+  if (result.timed_out) {
+    return "TIMEOUT";
+  }
+
+  return result.passed ? "PASS" : "FAIL";
+};
+
+const validateRunPrerequisites = (
+  tasks: readonly EvalTask[],
+  sandboxMode: SandboxMode,
+  sandboxed: boolean,
+  dryRun: boolean,
+  aborted: boolean
+): void => {
+  if (aborted || dryRun) {
+    return;
+  }
+
+  if (
+    sandboxMode === "auto" &&
+    !sandboxed &&
+    tasks.some((task) => task.role !== "code-reviewer")
+  ) {
+    throw new Error(
+      "Cannot grade coder or pair trials without bubblewrap. No model prompts were sent."
+    );
+  }
+
+  if (
+    tasks.some((task) => task.commitGuard) &&
+    discoverOpenCodeCaches().commitGuardCacheDir === null
+  ) {
+    throw new Error(
+      `Cache ${COMMIT_GUARD_PACKAGE} in OpenCode before running commit-guard tasks.`
+    );
+  }
+
+  if (tasks.some((task) => task.needsRuff)) {
+    requireGlobalRuff();
+  }
+};
+
+const buildRunConfig = (
+  runId: string,
+  sandboxed: boolean,
+  timeoutScale: number,
+  apiRetries: number,
+  dryRun: boolean,
+  signal: AbortSignal,
+  workspaceRoot: string | undefined,
+  keepWorkspaces: boolean,
+  providersFile: string | undefined,
+  agentsFile: string | undefined
+): RunConfig => {
+  let options: RunConfig = {
+    runId,
+    workspaceRoot: nodePath.resolve(
+      workspaceRoot ?? "/tmp/opencode/omkar-swe-bench"
+    ),
+    sandboxed,
+    timeoutScale,
+    apiRetries,
+    keepWorkspaces,
+    dryRun,
+    signal,
+  };
+
+  if (providersFile !== undefined) {
+    options = { ...options, providersFile };
+  }
+
+  if (agentsFile !== undefined) {
+    options = { ...options, agentsFile };
+  }
+
+  return options;
+};
+
+const collectModelSpecs = (
+  jobs: readonly TrialJob[],
+  explicitCoders: readonly string[],
+  explicitReviewers: readonly string[]
+): string[] => {
+  const modelSpecs = new Set([...explicitCoders, ...explicitReviewers]);
+
+  for (const job of jobs) {
+    for (const spec of jobModelSpecs(job)) {
+      modelSpecs.add(spec);
+    }
+  }
+
+  return [...modelSpecs];
+};
+
+const validateTimeoutScale = (
+  raw: string | undefined,
+  tasks: readonly EvalTask[]
+): number => {
+  const timeoutScale = Number(raw ?? "1");
+
+  if (
+    !Number.isFinite(timeoutScale) ||
+    timeoutScale <= 0 ||
+    tasks.some((task) => {
+      const ms = Math.round(task.timeoutSeconds * timeoutScale * 1000);
+
+      return ms < 1 || ms > 2_147_483_647;
+    })
+  ) {
+    throw new Error(
+      "Set --timeout-scale to a positive factor within timer limits."
+    );
+  }
+
+  return timeoutScale;
+};
+
 const formatter = CliOutput.defaultFormatter({ colors: false });
 
 const cliLayer = Layer.mergeAll(
@@ -422,25 +707,193 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
     },
     (values) =>
       Effect.tryPromise({
-        try: async () =>
-          await run({
-            phase: values.phase,
-            task: values.task,
-            coderModel: values.coderModel,
-            reviewerModel: values.reviewerModel,
-            allPairs: values.allPairs,
-            trialsPerCell: values.trialsPerCell,
-            workers: values.workers,
-            apiRetries: values.apiRetries,
-            sandbox: values.sandbox,
-            providersFile: Option.getOrUndefined(values.providersFile),
-            agentsFile: Option.getOrUndefined(values.agentsFile),
-            out: Option.getOrUndefined(values.out),
-            workspaceRoot: Option.getOrUndefined(values.workspaceRoot),
-            timeoutScale: Option.getOrUndefined(values.timeoutScale),
-            keepWorkspaces: values.keepWorkspaces,
-            dryRun: values.dryRun,
-          }),
+        try: async () => {
+          const phaseTasks = tasksForPhase(values.phase);
+
+          for (const id of values.task) {
+            if (!TASKS_BY_ID.has(id)) {
+              throw new Error(`Unknown task ID: ${id}`);
+            }
+
+            if (!phaseTasks.some((task) => task.id === id)) {
+              throw new Error(`Task ${id} does not match --phase.`);
+            }
+          }
+
+          const requested = new Set(values.task);
+
+          const tasks =
+            requested.size === 0
+              ? phaseTasks
+              : phaseTasks.filter((task) => requested.has(task.id));
+
+          const coderModels =
+            values.coderModel.length > 0 ? values.coderModel : CODER_MODELS;
+
+          const reviewerModels =
+            values.reviewerModel.length > 0
+              ? values.reviewerModel
+              : REVIEWER_MODELS;
+
+          const defaultPairReviewers = values.allPairs
+            ? reviewerModels
+            : PAIR_REVIEWER_MODELS;
+
+          const pairReviewerModels =
+            values.reviewerModel.length > 0
+              ? values.reviewerModel
+              : defaultPairReviewers;
+
+          const { trialsPerCell, workers, apiRetries, dryRun } = values;
+
+          const timeoutScale = validateTimeoutScale(
+            Option.getOrUndefined(values.timeoutScale),
+            tasks
+          );
+
+          const jobs = scheduleTrials({
+            tasks,
+            coderModels,
+            reviewerModels,
+            pairReviewerModels,
+            trialsPerCell,
+          });
+
+          const modelSpecs = collectModelSpecs(
+            jobs,
+            values.coderModel,
+            values.reviewerModel
+          );
+
+          const syntaxWarnings = await validateModels(modelSpecs);
+
+          if (dryRun) {
+            for (const warning of syntaxWarnings) {
+              console.warn(warning);
+            }
+          }
+
+          const controller = new RunController();
+          const { signal } = controller;
+
+          try {
+            const sandboxed = await sandboxEnabled(values.sandbox);
+            validateRunPrerequisites(
+              tasks,
+              values.sandbox,
+              sandboxed,
+              dryRun,
+              signal.aborted
+            );
+
+            const timestamp = new Date()
+              .toISOString()
+              .replaceAll(/[:.]/gu, "-");
+
+            const runId = `${timestamp}-${randomBytes(4).toString("hex")}`;
+
+            const out = nodePath.resolve(
+              Option.getOrUndefined(values.out) ??
+                nodePath.join("artifacts", timestamp)
+            );
+
+            const options = buildRunConfig(
+              runId,
+              sandboxed,
+              timeoutScale,
+              apiRetries,
+              dryRun,
+              signal,
+              Option.getOrUndefined(values.workspaceRoot),
+              values.keepWorkspaces,
+              Option.getOrUndefined(values.providersFile),
+              Option.getOrUndefined(values.agentsFile)
+            );
+
+            const runStartedAt = performance.now();
+
+            if (!dryRun && !signal.aborted) {
+              progress(
+                `Starting ${jobs.length} trial(s) (${Math.min(workers, jobs.length)} workers) -> ${out}`
+              );
+              progress("Refreshing OpenCode models catalog...");
+              await refreshOpenCodeModelsCache(signal);
+              await preflightCatalogs(jobs, options);
+            }
+
+            mkdirSync(out, { recursive: true, mode: 0o700 });
+            const resultsPath = nodePath.join(out, "results.json");
+            let started = 0;
+            let finished = 0;
+
+            const results = await runPool(
+              jobs,
+              async (job) => {
+                if (!dryRun) {
+                  started += 1;
+                  progress(
+                    `[start ${started}/${jobs.length}] ${job.task.id} | ${formatModelPairLabel(job.model, job.reviewerModel)}`
+                  );
+                }
+
+                const result = await runTrial(job, options);
+
+                if (!dryRun) {
+                  finished += 1;
+
+                  const status = formatTrialStatus(result);
+
+                  const pct = `${Math.round(result.score * 100)}%`.padStart(4);
+
+                  progress(
+                    `[${finished}/${jobs.length}] ${status} ${pct} | ${result.task_id} | ${formatModelPairLabel(result.model, result.reviewer_model)}` +
+                      ` | ${result.wall_s.toFixed(1)}s | $${result.total_cost_usd.toFixed(4)}${failureDetail(result)}`
+                  );
+                }
+
+                return result;
+              },
+              {
+                signal,
+                workers,
+                onResult: (completed) => {
+                  writeResultsJson(resultsPath, completed);
+                },
+              }
+            );
+
+            const summaryPath = nodePath.join(out, "summary.md");
+            writeResultsJson(resultsPath, results);
+            atomicWriteFile(summaryPath, renderMarkdownReport(results));
+
+            if (!dryRun) {
+              const passed = results.filter((entry) => entry.passed).length;
+
+              const totalCost = results.reduce(
+                (sum, entry) => sum + entry.total_cost_usd,
+                0
+              );
+
+              const elapsed = formatDuration(
+                (performance.now() - runStartedAt) / 1000
+              );
+
+              progress(
+                `Done: ${passed}/${results.length} passed | ${elapsed} | $${totalCost.toFixed(4)} | ${summaryPath}`
+              );
+            }
+
+            return signal.aborted ? 130 : 0;
+          } catch (error) {
+            if (!signal.aborted) {
+              throw error;
+            }
+
+            return 130;
+          } finally {
+            controller.shutdown();
+          }
+        },
         catch: (cause) => cause,
       }).pipe(
         Effect.tap((code) =>
@@ -469,14 +922,51 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
     (values) =>
       Effect.try({
         try: () => {
-          setExitCode(
-            report({
-              input: values.input,
-              out: Option.getOrUndefined(values.out),
-              outDir: Option.getOrUndefined(values.outDir),
-              png: values.png,
-            })
-          );
+          const results = readInputResults(values.input);
+          const outDirValue = Option.getOrUndefined(values.outDir);
+
+          if (outDirValue === undefined) {
+            output(
+              renderMarkdownReport(results),
+              Option.getOrUndefined(values.out)
+            );
+          } else {
+            const outDir = nodePath.resolve(outDirValue);
+            const chartsDir = nodePath.join(outDir, "charts");
+            mkdirSync(chartsDir, { recursive: true, mode: 0o700 });
+
+            const summary = summarizeBenchmark(results);
+            const charts = renderBenchmarkCharts(summary);
+
+            for (const chart of charts) {
+              const svgPath = nodePath.join(chartsDir, chart.filename);
+              atomicWriteFile(svgPath, `${chart.svg}\n`);
+
+              if (values.png) {
+                exportPng(
+                  svgPath,
+                  nodePath.join(
+                    chartsDir,
+                    chart.filename.replace(/\.svg$/u, ".png")
+                  )
+                );
+              }
+            }
+
+            atomicWriteFile(
+              nodePath.join(outDir, "summary.md"),
+              renderDetailedReport(summary, charts, "charts")
+            );
+            atomicWriteFile(
+              nodePath.join(outDir, "report.html"),
+              renderHtmlReport(summary, charts)
+            );
+            progress(
+              `Wrote ${charts.length} chart(s), summary.md, and report.html -> ${outDir}`
+            );
+          }
+
+          setExitCode(0);
         },
         catch: (cause) => cause,
       })
@@ -502,14 +992,33 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
     },
     (values) =>
       Effect.tryPromise({
-        try: async () =>
-          await judge({
-            input: values.input,
-            out: Option.getOrUndefined(values.out),
-            answers: Option.getOrUndefined(values.answers),
-            target: values.target,
-            noNormalize: values.noNormalize,
-          }),
+        try: async () => {
+          const results = readInputResults(values.input);
+
+          const packet =
+            values.target === "coder"
+              ? await exportCoderDiffJudgePacket(results, {
+                  normalize: !values.noNormalize,
+                })
+              : exportBlindJudgePacket(results);
+
+          const answersPath = Option.getOrUndefined(values.answers);
+
+          const result =
+            answersPath === undefined
+              ? packet
+              : validateBlindJudgeAnswers(
+                  packet,
+                  parseJsonText(readFileSync(answersPath, "utf-8"))
+                );
+
+          output(
+            `${JSON.stringify(result, null, 2)}\n`,
+            Option.getOrUndefined(values.out)
+          );
+
+          return 0;
+        },
         catch: (cause) => cause,
       }).pipe(
         Effect.tap((code) =>
@@ -537,13 +1046,26 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
     },
     (values) =>
       Effect.tryPromise({
-        try: async () =>
-          await craft({
-            input: values.input,
-            out: Option.getOrUndefined(values.out),
-            markdown: values.markdown,
-            all: values.all,
-          }),
+        try: async () => {
+          const results = readInputResults(values.input);
+
+          const craftReport = await analyzeTrialsCodeCraft(results, {
+            passingOnly: !values.all,
+          });
+
+          const outPath = Option.getOrUndefined(values.out);
+
+          const asMarkdown =
+            values.markdown || outPath?.toLowerCase().endsWith(".md") === true;
+
+          const rendered = asMarkdown
+            ? renderCraftMarkdown(craftReport)
+            : `${JSON.stringify(craftReport, null, 2)}\n`;
+
+          output(rendered, outPath);
+
+          return 0;
+        },
         catch: (cause) => cause,
       }).pipe(
         Effect.tap((code) =>
