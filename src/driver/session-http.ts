@@ -1,69 +1,124 @@
-import { setTimeout as delay } from "node:timers/promises";
-
 import type {
   MessageListInput,
   OpenCodeClient,
   SessionMessageInfo,
 } from "@opencode/client";
+import { Deferred, Duration, Effect, Exit, Option } from "effect";
 
-import { namedError, transientReadinessErrors } from "./session-diagnostics.ts";
+import {
+  readinessTimeoutError,
+  transientReadinessErrors,
+} from "./session-diagnostics.ts";
+import type { ReadinessTimeoutError } from "./session-diagnostics.ts";
 
-// Rotate the signal on each event so a wakeup during an HTTP request is not lost.
-export const createWakeup = () => {
-  let controller = new AbortController();
+interface Wakeup {
+  readonly current: () => Effect.Effect<void>;
+  readonly notify: () => void;
+}
+
+const toError = (cause: unknown): Error =>
+  cause instanceof Error ? cause : new Error(String(cause));
+
+// Rotate the deferred before completing it because Deferred.doneUnsafe resumes
+// waiting fibers synchronously.
+export const createWakeup = (): Wakeup => {
+  let gate = Deferred.makeUnsafe<boolean>();
 
   return {
-    current: () => controller.signal,
+    current: () => Deferred.await(gate).pipe(Effect.asVoid),
     notify: (): void => {
-      controller.abort();
-      controller = new AbortController();
+      const previous = gate;
+      gate = Deferred.makeUnsafe<boolean>();
+      Deferred.doneUnsafe(previous, Exit.succeed(true));
     },
   };
 };
 
-export const waitForPoll = async (
-  signal: AbortSignal,
-  wakeup?: AbortSignal
-): Promise<void> => {
-  try {
-    await delay(50, undefined, {
-      signal: wakeup === undefined ? signal : AbortSignal.any([signal, wakeup]),
-    });
-  } catch (error) {
-    signal.throwIfAborted();
+export const waitForPoll = (
+  wakeup?: Effect.Effect<void>
+): Effect.Effect<void> =>
+  wakeup === undefined
+    ? Effect.sleep(Duration.millis(50))
+    : Effect.raceFirst(Effect.sleep(Duration.millis(50)), wakeup);
 
-    if (wakeup?.aborted !== true) {
-      throw error;
-    }
-  }
-};
-
-export const readiness = async <T>(
-  signal: AbortSignal,
+export const withReadinessTimeout = <A, E>(
   timeoutMs: number,
-  work: (boundedSignal: AbortSignal) => Promise<T>
-): Promise<T> => {
-  const controller = new AbortController();
-  const bounded = AbortSignal.any([signal, controller.signal]);
+  effect: Effect.Effect<A, E>
+): Effect.Effect<A, E | ReadinessTimeoutError> =>
+  Effect.gen(function* runWithReadinessTimeout() {
+    const outcome = yield* Effect.timeoutOption(
+      effect,
+      Duration.millis(timeoutMs)
+    );
 
-  const timer = setTimeout(() => {
-    controller.abort();
-  }, timeoutMs);
-
-  try {
-    return await work(bounded);
-  } catch (error) {
-    if (controller.signal.aborted && !signal.aborted) {
-      throw namedError(
-        "ReadinessTimeoutError",
+    if (Option.isNone(outcome)) {
+      return yield* readinessTimeoutError(
         "Timed out waiting for OpenCode readiness."
       );
     }
 
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
+    return outcome.value;
+  });
+
+export const waitForLocationReadyEffect = (
+  client: OpenCodeClient,
+  repoDir: string,
+  activeProviderIds: Iterable<string>,
+  timeoutMs = 10_000,
+  wakeup?: () => Effect.Effect<void>
+): Effect.Effect<void, Error | ReadinessTimeoutError> => {
+  const providers = new Set(activeProviderIds);
+  const location = { directory: repoDir };
+
+  return withReadinessTimeout(
+    timeoutMs,
+    Effect.gen(function* pollLocationReady() {
+      for (;;) {
+        const nextUpdate = wakeup?.();
+
+        const fetchAgents = Effect.tryPromise({
+          try: async (abortSignal) =>
+            await client.agent.list({ location }, { signal: abortSignal }),
+          catch: toError,
+        });
+
+        const fetchProviders = Effect.tryPromise({
+          try: async (abortSignal) =>
+            await client.provider.list({ location }, { signal: abortSignal }),
+          catch: toError,
+        });
+
+        const ready = yield* Effect.all([fetchAgents, fetchProviders], {
+          concurrency: 2,
+        }).pipe(
+          Effect.map(([agents, configuredProviders]) => {
+            const agentIds = new Set(agents.data.map(({ id }) => id));
+
+            const providerIds = new Set(
+              configuredProviders.data.map(({ id }) => id)
+            );
+
+            return (
+              agentIds.has("coder") &&
+              agentIds.has("code-reviewer") &&
+              providers.values().every((id) => providerIds.has(id))
+            );
+          }),
+          Effect.catch((error) =>
+            transientReadinessErrors.has(error.name)
+              ? Effect.succeed(false)
+              : Effect.fail(error)
+          )
+        );
+
+        if (ready) {
+          return;
+        }
+
+        yield* waitForPoll(nextUpdate);
+      }
+    })
+  );
 };
 
 export const waitForLocationReady = async (
@@ -72,52 +127,18 @@ export const waitForLocationReady = async (
   activeProviderIds: Iterable<string>,
   signal: AbortSignal,
   timeoutMs = 10_000,
-  wakeup?: () => AbortSignal
+  wakeup?: () => Effect.Effect<void>
 ): Promise<void> => {
-  const providers = new Set(activeProviderIds);
-  const location = { directory: repoDir };
-
-  await readiness(signal, timeoutMs, async (bounded) => {
-    const poll = async (): Promise<void> => {
-      bounded.throwIfAborted();
-
-      const nextUpdate = wakeup?.();
-
-      try {
-        const [agents, configuredProviders] = await Promise.all([
-          client.agent.list({ location }, { signal: bounded }),
-          client.provider.list({ location }, { signal: bounded }),
-        ]);
-
-        const agentIds = new Set(agents.data.map(({ id }) => id));
-
-        const providerIds = new Set(
-          configuredProviders.data.map(({ id }) => id)
-        );
-
-        if (
-          agentIds.has("coder") &&
-          agentIds.has("code-reviewer") &&
-          providers.values().every((id) => providerIds.has(id))
-        ) {
-          return;
-        }
-      } catch (error) {
-        if (
-          bounded.aborted ||
-          !(error instanceof Error) ||
-          !transientReadinessErrors.has(error.name)
-        ) {
-          throw error;
-        }
-      }
-
-      await waitForPoll(bounded, nextUpdate);
-      await poll();
-    };
-
-    await poll();
-  });
+  await Effect.runPromise(
+    waitForLocationReadyEffect(
+      client,
+      repoDir,
+      activeProviderIds,
+      timeoutMs,
+      wakeup
+    ),
+    { signal }
+  );
 };
 
 export const collectSessionMessages = async (
@@ -126,33 +147,41 @@ export const collectSessionMessages = async (
   signal: AbortSignal,
   messages: SessionMessageInfo[]
 ): Promise<void> => {
-  const visited = new Set<string>();
+  await Effect.runPromise(
+    Effect.gen(function* fetchSessionMessages() {
+      const visited = new Set<string>();
+      let cursor: string | undefined;
 
-  const fetchPage = async (cursor?: string): Promise<void> => {
-    const input: MessageListInput =
-      cursor === undefined
-        ? { sessionID, limit: 200, order: "asc" }
-        : { sessionID, limit: 200, cursor };
+      for (;;) {
+        const input: MessageListInput =
+          cursor === undefined
+            ? { sessionID, limit: 200, order: "asc" }
+            : { sessionID, limit: 200, cursor };
 
-    const page = await client.message.list(input, { signal });
+        const page = yield* Effect.tryPromise({
+          try: async (abortSignal) =>
+            await client.message.list(input, { signal: abortSignal }),
+          catch: toError,
+        });
 
-    if (page.data.length === 0) {
-      return;
-    }
+        if (page.data.length === 0) {
+          return;
+        }
 
-    for (const message of page.data) {
-      messages.push(message);
-    }
+        for (const message of page.data) {
+          messages.push(message);
+        }
 
-    const nextCursor = page.cursor.next ?? undefined;
+        const nextCursor = page.cursor.next ?? undefined;
 
-    if (nextCursor === undefined || visited.has(nextCursor)) {
-      return;
-    }
+        if (nextCursor === undefined || visited.has(nextCursor)) {
+          return;
+        }
 
-    visited.add(nextCursor);
-    await fetchPage(nextCursor);
-  };
-
-  await fetchPage();
+        visited.add(nextCursor);
+        cursor = nextCursor;
+      }
+    }),
+    { signal }
+  );
 };

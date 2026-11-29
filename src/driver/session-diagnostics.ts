@@ -4,8 +4,26 @@ import type {
   SessionMessageInfo,
   SessionStructuredError,
 } from "@opencode/client";
+import { Data } from "effect";
 
 import { isFiniteNumber } from "../util/json.ts";
+
+const ReadinessTimeoutErrorBase = Data.TaggedError("ReadinessTimeoutError");
+const WallClockTimeoutErrorBase = Data.TaggedError("WallClockTimeoutError");
+
+export type ReadinessTimeoutError = InstanceType<
+  typeof ReadinessTimeoutErrorBase<{ readonly message: string }>
+>;
+
+export const readinessTimeoutError = (message: string): ReadinessTimeoutError =>
+  new ReadinessTimeoutErrorBase<{ readonly message: string }>({ message });
+
+export const isReadinessTimeoutError = (
+  cause: unknown
+): cause is ReadinessTimeoutError => cause instanceof ReadinessTimeoutErrorBase;
+
+export const wallClockTimeoutError = (message: string) =>
+  new WallClockTimeoutErrorBase<{ readonly message: string }>({ message });
 
 export interface ErrorDiagnostic {
   readonly retryable: boolean;
@@ -154,13 +172,6 @@ export const errorDiagnostic = (cause: unknown): ErrorDiagnostic => {
   }
 
   return diagnostic(details);
-};
-
-export const namedError = (name: string, message: string): Error => {
-  const error = new Error(message);
-  error.name = name;
-
-  return error;
 };
 
 export type OwnedEvent = Extract<

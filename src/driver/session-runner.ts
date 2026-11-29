@@ -3,6 +3,7 @@ import type {
   OpenCodeEvent,
   SessionMessageInfo,
 } from "@opencode/client";
+import { Duration, Effect, Fiber } from "effect";
 
 import { parseModelRef } from "../config/models.ts";
 import { isSafeReviewerShellCommand } from "../graders/reviewer-policy.ts";
@@ -11,20 +12,20 @@ import {
   errorDiagnostic,
   isLifecycleEvent,
   isOwnedEvent,
-  namedError,
   permissionRejectReason,
   pickAssistantFailure,
   pickChildFailure,
   resolveSessionExitCode,
   settledReplyErrors,
+  wallClockTimeoutError,
 } from "./session-diagnostics.ts";
 import type { ErrorDiagnostic, OwnedEvent } from "./session-diagnostics.ts";
 import {
   collectSessionMessages,
   createWakeup,
-  readiness,
-  waitForLocationReady,
+  waitForLocationReadyEffect,
   waitForPoll,
+  withReadinessTimeout,
 } from "./session-http.ts";
 
 export {
@@ -109,14 +110,17 @@ export const runSession = async ({
     activity.notify();
   };
 
-  const timer = setTimeout(() => {
-    wall.abort(
-      namedError(
-        "WallClockTimeoutError",
-        "The trial exceeded its wall-clock timeout."
+  const wallTimerFiber = Effect.runFork(
+    Effect.sleep(Duration.millis(wallTimeoutMs)).pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          wall.abort(
+            wallClockTimeoutError("The trial exceeded its wall-clock timeout.")
+          );
+        })
       )
-    );
-  }, wallTimeoutMs);
+    )
+  );
 
   const fail = (error: ErrorDiagnostic): void => {
     if (!runSignal.aborted) {
@@ -397,6 +401,8 @@ export const runSession = async ({
       { signal: pollSignal }
     );
 
+    pollSignal.throwIfAborted();
+
     let running = false;
 
     for (const job of jobs) {
@@ -414,14 +420,15 @@ export const runSession = async ({
     return running;
   };
 
-  const waitUntilConnected = async (bounded: AbortSignal): Promise<void> => {
-    if (connected) {
-      return;
-    }
+  const waitUntilConnected = Effect.gen(function* awaitServerConnected() {
+    for (;;) {
+      if (connected) {
+        return;
+      }
 
-    await waitForPoll(bounded, activity.current());
-    await waitUntilConnected(bounded);
-  };
+      yield* waitForPoll(activity.current());
+    }
+  });
 
   const checkQuiescent = async (
     id: string,
@@ -505,40 +512,72 @@ export const runSession = async ({
     return true;
   };
 
+  let inflightQuiescenceCheck: Promise<boolean> | undefined;
+
+  const runQuiescenceCheck = (id: string, generation: number) => {
+    const check = checkQuiescent(id, generation);
+    inflightQuiescenceCheck = check;
+
+    const clearInflight = (): void => {
+      if (inflightQuiescenceCheck === check) {
+        inflightQuiescenceCheck = undefined;
+      }
+    };
+
+    void check.finally(clearInflight).catch(() => null);
+
+    return Effect.tryPromise({
+      try: async () => await check,
+      catch: (cause) => cause,
+    });
+  };
+
   const waitForQuiescence = async (id: string): Promise<void> => {
-    for (;;) {
-      runSignal.throwIfAborted();
-      const wakeup = activity.current();
-      const generation = treeActivity;
+    await Effect.runPromise(
+      Effect.gen(function* pollQuiescence() {
+        for (;;) {
+          if (runSignal.aborted) {
+            yield* Effect.fail(runSignal.reason);
+          }
 
-      if (
-        (rootIdle || unowned.size > 0) &&
-        // oxlint-disable-next-line no-await-in-loop -- Long-lived session polling must be iterative to keep memory O(1) across multi-minute trials.
-        (await checkQuiescent(id, generation))
-      ) {
-        return;
-      }
+          const wakeup = activity.current();
+          const generation = treeActivity;
 
-      if (streamFailure !== null) {
-        fail(streamFailure);
-      }
+          if (rootIdle || unowned.size > 0) {
+            const isQuiescent = yield* runQuiescenceCheck(id, generation);
 
-      // oxlint-disable-next-line no-await-in-loop -- Long-lived session polling must be iterative to keep memory O(1) across multi-minute trials.
-      await waitForPoll(runSignal, wakeup);
-    }
+            if (isQuiescent) {
+              return;
+            }
+          }
+
+          if (streamFailure !== null) {
+            fail(streamFailure);
+          }
+
+          yield* waitForPoll(wakeup);
+        }
+      }),
+      { signal: runSignal }
+    );
   };
 
   try {
-    await readiness(runSignal, readinessTimeoutMs, waitUntilConnected);
+    await Effect.runPromise(
+      withReadinessTimeout(readinessTimeoutMs, waitUntilConnected),
+      { signal: runSignal }
+    );
 
     const model = parseModelRef(modelSpec);
-    await waitForLocationReady(
-      client,
-      repoDir,
-      new Set([model.providerID, ...activeProviderIds]),
-      runSignal,
-      readinessTimeoutMs,
-      updates.current
+    await Effect.runPromise(
+      waitForLocationReadyEffect(
+        client,
+        repoDir,
+        new Set([model.providerID, ...activeProviderIds]),
+        readinessTimeoutMs,
+        updates.current
+      ),
+      { signal: runSignal }
     );
 
     const { id } = await client.session.create(
@@ -558,10 +597,10 @@ export const runSession = async ({
   } catch (error) {
     failure ??= errorDiagnostic(runSignal.aborted ? runSignal.reason : error);
   } finally {
-    clearTimeout(timer);
+    await Effect.runPromise(Fiber.interrupt(wallTimerFiber));
     stop.abort();
     stream.abort();
-    await events;
+    await Promise.allSettled([events, inflightQuiescenceCheck]);
   }
 
   const timedOut = wall.signal.aborted;
