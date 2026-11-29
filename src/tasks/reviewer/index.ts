@@ -1,6 +1,3 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import nodePath from "node:path";
-
 import { reviewGrade } from "../../graders/findings.ts";
 import {
   commitTaskFiles,
@@ -8,23 +5,11 @@ import {
   PY_FILES,
   runTaskGit,
   TS_FILES,
+  writeFixtureFiles,
 } from "../base.ts";
-import type { EvalTask, FixtureFiles } from "../base.ts";
+import type { EvalTask } from "../base.ts";
 import { MULTI_FILE_REVIEWER_FIXTURES } from "./multi-file.ts";
 import type { ReviewCommit, ReviewFixture } from "./multi-file.ts";
-
-const writeFiles = async (
-  repoDir: string,
-  files: FixtureFiles
-): Promise<void> => {
-  await Promise.all(
-    Object.entries(files).map(async ([path, content]) => {
-      const target = nodePath.join(repoDir, path);
-      await mkdir(nodePath.dirname(target), { recursive: true });
-      await writeFile(target, content);
-    })
-  );
-};
 
 const applyCommitsSequentially = async (
   repoDir: string,
@@ -37,7 +22,7 @@ const applyCommitsSequentially = async (
     return currentHead;
   }
 
-  await writeFiles(repoDir, next.files);
+  await writeFixtureFiles(repoDir, Object.entries(next.files));
 
   const head = await commitTaskFiles(
     repoDir,
@@ -80,7 +65,7 @@ const reviewerTask = (fixture: ReviewFixture): EvalTask => {
       );
 
       if (fixture.dirty) {
-        await writeFiles(repoDir, fixture.dirty);
+        await writeFixtureFiles(repoDir, Object.entries(fixture.dirty));
       }
 
       const range = `${base}..${head}`;

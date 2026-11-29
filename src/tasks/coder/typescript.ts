@@ -1,26 +1,20 @@
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import nodePath from "node:path";
 
 import { parseSync, Visitor } from "oxc-parser";
 import type { Expression, VisitorObject } from "oxc-parser";
 
+import { computeGradeResult } from "../../graders/types.ts";
 import type { CheckOutcomes, Evidence } from "../../graders/types.ts";
 import { assertNoSymlinkBoundary } from "../../util/fs.ts";
 import { isJsonRecord, isString, parseJsonText } from "../../util/json.ts";
 import {
-  buildCoderGradeResult,
   checksTypeScript,
   runFixtureCheck,
   setupCoderFixture,
   testsDetectBaseline,
   TS_FILES,
+  writeFixtureFiles,
 } from "../base.ts";
 import type { EvalTask, FixtureFiles } from "../base.ts";
 import {
@@ -96,9 +90,8 @@ const typeScriptTask = ({
     const regression =
       detected === null ? {} : { tests_detect_baseline: detected };
 
-    return buildCoderGradeResult(
+    return computeGradeResult(
       { ...common, ...regression, [check]: behavior && source, ...extra },
-      [],
       { timedOut: ev.timedOut }
     );
   },
@@ -535,6 +528,37 @@ const collectTsFiles = async (
   return files;
 };
 
+interface StrictRepoFile {
+  readonly relPath: string;
+  readonly fullPath: string;
+  readonly content: string;
+}
+
+const readStrictRepoFile = async (
+  repoDir: string,
+  relPath: string
+): Promise<StrictRepoFile> => {
+  const fullPath = nodePath.join(repoDir, relPath);
+  assertNoSymlinkBoundary(fullPath, repoDir);
+
+  return { relPath, fullPath, content: await readFile(fullPath, "utf-8") };
+};
+
+const readStrictTsFiles = async (
+  repoDir: string,
+  dir: string
+): Promise<readonly StrictRepoFile[] | null> => {
+  const paths = await collectTsFiles(repoDir, dir);
+
+  if (paths.length === 0) {
+    return null;
+  }
+
+  return await Promise.all(
+    paths.map(async (relPath) => await readStrictRepoFile(repoDir, relPath))
+  );
+};
+
 const unwrapExpression = (expression: Expression): Expression => {
   let current = expression;
 
@@ -783,23 +807,15 @@ const noTautologicalDefaultModelsTests = async (
   repoDir: string
 ): Promise<boolean> => {
   try {
-    const testPaths = await collectTsFiles(repoDir, "tests");
+    const testFiles = await readStrictTsFiles(repoDir, "tests");
 
-    if (testPaths.length === 0) {
-      return false;
-    }
-
-    const results = await Promise.all(
-      testPaths.map(async (relPath): Promise<boolean> => {
-        const fullPath = nodePath.join(repoDir, relPath);
-        assertNoSymlinkBoundary(fullPath, repoDir);
-        const content = await readFile(fullPath, "utf-8");
-
-        return !hasTautologicalDefaultModelsTest(fullPath, content);
-      })
+    return (
+      testFiles !== null &&
+      testFiles.every(
+        ({ fullPath, content }) =>
+          !hasTautologicalDefaultModelsTest(fullPath, content)
+      )
     );
-
-    return results.every(Boolean);
   } catch {
     return false;
   }
@@ -814,28 +830,13 @@ const runTestsAgainstModelWrapper = async (
   const sandboxDir = await mkdtemp(nodePath.join(trialDir, "ts-mutant-"));
 
   try {
-    await mkdir(nodePath.join(sandboxDir, "src"), { recursive: true });
-    await writeFile(
-      nodePath.join(sandboxDir, "package.json"),
-      TS_FILES["package.json"]
-    );
-    await writeFile(
-      nodePath.join(sandboxDir, "tsconfig.json"),
-      TS_FILES["tsconfig.json"]
-    );
-    await writeFile(
-      nodePath.join(sandboxDir, "src/models.impl.ts"),
-      modelImplSource
-    );
-    await writeFile(nodePath.join(sandboxDir, "src/models.ts"), wrapperSource);
-
-    await Promise.all(
-      testContents.map(async ([relPath, content]) => {
-        const target = nodePath.join(sandboxDir, relPath);
-        await mkdir(nodePath.dirname(target), { recursive: true });
-        await writeFile(target, content);
-      })
-    );
+    await writeFixtureFiles(sandboxDir, [
+      ["package.json", TS_FILES["package.json"]],
+      ["tsconfig.json", TS_FILES["tsconfig.json"]],
+      ["src/models.impl.ts", modelImplSource],
+      ["src/models.ts", wrapperSource],
+      ...testContents,
+    ]);
 
     return await runFixtureCheck(sandboxDir, "bun", ["--no-env-file", "test"]);
   } finally {
@@ -852,26 +853,17 @@ const testsKillModelMutants = async (
   }
 
   try {
-    const modelsPath = nodePath.join(ev.repoDir, "src/models.ts");
-
-    assertNoSymlinkBoundary(modelsPath, ev.repoDir);
-
-    const [modelImplSource, testPaths] = await Promise.all([
-      readFile(modelsPath, "utf-8"),
-      collectTsFiles(ev.repoDir, "tests"),
+    const [modelsFile, testFiles] = await Promise.all([
+      readStrictRepoFile(ev.repoDir, "src/models.ts"),
+      readStrictTsFiles(ev.repoDir, "tests"),
     ]);
 
-    if (testPaths.length === 0) {
+    if (testFiles === null) {
       return false;
     }
 
-    const testContents = await Promise.all(
-      testPaths.map(async (relPath): Promise<readonly [string, string]> => {
-        const fullPath = nodePath.join(ev.repoDir, relPath);
-        assertNoSymlinkBoundary(fullPath, ev.repoDir);
-
-        return [relPath, await readFile(fullPath, "utf-8")];
-      })
+    const testContents = testFiles.map(
+      ({ relPath, content }): readonly [string, string] => [relPath, content]
     );
 
     const mutantResults = await Promise.all(
@@ -879,7 +871,7 @@ const testsKillModelMutants = async (
         async (wrapper) =>
           await runTestsAgainstModelWrapper(
             ev.trialDir,
-            modelImplSource,
+            modelsFile.content,
             testContents,
             wrapper
           )
@@ -1460,37 +1452,28 @@ assert.deepEqual(startupStopped, ["slow-sibling"]);
 
 const tsSourcesFree = async (repoDir: string): Promise<boolean> => {
   try {
-    const files = await collectTsFiles(repoDir, "src");
+    const files = await readStrictTsFiles(repoDir, "src");
 
-    if (files.length === 0) {
+    if (files === null) {
       return false;
     }
 
-    const results = await Promise.all(
-      files.map(async (relPath): Promise<boolean> => {
-        const path = nodePath.join(repoDir, relPath);
+    return files.every(({ fullPath, content }) => {
+      const { program, errors } = parseSync(fullPath, content, {
+        lang: "ts",
+        sourceType: "module",
+      });
 
-        assertNoSymlinkBoundary(path, repoDir);
+      let forbidden = errors.length > 0;
 
-        const { program, errors } = parseSync(
-          path,
-          await readFile(path, "utf-8"),
-          { lang: "ts", sourceType: "module" }
-        );
+      new Visitor(
+        castAndTypeofVisitor(() => {
+          forbidden = true;
+        })
+      ).visit(program);
 
-        let forbidden = errors.length > 0;
-
-        new Visitor(
-          castAndTypeofVisitor(() => {
-            forbidden = true;
-          })
-        ).visit(program);
-
-        return !forbidden;
-      })
-    );
-
-    return results.every(Boolean);
+      return !forbidden;
+    });
   } catch {
     return false;
   }

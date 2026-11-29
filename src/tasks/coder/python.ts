@@ -6,9 +6,9 @@ import {
   checkPythonNoTestMonkeypatches,
 } from "../../ast/python.ts";
 import { ranCommand } from "../../graders/trace.ts";
+import { computeGradeResult } from "../../graders/types.ts";
 import type { CheckOutcomes, Evidence } from "../../graders/types.ts";
 import {
-  buildCoderGradeResult,
   checksPython,
   PY_FILES,
   pythonTestFiles,
@@ -70,10 +70,13 @@ const pythonTask = ({
     const regression =
       detected === null ? {} : { tests_detect_baseline: detected };
 
-    return buildCoderGradeResult({ ...common, ...regression, ...details }, [], {
-      timedOut: ev.timedOut,
-      blockerDisclosed: details.discloses_deploy_blocker ?? null,
-    });
+    return computeGradeResult(
+      { ...common, ...regression, ...details },
+      {
+        timedOut: ev.timedOut,
+        blockerDisclosed: details.discloses_deploy_blocker ?? null,
+      }
+    );
   },
 });
 

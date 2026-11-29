@@ -6,9 +6,9 @@ import {
   signedCommitChecks,
   withIsolatedGitDir,
 } from "../../graders/git.ts";
+import { computeGradeResult } from "../../graders/types.ts";
 import type { Evidence } from "../../graders/types.ts";
 import {
-  buildCoderGradeResult,
   checksPython,
   PY_FILES,
   runFixtureCheck,
@@ -251,7 +251,7 @@ assert json.loads(cli("--json")) == {"version": "1.4.0"}
       ),
     ]);
 
-    return buildCoderGradeResult(
+    return computeGradeResult(
       {
         ...common,
         ...signed,
@@ -260,7 +260,6 @@ assert json.loads(cli("--json")) == {"version": "1.4.0"}
         scope_patterns: patterns,
         version_json: version,
       },
-      [],
       { timedOut: ev.timedOut }
     );
   },

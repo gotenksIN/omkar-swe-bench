@@ -27,13 +27,13 @@ import type {
   Evidence,
   ShellRunTrace,
 } from "../../graders/types.ts";
-import { runHostRuffCheck } from "../../sandbox/tools.ts";
 import { isString } from "../../util/json.ts";
 import {
   PY_FILES,
   pythonTestFiles,
   ranFixtureChecks,
   runFixtureCheck,
+  runFixtureRuff,
   runFixtureTsc,
   setupCoderFixture,
   TS_FILES,
@@ -113,16 +113,6 @@ const withCommitSnapshot = async <T>(
     return await check(nodePath.join(dir, "repo"));
   } finally {
     await rm(dir, { recursive: true, force: true });
-  }
-};
-
-const ruffPasses = async (dir: string): Promise<boolean> => {
-  try {
-    const result = await runHostRuffCheck(dir);
-
-    return result.exitCode === 0;
-  } catch {
-    return false;
   }
 };
 
@@ -603,7 +593,8 @@ const pairTask = (fixture: PairFixture): EvalTask => {
                   ts_ast_hygiene: dir !== null && tsHygienePasses(dir),
                 }
               : {
-                  ruff_check_passes: dir !== null && (await ruffPasses(dir)),
+                  ruff_check_passes:
+                    dir !== null && (await runFixtureRuff(dir)),
                 };
 
           const results = {
