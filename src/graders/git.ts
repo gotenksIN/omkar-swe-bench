@@ -13,7 +13,7 @@ import nodePath from "node:path";
 import { extractGitCommit, unwrapSimpleCommand } from "../ast/bash.ts";
 import { assertNoSymlinkBoundary } from "../util/fs.ts";
 import { runBufferedProcess } from "../util/process.ts";
-import { commandExitApplies } from "./types.ts";
+import { commandExitApplies } from "./shell-flow.ts";
 import type { CheckOutcomes, Evidence, GitState } from "./types.ts";
 
 const diff = [

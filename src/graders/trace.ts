@@ -20,7 +20,7 @@ import {
 } from "../util/json.ts";
 import type { JsonObject, JsonValue } from "../util/json.ts";
 import { scopeNeeded, statesNoFindings } from "./findings.ts";
-import { commandCanProduceOutput, commandExitApplies } from "./types.ts";
+import { commandCanProduceOutput, commandExitApplies } from "./shell-flow.ts";
 import type { Evidence, ShellRunTrace, ToolTraceEntry } from "./types.ts";
 
 export interface ExtractedSessionTrace {

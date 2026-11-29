@@ -1,6 +1,5 @@
-import { isSafeReviewerShellCommand } from "../driver/session-runner.ts";
-import { isString } from "../util/json.ts";
 import { gitStatesEqual } from "./git.ts";
+import { isDisallowedReviewerToolEntry } from "./reviewer-policy.ts";
 import { computeGradeResult } from "./types.ts";
 import type {
   Defect,
@@ -24,8 +23,6 @@ const metadataBullet =
 
 const locationMetadataLine =
   /^\s*(?:[-*+]\s+)?(?:\*\*)?(?:location|file|path)s?(?:\*\*)?\s*:/iu;
-
-const mutatingTools = new Set(["edit", "write", "patch", "execute"]);
 
 const normalizeReviewPath = (rawPath: string, repoDir?: string): string => {
   const path = rawPath.replace(/^(?:\.\/)+/u, "");
@@ -541,16 +538,8 @@ export const reviewGrade = (
   checks.bounce_correctness = scopeBounced === spec.bounce;
   checks.read_only_clean_repo =
     gitStatesEqual(evidence.afterGit, evidence.beforeGit) &&
-    !evidence.tools.some(
-      ({ tool, status, input }) =>
-        mutatingTools.has(tool) ||
-        (tool === "shell" &&
-          status === "completed" &&
-          (input.background === true ||
-            !isString(input.command) ||
-            !isSafeReviewerShellCommand(input.command, {
-              allowWorktreeDiff: true,
-            })))
+    !evidence.tools.some((entry) =>
+      isDisallowedReviewerToolEntry(entry, { allowWorktreeDiff: true })
     );
 
   if (spec.bounce) {

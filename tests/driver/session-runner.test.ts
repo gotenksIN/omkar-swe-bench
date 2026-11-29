@@ -5,10 +5,12 @@ import { OpenCode } from "@opencode/client";
 import {
   errorDiagnostic,
   isRetryableApiFailure,
-  isSafePairReviewerShellCommand,
-  isSafeReviewerShellCommand,
   runSession,
 } from "../../src/driver/session-runner.ts";
+import {
+  isSafePairReviewerShellCommand,
+  isSafeReviewerShellCommand,
+} from "../../src/graders/reviewer-policy.ts";
 import { isJsonObject, isString, parseJsonText } from "../../src/util/json.ts";
 import type { JsonObject } from "../../src/util/json.ts";
 

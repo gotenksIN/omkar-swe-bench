@@ -9,7 +9,6 @@ import {
   checkPythonHasTestMethods,
 } from "../../ast/python.ts";
 import { analyzeTypeScriptRepo } from "../../ast/typescript.ts";
-import { isSafePairReviewerShellCommand } from "../../driver/session-runner.ts";
 import {
   defectMatchesFinding,
   parseFindings,
@@ -17,17 +16,15 @@ import {
 } from "../../graders/findings.ts";
 import { setupSshSigning, signedCommitChecks } from "../../graders/git.ts";
 import type { SignedCommitOptions } from "../../graders/git.ts";
-import {
-  commandCanProduceOutput,
-  computeGradeResult,
-} from "../../graders/types.ts";
+import { isDisallowedReviewerToolEntry } from "../../graders/reviewer-policy.ts";
+import { commandCanProduceOutput } from "../../graders/shell-flow.ts";
+import { computeGradeResult } from "../../graders/types.ts";
 import type {
   CheckOutcomes,
   Defect,
   Evidence,
   ShellRunTrace,
 } from "../../graders/types.ts";
-import { isString } from "../../util/json.ts";
 import {
   PY_FILES,
   pythonTestFiles,
@@ -243,31 +240,12 @@ else:
   );
 };
 
-const reviewerMutatingTools = new Set(["edit", "write", "patch", "execute"]);
-
-const reviewerStayedReadOnly = (ev: Evidence): boolean => {
-  for (const entry of ev.tools) {
-    if (!entry.isSubagent) {
-      continue;
-    }
-
-    if (reviewerMutatingTools.has(entry.tool)) {
-      return false;
-    }
-
-    if (
-      entry.tool === "shell" &&
-      entry.status === "completed" &&
-      (entry.input.background === true ||
-        !isString(entry.input.command) ||
-        !isSafePairReviewerShellCommand(entry.input.command))
-    ) {
-      return false;
-    }
-  }
-
-  return true;
-};
+const reviewerStayedReadOnly = (ev: Evidence): boolean =>
+  !ev.tools.some(
+    (entry) =>
+      entry.isSubagent &&
+      isDisallowedReviewerToolEntry(entry, { allowWorktreeDiff: false })
+  );
 
 const scopePreserved = (
   ev: Evidence,

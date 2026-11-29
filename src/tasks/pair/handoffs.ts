@@ -2,8 +2,8 @@ import type { SessionMessageInfo } from "@opencode/client";
 
 import { extractGitCommit, unwrapSimpleCommand } from "../../ast/bash.ts";
 import { withIsolatedGitDir } from "../../graders/git.ts";
+import { commandExitApplies } from "../../graders/shell-flow.ts";
 import { extractSessionEvidence } from "../../graders/trace.ts";
-import { commandExitApplies } from "../../graders/types.ts";
 import type {
   ReviewHandoff,
   ShellRunTrace,
