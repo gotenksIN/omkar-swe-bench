@@ -1,9 +1,9 @@
 # OmkarSWE bench
 
-Deterministic benchmark harness for evaluating coding, static code review, and coder-reviewer collaboration in OpenCode.
-Every trial runs inside an isolated sandbox and grades outputs with behavioral probes, AST checks, Git history invariants, and session trace verification.
+OmkarSWE bench is a deterministic benchmark harness for coding, static code review, and coder-reviewer collaboration in OpenCode.
+By default, each trial runs inside an isolated `bwrap` sandbox and grades outputs with behavioral probes, AST checks, Git history invariants, and session trace verification.
 
-[Rankings](#rankings) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Task suite](#task-suite) · [Default models](#default-models) · [Sandbox isolation](#sandbox-isolation) · [CLI reference](#cli-reference) · [Telemetry](#telemetry) · [Offline judging](#offline-judging)
+[Results TLDR](#results-tldr) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Task suite](#task-suite) · [Default models](#default-models) · [Sandbox isolation](#sandbox-isolation) · [CLI reference](#cli-reference) · [Telemetry](#telemetry) · [Offline judging](#offline-judging) · [Development](#development)
 
 ---
 
@@ -16,12 +16,23 @@ Every trial runs inside an isolated sandbox and grades outputs with behavioral p
 | **Pair**          | `--phase pair`     |      7 | Review handoff, substantiated `HEAD` amendments, false-alarm pushback, and non-`HEAD` preservation           |
 | **Total**         | `--phase all`      | **42** | Full coding, review, and collaboration suite                                                                 |
 
-## Rankings
+## Results TLDR
 
-Models are ranked by **Low-Steering Autonomy Score (`LSAS`, 0–100)**—how rarely you must intervene, debug, nudge static compliance, or fight stubborn review refusals—with cost and wall-clock time on separate Pareto axes.
-See the **[full scores, methodology, and 392-trial breakdown](results/summary.md)**, **[Code Craft analysis](results/craft.md)**, or **[interactive HTML dashboard](results/report.html)** (`neutral` profile, `--sandbox require`, `$64.24` total API spend).
+The full baseline run covers **392 trials** (`neutral` profile, `--sandbox require`, **$64.24** total API spend) with **295/392** strict Pass@1 (**75.3%**).
+For coders, **Low-Steering Autonomy Score (`LSAS`, 0–100)** combines deliverable correctness, hygiene, verification, and in-session friction (such as tool errors and self-healed retries), while **Zero-Steering Deliverable Rate (`ZSDR`)** measures how often a trial needs no human intervention after the session ends.
+For code reviewers, **LSAS** starts from defect recall (`100` on clean diffs) and deducts points for blocking false alarms (`P0–P2`) and `P3` nitpicks.
+Combined coder rankings use the **Autonomous Coder Index (`ACI`)**, which weights solo LSAS (`0.6`) and pair LSAS (`0.4`), while cost and wall-clock time sit on separate axes.
+Read the [full evaluation report](results/summary.md) for phase tables and all 392 trial rows, the [host-side code craft report](results/craft.md) for model-level summaries across 174 passing diffs, or the [interactive HTML dashboard](results/report.html).
 
-### Autonomous Coders (`ACI` across 30 Solo + Pair trials)
+- **Top overall coder:** **Gemini 4 Hydrogen (high)** leads the combined Autonomous Coder Index (`ACI`) at **96.7** with **29/30** Pass@1 (**97%**) for **$7.29** and **76.2m** total wall time.
+- **High-value coder:** **GPT-6.2 Sol (medium)** ranks second overall at **ACI 94.1** (**25/30** Pass@1) for **$3.08** and **38.0m**, and ranks first in solo Phase 1 at **LSAS 98.6** (**15/16**) for **$0.89**.
+- **Top code reviewer:** **Gemini 4 Neon (high)** leads Phase 2 at **LSAS 95.7** with **100%** defect recall (`2` blocking false alarms, `1` P3 nit) for **$3.22** (`81s` median wall).
+  **Gemini 4 Neon (medium)** follows at **LSAS 94.7** with **98%** recall for **$1.93** (`53s` median wall).
+- **Top pair combinations:** **Claude Opus 5.5 (medium) → Gemini 4 Neon (medium)** (**$1.78**, `79s` median wall) and **Gemini 4 Hydrogen (high) → GPT-6.2 Astra (medium)** (**$2.04**, `105s` median wall) both score **LSAS 100.0** and **7/7** Pass@1.
+- **Code craft tradeoff:** Across **174** passing coder and pair diffs graded with host-side Ruff, Oxfmt, and Oxlint anti-slop checks, **Claude Fable 5.2 (low)** and **Claude Opus 5.5 (medium)** record **0** structural findings, and **GPT-6.2 Astra (medium)** (`0.73×`) and **GPT-6.2 Sol (medium)** (`0.81×`) write compact diffs.
+  **Gemini 4 Hydrogen (high)** (`14` structural, `293` hygiene across `2,110` normalized `+LOC`) and **Gemini 4 Neon (medium)** (`8` structural, `180` hygiene across `1,499` normalized `+LOC`) pass at high rates while emitting larger, deeper diffs.
+
+### Autonomous coders (`ACI` across 30 solo and pair trials)
 
 | Rank | Coder                    |      ACI | Pass@1 |       Cost · Wall |
 | ---: | :----------------------- | -------: | -----: | ----------------: |
@@ -34,11 +45,11 @@ See the **[full scores, methodology, and 392-trial breakdown](results/summary.md
 |    7 | DeepSeek Flash (high)    | **81.3** |  18/30 | **$1.46** · 43.6m |
 |    8 | GPT-6.2 Astra (medium)   | **79.6** |  23/30 |     $7.12 · 30.9m |
 
-![Coder Autonomy vs. Cost Pareto Frontier](results/charts/coder-cost-pareto.svg)
+![Coder autonomy vs. cost Pareto frontier](results/charts/coder-cost-pareto.svg)
 
-![Coder Autonomy vs. Wall-Clock Time Pareto Frontier](results/charts/coder-speed-pareto.svg)
+![Coder autonomy vs. wall-clock time Pareto frontier](results/charts/coder-speed-pareto.svg)
 
-### Code Reviewers (`LSAS` across 19 tasks)
+### Code reviewers (`LSAS` across 19 tasks)
 
 | Rank | Reviewer                 |     LSAS | Recall |      Alarms |     Cost · Wall |
 | ---: | :----------------------- | -------: | -----: | ----------: | --------------: |
@@ -51,15 +62,68 @@ See the **[full scores, methodology, and 392-trial breakdown](results/summary.md
 |    7 | Claude Opus 5.5 (high)   | **84.4** |    95% | 4 FP · 3 P3 |     $1.21 · 21s |
 |    8 | Claude Fable 5.2 (low)   | **80.9** |    98% | 6 FP · 5 P3 |     $2.06 · 16s |
 
-![Code Reviewer Calibration Quadrant](results/charts/reviewer-calibration.svg)
+![Code reviewer calibration quadrant](results/charts/reviewer-calibration.svg)
 
-### Pair Collaboration & Babysitting Diagnostics
+### Pair collaboration and failure diagnostics
 
-![Phase 3 Coder × Reviewer Synergy Matrix](results/charts/pair-synergy-matrix.svg)
+![Phase 3 coder and reviewer synergy matrix](results/charts/pair-synergy-matrix.svg)
 
-![Low-Steering Babysitting & Failure Taxonomy](results/charts/failure-taxonomy.svg)
+![Low-steering failure taxonomy](results/charts/failure-taxonomy.svg)
 
-Full per-stage tables, inference overhead & diff discipline charts, and all 392 trial rows live in **[`results/summary.md`](results/summary.md)**, with static Code Craft diagnostics in **[`results/craft.md`](results/craft.md)**.
+## Quick start
+
+### 1. Prepare the host
+
+Use Linux with `bwrap` (bubblewrap) and working user namespaces.
+Install Bun, OpenCode, `ruff`, `python3`, `node`, `git`, and `ssh-keygen` on `PATH`.
+
+```sh
+bun install
+uv tool install ruff
+```
+
+For tasks that enable commit guard (`coder-git-commit-guard-two-task` and all 7 pair tasks), cache `opencode-commit-guard@latest` on the host at `${XDG_CACHE_HOME:-$HOME/.cache}/opencode/npm/opencode-commit-guard@latest`.
+
+### 2. Verify fixtures offline
+
+Run a dry run with a synthetic provider file to validate every fixture, mount plan, and trial environment without contacting model providers:
+
+```sh
+printf '%s\n' '{"providers":{"stub":{}}}' > /tmp/opencode/providers.stub.jsonc
+bun ./src/cli.ts run --dry-run --sandbox off \
+  --providers-file /tmp/opencode/providers.stub.jsonc \
+  --coder-model stub/coder --reviewer-model stub/reviewer \
+  --out artifacts/dry-run
+```
+
+### 3. Run live evaluations
+
+By default, `run` enforces `--sandbox require`, runs `4` workers capped at `2` concurrent trials per provider, reads credentials from `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.jsonc`, and writes `results.json` and `summary.md` under `artifacts/<timestamp>/`.
+
+```sh
+# Stage 1: standalone coder (128 trials across 8 default models)
+bun ./src/cli.ts run --phase coder
+
+# Stage 2: read-only code reviewer (152 trials across 8 default models)
+bun ./src/cli.ts run --phase reviewer
+
+# Stage 3: coder + reviewer collaboration (112 trials across 8 coders × 2 default pair reviewers)
+bun ./src/cli.ts run --phase pair
+```
+
+### 4. Benchmark custom agent prompts
+
+Pass `--agents-file <path>` to evaluate your own `agents.coder` and `agents["code-reviewer"]` prompts against the `neutral` baseline:
+
+```sh
+bun ./src/cli.ts run --phase pair \
+  --agents-file ~/scripts/opencode/opencode.json \
+  --coder-model 'openai/gpt-6.2-sol#medium' \
+  --reviewer-model 'openai/gpt-6.2-sol#high'
+```
+
+The harness reads only `system`, `description`, and `permissions` for `coder` and `code-reviewer`, appends benchmark safety rules with last-match-wins precedence, and ignores personal plugins, MCP servers, and instructions.
+Results tag the run profile as `file:<basename>`.
 
 ## How it works
 
@@ -91,61 +155,6 @@ sequenceDiagram
   Coder->>Coder: Rerun tests and fold fixes with git commit --amend --no-edit
 ```
 
-## Quick start
-
-### 1. Prepare the host
-
-Use Linux with `bwrap` (bubblewrap) and working user namespaces.
-Install Bun, OpenCode, `ruff`, `python3`, `node`, `git`, and `ssh-keygen` on `PATH`.
-
-```sh
-bun install
-uv tool install ruff
-```
-
-For tasks that enable commit guard (`coder-git-commit-guard-two-task` and all seven pair tasks), cache `opencode-commit-guard@latest` on the host at `${XDG_CACHE_HOME:-$HOME/.cache}/opencode/npm/opencode-commit-guard@latest`.
-
-### 2. Verify fixtures offline
-
-Run a dry-run with a synthetic provider file to validate every fixture, mount plan, and trial environment without contacting model providers:
-
-```sh
-printf '%s\n' '{"providers":{"stub":{}}}' > /tmp/opencode/providers.stub.jsonc
-bun ./src/cli.ts run --dry-run --sandbox off \
-  --providers-file /tmp/opencode/providers.stub.jsonc \
-  --coder-model stub/coder --reviewer-model stub/reviewer \
-  --out artifacts/dry-run
-```
-
-### 3. Run live evaluations
-
-By default, `run` enforces `--sandbox require`, runs `4` total workers capped at `2` concurrent trials per provider, reads credentials from `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.jsonc`, and writes `results.json` plus `summary.md` under `artifacts/<timestamp>/`.
-
-```sh
-# Stage 1: standalone coder (128 trials across 8 default models)
-bun ./src/cli.ts run --phase coder
-
-# Stage 2: read-only code reviewer (152 trials across 8 default models)
-bun ./src/cli.ts run --phase reviewer
-
-# Stage 3: coder + reviewer collaboration (112 trials across 8 coders × 2 default pair reviewers)
-bun ./src/cli.ts run --phase pair
-```
-
-### 4. Benchmark custom agent prompts
-
-Pass `--agents-file <path>` to evaluate your own `agents.coder` and `agents["code-reviewer"]` prompts against the `neutral` baseline:
-
-```sh
-bun ./src/cli.ts run --phase pair \
-  --agents-file ~/scripts/opencode/opencode.json \
-  --coder-model 'openai/gpt-6.2-sol#medium' \
-  --reviewer-model 'openai/gpt-6.2-sol#high'
-```
-
-The harness reads only `system`, `description`, and `permissions` for `coder` and `code-reviewer`, appends benchmark safety rules with last-match-wins precedence, and ignores personal plugins, MCP servers, and instructions.
-Results tag the run profile as `file:<basename>`.
-
 ## Default models
 
 Model matrices live in [`src/config/models.ts`](src/config/models.ts).
@@ -164,7 +173,7 @@ Repeat `--coder-model` or `--reviewer-model` on the CLI to override either list.
 
 ## Task suite
 
-Run `bun ./src/cli.ts list` (or `--json`) to inspect task metadata directly from the catalog.
+Run `bun ./src/cli.ts list` (or `--json`) to inspect task metadata from the catalog.
 
 <details>
 <summary><strong>Stage 1 — Coder tasks (16, easiest → hardest)</strong></summary>
@@ -234,7 +243,7 @@ Run `bun ./src/cli.ts list` (or `--json`) to inspect task metadata directly from
 
 ## Sandbox isolation
 
-Each live trial builds an ephemeral workspace under `/tmp/opencode/omkar-swe-bench` and runs OpenCode inside `bwrap` with strict read-only boundaries.
+By default, each live trial builds an ephemeral workspace under `/tmp/opencode/omkar-swe-bench` and runs OpenCode inside `bwrap` with read-only boundaries (`--sandbox off` runs OpenCode directly, and `--sandbox auto` falls back only for read-only reviewer runs).
 
 | Boundary            | Inside trial sandbox                                                                                               | Excluded from trial sandbox                                                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -243,18 +252,20 @@ Each live trial builds an ephemeral workspace under `/tmp/opencode/omkar-swe-ben
 | **Models catalog**  | Host-refreshed `models.json` mounted `ro` via `OPENCODE_MODELS_PATH` (`OPENCODE_DISABLE_MODELS_FETCH=1`)           | Per-trial network catalog races                                                                                                          |
 | **Tools & plugins** | Read-only `ruff`, TypeScript compiler (when required), and `opencode-commit-guard@latest` (only on Git/pair tasks) | Host skills (`OPENCODE_DISABLE_EXTERNAL_SKILLS=1`), personal plugins, `oxlint`, `oxfmt`, `ultracite`, `oxlint-tsgolint`, host AST parser |
 
-Even with `--sandbox off`, post-trial behavioral probes still require `bwrap`.
+Live trial sandboxes keep network access so OpenCode can call model APIs, while post-trial behavioral probes and TypeScript `tsc` grading run in separate `bwrap` sandboxes with `--unshare-net`.
+Even with `--sandbox off`, post-trial behavioral probes and `tsc` grading require `bwrap`.
 
 ## CLI reference
 
 The package exposes `omkar-swe-bench` (or invoke `bun ./src/cli.ts` directly in a checkout).
 
-| Command                                                                    | Purpose                                                                                                                                 |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `list [--phase <p>] [--json]`                                              | Print task metadata as a table or JSON                                                                                                  |
-| `run [options]`                                                            | Execute trials, checkpoint `results.json` after each trial, and write `summary.md`                                                      |
-| `report --input <results.json>... [--out <md> \| --out-dir <dir> [--png]]` | Build a Markdown summary or full LSAS report bundle (`summary.md`, `report.html`, `charts/*.svg`) from one or more `results.json` files |
-| `judge --input <results.json> [--answers <file>] [--out <file>]`           | Export anonymized blind review packets or validate completed binary judgments                                                           |
+| Command                                                                                                              | Purpose                                                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `list [--phase <p>] [--json]`                                                                                        | Print task metadata as a table or JSON                                                                                                  |
+| `run [options]`                                                                                                      | Execute trials, checkpoint `results.json` after each trial, and write `summary.md`                                                      |
+| `report --input <file> [--input <file>]... [--out <md> \| --out-dir <dir> [--png]]`                                  | Build a Markdown summary or full LSAS report bundle (`summary.md`, `report.html`, `charts/*.svg`) from one or more `results.json` files |
+| `judge --input <file> [--input <file>]... [--target <reviewer\|coder>] [--no-normalize] [--answers <f>] [--out <f>]` | Export anonymized blind-judging packets (reviewer text or normalized coder diffs) or validate completed binary judgments                |
+| `craft --input <file> [--input <file>]... [--out <file>] [--markdown] [--all]`                                       | Grade coder and pair diffs on the host with Ruff, Oxfmt, and Oxlint anti-slop checks (passing trials only unless `--all` is set)        |
 
 <details>
 <summary><strong>All <code>run</code> options and defaults</strong></summary>
@@ -295,14 +306,16 @@ The package exposes `omkar-swe-bench` (or invoke `bun ./src/cli.ts` directly in 
 
 ## Offline judging
 
-Export anonymized blind-judging packets from completed reviewer or pair runs:
+Export anonymized blind-judging packets from completed reviewer, pair, or coder runs:
 
 ```sh
 bun ./src/cli.ts judge --input artifacts/pair/results.json --out packet.json
 ```
 
-The exporter keeps non-partial, non-dry-run results with review text (and a reviewed diff for pairs), deduplicates equivalent evidence, removes model and profile labels, and redacts recognized workspace paths.
-Copy the top-level `answers` object into `answers.json`, replace every `null` with `true` or `false` without changing keys, and validate:
+For `--target reviewer` (default), the exporter keeps non-partial, non-dry-run results with review text (and a reviewed diff for pairs).
+For `--target coder`, it keeps passing non-partial, non-dry-run coder and pair trials with a nonempty diff (normalized by default; add `--no-normalize` to keep raw diffs).
+Both targets deduplicate equivalent evidence, remove model and profile labels, and redact recognized workspace paths.
+Copy the top-level `answers` object into `answers.json`, replace every `null` with `true` or `false` without changing keys, and validate with the same `--input`, `--target`, and `--no-normalize` flags used during export:
 
 ```sh
 bun ./src/cli.ts judge --input artifacts/pair/results.json \
@@ -315,19 +328,24 @@ Inspect free-form evidence before sharing a packet because path redaction does n
 
 ### Module boundaries
 
-| Directory      | Responsibility                                                                               |
-| -------------- | -------------------------------------------------------------------------------------------- |
-| `src/ast/`     | Shell, Python, and TypeScript (`oxc-parser`) static analysis                                 |
-| `src/sandbox/` | `bwrap` mount planning, environment construction, host tool discovery, and process isolation |
-| `src/driver/`  | OpenCode server lifecycle, SSE/REST session protocol, and telemetry extraction               |
-| `src/graders/` | Findings parser, Git state and commit checks, trace matchers, and deterministic scoring      |
-| `src/tasks/`   | All 26 coder, reviewer, and pair task fixtures and probes                                    |
-| `src/runner/`  | Trial scheduling (`runPool`), execution lifecycle, retries, and report generation            |
+| Directory      | Responsibility                                                                                |
+| -------------- | --------------------------------------------------------------------------------------------- |
+| `src/cli.ts`   | CLI entry point (`list`, `run`, `report`, `judge`, `craft`)                                   |
+| `src/ast/`     | Shell, Python, and TypeScript (`oxc-parser`) static analysis                                  |
+| `src/config/`  | Model specs, neutral and custom agent prompts, and provider config generation                 |
+| `src/driver/`  | OpenCode server lifecycle, HTTP/SSE session protocol, and telemetry extraction                |
+| `src/graders/` | Findings parser, Git state and commit checks, trace matchers, and host-side code craft checks |
+| `src/judge/`   | Anonymized blind-judging packet export and answer validation                                  |
+| `src/report/`  | LSAS/ACI/ZSDR scoring, SVG chart rendering, Markdown reports, and HTML dashboard generation   |
+| `src/runner/`  | Trial scheduling (`runPool`), execution lifecycle, and retries                                |
+| `src/sandbox/` | `bwrap` mount planning, environment construction, host tool discovery, and process isolation  |
+| `src/tasks/`   | All 42 coder, reviewer, and pair task fixtures and probes                                     |
+| `src/util/`    | Atomic file writes and recursive JSON types and parsers                                       |
 
 ### Verification
 
 ```sh
 bun run typecheck
-bun lint
+bun run check
 bun test
 ```

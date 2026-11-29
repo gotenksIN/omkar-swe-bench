@@ -1,41 +1,43 @@
 # OmkarSWE bench
 
-## Toolchain
+## Project constraints
 
-- Use Bun, TypeScript, and the strict options in `tsconfig.json`.
-- Use TypeScript for type checking and native `oxc-parser` for TypeScript AST analysis.
-  Keep the toolchain free of WASM dependencies.
-- Use Ultracite, `oxlint`, `oxlint-tsgolint`, and `oxfmt` via `oxlint.config.ts` and `oxfmt.config.ts` (`ultracite/oxlint/core`, `ultracite/oxlint/anti-slop`, and `ultracite/oxfmt`).
-  Never mount these packages or their configurations into trial sandboxes.
-  Do not seed trial repositories with the harness lint configuration or load anti-slop in trial configurations.
+- Keep the toolchain free of WASM dependencies.
+  `typescript` 7 (`tsgo`) does not expose a JavaScript compiler AST API, so analyze TypeScript on the host with native `oxc-parser`, Python via host `python3` stdlib `ast`, and shell traces in pure TypeScript.
+- Never mount harness lint or anti-slop packages or configs (`ultracite`, `oxlint`, `oxlint-tsgolint`, `oxfmt`) into trial sandboxes, and never seed trial repositories with them; deliver task-specific coding guidance as prose.
+- Treat live trial sandboxes as workspace and credential scoping, not a network security boundary (OpenCode requires network access to reach model APIs).
+  Post-trial behavioral probes and TypeScript grading must stay network-isolated (`--unshare-net`) and must never fall back to unsandboxed execution if `bwrap` fails.
+- Keep provider credentials separate from benchmark settings and always unlink generated credential files on teardown, even when workspaces are retained.
+- Mount the global host `ruff` binary read-only instead of creating per-trial `uv` environments, to avoid cache clones, tmpfs duplication, and shadowing `/usr/bin/python3`.
 
-## Source rules
+## Source conventions
 
 - Use concrete types instead of `any`, `: object` parameters, or broad dictionaries.
   Use `unknown` only for type predicate subjects and `cause: unknown`.
   Use the recursive JSON types in `src/util/json.ts` for arbitrary JSON.
 - Name symbols for their domain and omit `shape` from identifiers.
-  Use runtime predicates or AST discriminants instead of `typeof`, except for `"undefined"` checks.
+- Use runtime predicates or AST discriminants instead of `typeof`, except for `"undefined"` checks.
 - Narrow values before use.
-  For an unavoidable type assertion, put `// SAFETY: <verified invariant>` on the preceding line.
-  Never chain assertions.
-- Test through public interfaces without mocking modules.
-- Use a single loop, `flatMap`, or iterator helpers instead of chaining array `filter` and `map`.
-  Mutate a fresh local accumulator instead of copying it on every iteration.
+  Prefix any unavoidable type assertion with `// SAFETY: <verified invariant>` and never chain assertions.
+- Use a single loop, `flatMap`, or iterator helpers instead of chaining array `filter` and `map`, and mutate a fresh local accumulator instead of accumulating spreads.
 
 ## Module boundaries
 
-| Module         | Owns                                                    |
-| -------------- | ------------------------------------------------------- |
-| `src/ast/`     | Shell, Python, and TypeScript analysis                  |
-| `src/sandbox/` | Trial mounts, environment, tools, and process isolation |
-| `src/driver/`  | OpenCode server, session protocol, and telemetry        |
-| `src/graders/` | Grading evidence and deterministic checks               |
-| `src/tasks/`   | Benchmark task definitions and fixtures                 |
-| `src/runner/`  | Trial lifecycle and scheduling                          |
+| Module         | Owns                                                                       |
+| -------------- | -------------------------------------------------------------------------- |
+| `src/cli.ts`   | CLI entry point (`list`, `run`, `report`, `judge`, `craft`)                |
+| `src/ast/`     | Shell, Python, and TypeScript (`oxc-parser`) static analysis               |
+| `src/config/`  | Model specs, neutral/custom agent prompts, and provider config generation  |
+| `src/driver/`  | OpenCode server lifecycle, HTTP/SSE session protocol, and telemetry        |
+| `src/graders/` | Findings parser, Git invariants, trace checks, and host-side craft grading |
+| `src/judge/`   | Anonymized blind-judging packet export and answer validation               |
+| `src/report/`  | LSAS/ACI/ZSDR scoring, SVG charts, Markdown, and HTML reports              |
+| `src/runner/`  | Trial scheduling (`runPool`), retry lifecycle, and attempt orchestration   |
+| `src/sandbox/` | `bwrap` mount planning, environment filtering, host tools, and isolation   |
+| `src/tasks/`   | Benchmark task definitions, fixtures, and sandboxed behavioral probes      |
+| `src/util/`    | Atomic file writes and recursive JSON types and parsers                    |
 
 ## Verification and commits
 
-Run `bun run typecheck`, `bun run check`, and `bun test`.
-Inspect `git status` and `git diff` before committing.
-Create one scoped commit per task with subject `<scope>: <Capitalized summary>` and sign off with `-s`.
+- Run `bun run typecheck`, `bun run check`, and `bun test`.
+- Create one scoped commit per task with subject `<scope>: <Capitalized summary>` and sign off with `-s`.
