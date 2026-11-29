@@ -1,39 +1,57 @@
+import { ClientError } from "@opencode/client";
 import type {
+  MessageListInput,
   OpenCodeClient,
   OpenCodeEvent,
   SessionMessageInfo,
+  SessionStructuredError,
 } from "@opencode/client";
-import { Duration, Effect, Fiber } from "effect";
+import { Data, Deferred, Duration, Effect, Exit, Fiber, Option } from "effect";
 
 import { parseModelRef } from "../config/models.ts";
 import { isSafeReviewerShellCommand } from "../graders/reviewer-policy.ts";
-import {
-  diagnostic,
-  errorDiagnostic,
-  isLifecycleEvent,
-  isOwnedEvent,
-  permissionRejectReason,
-  pickAssistantFailure,
-  pickChildFailure,
-  resolveSessionExitCode,
-  settledReplyErrors,
-  wallClockTimeoutError,
-} from "./session-diagnostics.ts";
-import type { ErrorDiagnostic, OwnedEvent } from "./session-diagnostics.ts";
-import {
-  collectSessionMessages,
-  createWakeup,
-  waitForLocationReadyEffect,
-  waitForPoll,
-  withReadinessTimeout,
-} from "./session-http.ts";
+import { isFiniteNumber } from "../util/json.ts";
 
-export {
-  errorDiagnostic,
-  isRetryableApiFailure,
-} from "./session-diagnostics.ts";
+const ReadinessTimeoutErrorBase = Data.TaggedError("ReadinessTimeoutError");
+const WallClockTimeoutErrorBase = Data.TaggedError("WallClockTimeoutError");
 
-export { waitForLocationReady } from "./session-http.ts";
+type ReadinessTimeoutError = InstanceType<
+  typeof ReadinessTimeoutErrorBase<{ readonly message: string }>
+>;
+
+export const readinessTimeoutError = (message: string): ReadinessTimeoutError =>
+  new ReadinessTimeoutErrorBase<{ readonly message: string }>({ message });
+
+export const isReadinessTimeoutError = (
+  cause: unknown
+): cause is ReadinessTimeoutError => cause instanceof ReadinessTimeoutErrorBase;
+
+const wallClockTimeoutError = (message: string) =>
+  new WallClockTimeoutErrorBase<{ readonly message: string }>({ message });
+
+interface ErrorDiagnostic {
+  readonly retryable: boolean;
+  readonly status: number | null;
+  readonly errorType: string;
+  readonly message: string;
+  readonly retryAfterMs: number | null;
+}
+
+type OwnedEvent = Extract<
+  OpenCodeEvent,
+  {
+    type:
+      | "session.text.started"
+      | "session.retry.scheduled"
+      | "permission.asked"
+      | "form.created";
+  }
+>;
+
+interface Wakeup {
+  readonly current: () => Effect.Effect<void>;
+  readonly notify: () => void;
+}
 
 export interface SessionRunResult {
   readonly rootSessionId: string | null;
@@ -64,6 +82,431 @@ interface RunSessionOptions {
   readonly readinessTimeoutMs?: number;
   readonly signal: AbortSignal;
 }
+
+const terminalErrors = new Set([
+  "ModelNotFoundError",
+  "UnsupportedModelError",
+  "AgentNotFoundError",
+  "ConfigInvalidError",
+  "SchemaError",
+  "SchemaValidationError",
+  "ValidationError",
+  "ParseError",
+  "MalformedResponse",
+  "UnsupportedContentType",
+  "SseEventTooLarge",
+  "ExternalFormError",
+  "WallClockTimeoutError",
+  "AbortError",
+  "InvalidCursorError",
+  "InvalidRequestError",
+  "UnauthorizedError",
+  "ForbiddenError",
+  "SandboxLaunchError",
+]);
+
+const transientErrors = new Set([
+  "Transport",
+  "PrematureSseDisconnectError",
+  "UnexpectedServerExitError",
+  "ReadinessTimeoutError",
+  "ServerStartupError",
+  "OverloadedError",
+  "RateLimitError",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EPIPE",
+  "UND_ERR_SOCKET",
+  "fetch failed",
+]);
+
+// The client preserves the declared error tag, but not its HTTP status.
+const declaredStatuses = new Map([
+  ["InvalidCursorError", 400],
+  ["InvalidRequestError", 400],
+  ["UnauthorizedError", 401],
+  ["ForbiddenError", 403],
+  ["InternalServerError", 500],
+  ["UnknownError", 500],
+  ["ServiceUnavailableError", 503],
+]);
+
+const transientReadinessErrors = new Set([
+  "LocationNotFoundError",
+  "ServiceUnavailableError",
+]);
+
+const settledReplyErrors = new Set([
+  "PermissionNotFoundError",
+  "FormNotFoundError",
+  "FormAlreadySettledError",
+]);
+
+export const isRetryableApiFailure = ({
+  status,
+  errorType,
+  message,
+}: Omit<ErrorDiagnostic, "retryable" | "retryAfterMs">): boolean => {
+  if (
+    terminalErrors.has(errorType) ||
+    (status !== null && [400, 401, 403, 404, 422].includes(status))
+  ) {
+    return false;
+  }
+
+  return (
+    (status !== null &&
+      ([408, 429, 500, 502, 503, 504].includes(status) ||
+        (status >= 520 && status <= 529))) ||
+    transientErrors.has(errorType) ||
+    /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|UND_ERR_SOCKET|fetch failed)\b/u.test(
+      message
+    )
+  );
+};
+
+const diagnostic = ({
+  type: errorType,
+  message,
+  status,
+  retryAfterMs,
+}: SessionStructuredError): ErrorDiagnostic => {
+  const fields = { errorType, message, status: status ?? null };
+
+  return {
+    ...fields,
+    retryAfterMs: retryAfterMs ?? null,
+    retryable: isRetryableApiFailure(fields),
+  };
+};
+
+const hasStatus = (value: unknown): value is { status: number } => {
+  const boxed = new Object(value);
+
+  return value === boxed && "status" in boxed && Number.isFinite(boxed.status);
+};
+
+export const errorDiagnostic = (cause: unknown): ErrorDiagnostic => {
+  if (!(cause instanceof Error)) {
+    return diagnostic({ type: "Error", message: String(cause) });
+  }
+
+  const details: SessionStructuredError = {
+    type: cause instanceof ClientError ? cause.reason : cause.name,
+    message: cause.message,
+  };
+
+  if (hasStatus(cause)) {
+    details.status = cause.status;
+  } else if (
+    cause instanceof ClientError &&
+    cause.reason === "UnexpectedStatus" &&
+    hasStatus(cause.cause)
+  ) {
+    details.status = cause.cause.status;
+  } else {
+    const status = declaredStatuses.get(cause.name);
+
+    if (status !== undefined) {
+      details.status = status;
+    }
+  }
+
+  if ("retryAfterMs" in cause && isFiniteNumber(cause.retryAfterMs)) {
+    details.retryAfterMs = cause.retryAfterMs;
+  }
+
+  if ("code" in cause && transientErrors.has(String(cause.code))) {
+    details.type = String(cause.code);
+  }
+
+  return diagnostic(details);
+};
+
+const permissionRejectReason = (
+  rejectExternal: boolean,
+  rejectReviewerShell: boolean,
+  allowWorktreeDiff: boolean
+): string => {
+  if (rejectExternal) {
+    return "Access outside the trial repository is disabled in benchmark runs.";
+  }
+
+  if (rejectReviewerShell) {
+    return allowWorktreeDiff
+      ? "Run one foreground git diff --no-ext-diff --no-textconv [<rev>..<rev> | <rev>] or git log --no-ext-diff --no-textconv command per shell call."
+      : "Run one foreground git diff --no-ext-diff --no-textconv <rev>..<rev> or git log --no-ext-diff --no-textconv command per shell call.";
+  }
+
+  return "Write and execution actions are disabled for read-only reviews.";
+};
+
+const pickChildFailure = (
+  owned: ReadonlySet<string>,
+  rootSessionId: string | null,
+  childExecutionFailures: ReadonlyMap<string, ErrorDiagnostic>
+): ErrorDiagnostic | null => {
+  let fallback: ErrorDiagnostic | null = null;
+
+  for (const id of owned) {
+    if (id === rootSessionId) {
+      continue;
+    }
+
+    const childError = childExecutionFailures.get(id);
+
+    if (childError === undefined) {
+      continue;
+    }
+
+    if (childError.retryable) {
+      return childError;
+    }
+
+    fallback ??= childError;
+  }
+
+  return fallback;
+};
+
+const pickAssistantFailure = (
+  rootMessages: readonly SessionMessageInfo[],
+  childMessagesBySessionId: ReadonlyMap<string, SessionMessageInfo[]>
+): ErrorDiagnostic | null => {
+  let fallback: ErrorDiagnostic | null = null;
+
+  for (const messages of [rootMessages, ...childMessagesBySessionId.values()]) {
+    const lastAssistant = messages.findLast(
+      (message) => message.type === "assistant"
+    );
+
+    if (
+      lastAssistant?.type === "assistant" &&
+      lastAssistant.finish === "error" &&
+      lastAssistant.error !== undefined
+    ) {
+      const candidate = diagnostic(lastAssistant.error);
+
+      if (candidate.retryable) {
+        return candidate;
+      }
+
+      fallback ??= candidate;
+    }
+  }
+
+  return fallback;
+};
+
+const resolveSessionExitCode = (
+  timedOut: boolean,
+  interrupted: boolean,
+  failure: ErrorDiagnostic | null
+): number => {
+  if (timedOut) {
+    return 124;
+  }
+
+  if (interrupted) {
+    return 130;
+  }
+
+  return failure === null ? 0 : 1;
+};
+
+const isOwnedEvent = (event: OpenCodeEvent): event is OwnedEvent =>
+  event.type === "session.text.started" ||
+  event.type === "session.retry.scheduled" ||
+  event.type === "permission.asked" ||
+  event.type === "form.created";
+
+const isLifecycleEvent = (
+  event: OpenCodeEvent
+): event is Extract<
+  OpenCodeEvent,
+  {
+    type:
+      | "session.execution.started"
+      | "session.execution.succeeded"
+      | "session.execution.failed"
+      | "session.idle"
+      | "session.status";
+  }
+> =>
+  event.type === "session.execution.started" ||
+  event.type === "session.execution.succeeded" ||
+  event.type === "session.execution.failed" ||
+  event.type === "session.idle" ||
+  event.type === "session.status";
+
+const toError = (cause: unknown): Error =>
+  cause instanceof Error ? cause : new Error(String(cause));
+
+// Rotate the deferred before completing it because Deferred.doneUnsafe resumes
+// waiting fibers synchronously.
+const createWakeup = (): Wakeup => {
+  let gate = Deferred.makeUnsafe<boolean>();
+
+  return {
+    current: () => Deferred.await(gate).pipe(Effect.asVoid),
+    notify: (): void => {
+      const previous = gate;
+      gate = Deferred.makeUnsafe<boolean>();
+      Deferred.doneUnsafe(previous, Exit.succeed(true));
+    },
+  };
+};
+
+const waitForPoll = (wakeup?: Effect.Effect<void>): Effect.Effect<void> =>
+  wakeup === undefined
+    ? Effect.sleep(Duration.millis(50))
+    : Effect.raceFirst(Effect.sleep(Duration.millis(50)), wakeup);
+
+const withReadinessTimeout = <A, E>(
+  timeoutMs: number,
+  effect: Effect.Effect<A, E>
+): Effect.Effect<A, E | ReadinessTimeoutError> =>
+  Effect.gen(function* runWithReadinessTimeout() {
+    const outcome = yield* Effect.timeoutOption(
+      effect,
+      Duration.millis(timeoutMs)
+    );
+
+    if (Option.isNone(outcome)) {
+      return yield* readinessTimeoutError(
+        "Timed out waiting for OpenCode readiness."
+      );
+    }
+
+    return outcome.value;
+  });
+
+const waitForLocationReadyEffect = (
+  client: OpenCodeClient,
+  repoDir: string,
+  activeProviderIds: Iterable<string>,
+  timeoutMs = 10_000,
+  wakeup?: () => Effect.Effect<void>
+): Effect.Effect<void, Error | ReadinessTimeoutError> => {
+  const providers = new Set(activeProviderIds);
+  const location = { directory: repoDir };
+
+  return withReadinessTimeout(
+    timeoutMs,
+    Effect.gen(function* pollLocationReady() {
+      for (;;) {
+        const nextUpdate = wakeup?.();
+
+        const fetchAgents = Effect.tryPromise({
+          try: async (abortSignal) =>
+            await client.agent.list({ location }, { signal: abortSignal }),
+          catch: toError,
+        });
+
+        const fetchProviders = Effect.tryPromise({
+          try: async (abortSignal) =>
+            await client.provider.list({ location }, { signal: abortSignal }),
+          catch: toError,
+        });
+
+        const ready = yield* Effect.all([fetchAgents, fetchProviders], {
+          concurrency: 2,
+        }).pipe(
+          Effect.map(([agents, configuredProviders]) => {
+            const agentIds = new Set(agents.data.map(({ id }) => id));
+
+            const providerIds = new Set(
+              configuredProviders.data.map(({ id }) => id)
+            );
+
+            return (
+              agentIds.has("coder") &&
+              agentIds.has("code-reviewer") &&
+              providers.values().every((id) => providerIds.has(id))
+            );
+          }),
+          Effect.catch((error) =>
+            transientReadinessErrors.has(error.name)
+              ? Effect.succeed(false)
+              : Effect.fail(error)
+          )
+        );
+
+        if (ready) {
+          return;
+        }
+
+        yield* waitForPoll(nextUpdate);
+      }
+    })
+  );
+};
+
+export const waitForLocationReady = async (
+  client: OpenCodeClient,
+  repoDir: string,
+  activeProviderIds: Iterable<string>,
+  signal: AbortSignal,
+  timeoutMs = 10_000,
+  wakeup?: () => Effect.Effect<void>
+): Promise<void> => {
+  await Effect.runPromise(
+    waitForLocationReadyEffect(
+      client,
+      repoDir,
+      activeProviderIds,
+      timeoutMs,
+      wakeup
+    ),
+    { signal }
+  );
+};
+
+const collectSessionMessages = async (
+  client: OpenCodeClient,
+  sessionID: string,
+  signal: AbortSignal,
+  messages: SessionMessageInfo[]
+): Promise<void> => {
+  await Effect.runPromise(
+    Effect.gen(function* fetchSessionMessages() {
+      const visited = new Set<string>();
+      let cursor: string | undefined;
+
+      for (;;) {
+        const input: MessageListInput =
+          cursor === undefined
+            ? { sessionID, limit: 200, order: "asc" }
+            : { sessionID, limit: 200, cursor };
+
+        const page = yield* Effect.tryPromise({
+          try: async (abortSignal) =>
+            await client.message.list(input, { signal: abortSignal }),
+          catch: toError,
+        });
+
+        if (page.data.length === 0) {
+          return;
+        }
+
+        for (const message of page.data) {
+          messages.push(message);
+        }
+
+        const nextCursor = page.cursor.next ?? undefined;
+
+        if (nextCursor === undefined || visited.has(nextCursor)) {
+          return;
+        }
+
+        visited.add(nextCursor);
+        cursor = nextCursor;
+      }
+    }),
+    { signal }
+  );
+};
 
 export const runSession = async ({
   client,

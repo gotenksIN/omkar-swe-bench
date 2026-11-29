@@ -9,7 +9,7 @@ import { parseJsonText } from "../util/json.ts";
 import {
   isReadinessTimeoutError,
   readinessTimeoutError,
-} from "./session-diagnostics.ts";
+} from "./session-runner.ts";
 
 const SandboxLaunchError = Data.TaggedError("SandboxLaunchError");
 const ServerStartupError = Data.TaggedError("ServerStartupError");
