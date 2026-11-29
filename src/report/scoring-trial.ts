@@ -1,4 +1,5 @@
 import type { TrialResult } from "../runner/types.ts";
+import { parseUnifiedDiff } from "../util/diff.ts";
 
 export type FailureTier =
   | "clean_pass"
@@ -78,31 +79,7 @@ const TIER_C_FRICTION = new Set([
 export const round1 = (value: number): number => Math.round(value * 10) / 10;
 
 export const parseDiffMetrics = (gitDiff: string): DiffMetrics => {
-  let addedLines = 0;
-  let removedLines = 0;
-  let inHunk = false;
-
-  for (const line of gitDiff.split("\n")) {
-    if (line.startsWith("@@ ")) {
-      inHunk = true;
-      continue;
-    }
-
-    if (line.startsWith("diff --git ") || line.startsWith("## ")) {
-      inHunk = false;
-      continue;
-    }
-
-    if (!inHunk) {
-      continue;
-    }
-
-    if (line.startsWith("+") && !line.startsWith("+++")) {
-      addedLines += 1;
-    } else if (line.startsWith("-") && !line.startsWith("---")) {
-      removedLines += 1;
-    }
-  }
+  const { addedLines, removedLines } = parseUnifiedDiff(gitDiff);
 
   return { addedLines, removedLines };
 };

@@ -1,17 +1,14 @@
 import nodePath from "node:path";
 
+import { Option, Schema } from "effect";
+
 import { median } from "../driver/telemetry.ts";
 import type { TrialResult } from "../runner/types.ts";
 import type { EvalTask } from "../tasks/base.ts";
 import { TASKS_BY_ID } from "../tasks/index.ts";
-import type { JsonArray, JsonObject } from "../util/json.ts";
-import {
-  isFiniteNumber,
-  isJsonArray,
-  isJsonObject,
-  isString,
-  parseJsonText,
-} from "../util/json.ts";
+import { parseUnifiedDiff } from "../util/diff.ts";
+import { isJsonObject, parseJsonText } from "../util/json.ts";
+import type { JsonArray, JsonValue } from "../util/json.ts";
 import { analyzeCraftSnapshot } from "./craft-normalize.ts";
 import type {
   CodeCraftMetrics,
@@ -50,9 +47,49 @@ export interface BatchCraftReport {
   readonly models: readonly ModelCraftSummary[];
 }
 
-const DIFF_FILE_HEADER = /^diff --git a\/.+ b\/(?<file>.+)$/u;
-const DIFF_HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(?<start>\d+)(?:,\d+)? @@/u;
 const SECTION_HEADER = /^## (?:Committed|Staged|Unstaged|Untracked)$/u;
+
+const DiagnosticCodeSchema = Schema.Struct({
+  code: Schema.NonEmptyString,
+});
+
+const DiagnosticFilenameSchema = Schema.Struct({
+  filename: Schema.String,
+});
+
+const DiagnosticMessageSchema = Schema.Struct({
+  message: Schema.String,
+});
+
+const OxlintLabelsSchema = Schema.Struct({
+  labels: Schema.Array(Schema.Unknown),
+});
+
+const OxlintLabelSpanSchema = Schema.Struct({
+  span: Schema.Struct({
+    line: Schema.Finite,
+  }),
+});
+
+const RuffLocationSchema = Schema.Struct({
+  location: Schema.Struct({
+    row: Schema.Finite,
+  }),
+});
+
+const decodeDiagnosticCode = Schema.decodeUnknownOption(DiagnosticCodeSchema);
+
+const decodeDiagnosticFilename = Schema.decodeUnknownOption(
+  DiagnosticFilenameSchema
+);
+
+const decodeDiagnosticMessage = Schema.decodeUnknownOption(
+  DiagnosticMessageSchema
+);
+
+const decodeOxlintLabels = Schema.decodeUnknownOption(OxlintLabelsSchema);
+const decodeOxlintLabelSpan = Schema.decodeUnknownOption(OxlintLabelSpanSchema);
+const decodeRuffLocation = Schema.decodeUnknownOption(RuffLocationSchema);
 
 const isTestFile = (relPath: string): boolean =>
   /(?:^|\/)tests?\//u.test(relPath) ||
@@ -110,19 +147,6 @@ const recordTouchedLine = (
   touchedLinesByFile.set(file, touched);
 };
 
-const matchDiffFile = (
-  line: string,
-  language: "python" | "typescript"
-): { readonly file: string; readonly isProd: boolean } | null => {
-  const nextFile = DIFF_FILE_HEADER.exec(line)?.groups?.file;
-
-  if (nextFile === undefined || !isLanguageFile(nextFile, language)) {
-    return null;
-  }
-
-  return { file: nextFile, isProd: !isTestFile(nextFile) };
-};
-
 const parseDiffStats = (
   diffText: string,
   language: "python" | "typescript"
@@ -130,55 +154,28 @@ const parseDiffStats = (
   const changed = new Set<string>();
   const prod = new Set<string>();
   const touchedLinesByFile = new Map<string, Set<number>>();
-  let currentFile: string | null = null;
-  let currentIsProd = false;
-  let currentLine = 0;
   let addedLines = 0;
   let addedProdLines = 0;
 
-  for (const line of diffText.split("\n")) {
-    if (line.startsWith("diff --git ")) {
-      const matched = matchDiffFile(line, language);
-      currentFile = matched?.file ?? null;
-      currentIsProd = matched?.isProd ?? false;
-      currentLine = 0;
+  for (const file of parseUnifiedDiff(diffText).files) {
+    if (!isLanguageFile(file.path, language)) {
+      continue;
+    }
 
-      if (matched !== null) {
-        changed.add(matched.file);
+    const isProd = !isTestFile(file.path);
+    changed.add(file.path);
 
-        if (matched.isProd) {
-          prod.add(matched.file);
-        }
+    if (isProd) {
+      prod.add(file.path);
+    }
+
+    addedLines += file.addedLines;
+    addedProdLines += isProd ? file.addedLines : 0;
+
+    for (const hunk of file.hunks) {
+      for (const line of hunk.touchedNewLines) {
+        recordTouchedLine(touchedLinesByFile, file.path, line);
       }
-
-      continue;
-    }
-
-    if (currentFile === null) {
-      continue;
-    }
-
-    const start = DIFF_HUNK_HEADER.exec(line)?.groups?.start;
-
-    if (start !== undefined) {
-      currentLine = Number(start);
-      continue;
-    }
-
-    if (line.startsWith("+") && !line.startsWith("+++")) {
-      addedLines += 1;
-      addedProdLines += currentIsProd ? 1 : 0;
-
-      if (currentLine > 0) {
-        recordTouchedLine(touchedLinesByFile, currentFile, currentLine);
-        currentLine += 1;
-      }
-    } else if (
-      currentLine > 0 &&
-      !line.startsWith("-") &&
-      !line.startsWith("\\")
-    ) {
-      currentLine += 1;
     }
   }
 
@@ -191,52 +188,57 @@ const parseDiffStats = (
   };
 };
 
-const decodeDiagnostics = (
+const decodeDiagnosticItems = (
   items: JsonArray,
   repoDir: string,
-  readLine: (item: JsonObject) => number | null
+  readLine: (item: JsonValue) => number | null
 ): readonly CraftDiagnostic[] => {
   const diagnostics: CraftDiagnostic[] = [];
 
-  for (const item of items) {
-    if (!isJsonObject(item) || !isString(item.code) || item.code.length === 0) {
+  for (const rawItem of items) {
+    const code = decodeDiagnosticCode(rawItem);
+
+    if (Option.isNone(code)) {
       continue;
     }
 
-    const rule = item.code;
-    const rawFile = isString(item.filename) ? item.filename : "";
+    const filename = decodeDiagnosticFilename(rawItem);
+    const rawFile = Option.isSome(filename) ? filename.value.filename : "";
 
     const file = rawFile
       ? nodePath.relative(repoDir, nodePath.resolve(repoDir, rawFile))
       : "";
 
-    const message = isString(item.message) ? item.message : "";
-    const line = readLine(item);
+    const message = decodeDiagnosticMessage(rawItem);
 
-    diagnostics.push({ rule, file, line, message });
+    diagnostics.push({
+      rule: code.value.code,
+      file,
+      line: readLine(rawItem),
+      message: Option.isSome(message) ? message.value.message : "",
+    });
   }
 
   return diagnostics;
 };
 
-const readOxlintLine = (item: JsonObject): number | null => {
-  if (!isJsonArray(item.labels)) {
+const readOxlintLine = (rawItem: JsonValue): number | null => {
+  const labels = decodeOxlintLabels(rawItem);
+
+  if (Option.isNone(labels)) {
     return null;
   }
 
-  const [firstLabel] = item.labels;
+  const label = decodeOxlintLabelSpan(labels.value.labels[0]);
 
-  if (!isJsonObject(firstLabel) || !isJsonObject(firstLabel.span)) {
-    return null;
-  }
-
-  return isFiniteNumber(firstLabel.span.line) ? firstLabel.span.line : null;
+  return Option.isSome(label) ? label.value.span.line : null;
 };
 
-const readRuffLine = (item: JsonObject): number | null =>
-  isJsonObject(item.location) && isFiniteNumber(item.location.row)
-    ? item.location.row
-    : null;
+const readRuffLine = (rawItem: JsonValue): number | null => {
+  const location = decodeRuffLocation(rawItem);
+
+  return Option.isSome(location) ? location.value.location.row : null;
+};
 
 const parseOxlintDiagnostics = (
   stdout: string,
@@ -252,7 +254,7 @@ const parseOxlintDiagnostics = (
     return [];
   }
 
-  return decodeDiagnostics(parsed.diagnostics, repoDir, readOxlintLine);
+  return decodeDiagnosticItems(parsed.diagnostics, repoDir, readOxlintLine);
 };
 
 const parseRuffDiagnostics = (
@@ -269,7 +271,7 @@ const parseRuffDiagnostics = (
     return [];
   }
 
-  return decodeDiagnostics(parsed, repoDir, readRuffLine);
+  return decodeDiagnosticItems(parsed, repoDir, readRuffLine);
 };
 
 const resolveCraftLanguage = (
@@ -280,19 +282,12 @@ const resolveCraftLanguage = (
     return taskLanguage;
   }
 
-  for (const line of diffText.split("\n")) {
-    const match = DIFF_FILE_HEADER.exec(line);
-    const file = match?.groups?.file;
-
-    if (file === undefined) {
-      continue;
-    }
-
-    if (file.endsWith(".py")) {
+  for (const file of parseUnifiedDiff(diffText).files) {
+    if (file.path.endsWith(".py")) {
       return "python";
     }
 
-    if (/\.[cm]?tsx?$/u.test(file)) {
+    if (/\.[cm]?tsx?$/u.test(file.path)) {
       return "typescript";
     }
   }
