@@ -57,54 +57,93 @@ const isAncestorCommit = async (
   }
 };
 
+export interface PairReflogEntry {
+  readonly sha: string;
+  readonly isAmend: boolean;
+}
+
 export const pairReflog = async (read: ReadPairGit, baselineHead: string) => {
   const log = await read("reflog", "--format=%H%x09%gs");
-  const candidates: { readonly sha: string; readonly isAmend: boolean }[] = [];
+
+  const records: {
+    readonly sha: string;
+    readonly isCommit: boolean;
+    readonly isAmend: boolean;
+  }[] = [];
 
   for (const line of log.trimEnd().split("\n").toReversed()) {
     const tab = line.indexOf("\t");
     const sha = line.slice(0, tab);
     const subject = line.slice(tab + 1);
-    const isAmend = subject.startsWith("commit (amend): ");
 
-    if (
-      !fullSha.test(sha) ||
-      sha === baselineHead ||
-      (!isAmend && !subject.startsWith("commit: "))
-    ) {
+    if (!fullSha.test(sha)) {
       continue;
     }
 
-    candidates.push({ sha, isAmend });
+    const isAmend = subject.startsWith("commit (amend): ");
+    const isCommit = isAmend || subject.startsWith("commit: ");
+    records.push({ sha, isCommit, isAmend });
   }
 
   const ancestry = await Promise.all(
-    candidates.map(
-      async ({ sha }) => await isAncestorCommit(read, baselineHead, sha)
+    records.map(async ({ sha, isCommit }) =>
+      isCommit && sha !== baselineHead
+        ? await isAncestorCommit(read, baselineHead, sha)
+        : false
     )
   );
 
+  const entries: PairReflogEntry[] = [];
   const created: string[] = [];
   const amended: string[] = [];
   let preAmendHead: string | null = null;
+  let afterBaseline = false;
+  let previousSha: string | null = null;
+  let hasNonCommitMove = false;
 
-  for (const [index, candidate] of candidates.entries()) {
-    if (ancestry[index] !== true) {
+  for (const [index, record] of records.entries()) {
+    if (!record.isCommit) {
+      if (afterBaseline && previousSha !== null && record.sha !== previousSha) {
+        hasNonCommitMove = true;
+      }
+
+      if (record.sha === baselineHead) {
+        afterBaseline = true;
+      }
+
+      previousSha = record.sha;
+
       continue;
     }
 
-    if (candidate.isAmend) {
-      amended.push(candidate.sha);
-    } else {
-      created.push(candidate.sha);
+    if (record.sha === baselineHead) {
+      afterBaseline = true;
+      previousSha = record.sha;
 
-      if (amended.length === 0) {
-        preAmendHead = candidate.sha;
+      continue;
+    }
+
+    if (ancestry[index] === true) {
+      afterBaseline = true;
+      entries.push({ sha: record.sha, isAmend: record.isAmend });
+
+      if (record.isAmend) {
+        amended.push(record.sha);
+      } else {
+        created.push(record.sha);
+
+        if (amended.length === 0) {
+          preAmendHead = record.sha;
+        }
       }
     }
+
+    previousSha = record.sha;
   }
 
   return {
+    entries,
+    hasNonCommitMove,
     created,
     amended,
     preAmendHead,
@@ -169,17 +208,28 @@ export interface ReviewHandoffsOptions {
   readonly timedOut?: boolean;
 }
 
-const collectAmendIndices = (shellRuns: readonly ShellRunTrace[]) => {
-  const provenAmendIndices: number[] = [];
-  const ambiguousAmendIndices: number[] = [];
-  const orderedAmendIndices: number[] = [];
+interface CommitTraceEntry {
+  readonly toolIndex: number;
+  readonly isAmend: boolean;
+  readonly proven: boolean;
+}
+
+interface ResolvedCommitEvent {
+  readonly toolIndex: number;
+  readonly sha: string;
+}
+
+const collectCommitTrace = (
+  shellRuns: readonly ShellRunTrace[]
+): readonly CommitTraceEntry[] => {
+  const ops: CommitTraceEntry[] = [];
 
   for (const shellTrace of shellRuns) {
     for (const [cmdIndex, cmd] of shellTrace.parsed.commands.entries()) {
       const unwrapped = unwrapSimpleCommand(cmd);
       const commit = unwrapped ? extractGitCommit(unwrapped) : null;
 
-      if (commit?.amend !== true) {
+      if (commit === null) {
         continue;
       }
 
@@ -187,52 +237,125 @@ const collectAmendIndices = (shellRuns: readonly ShellRunTrace[]) => {
         shellTrace.exitCode === 0 &&
         commandExitApplies(shellTrace, cmdIndex)
       ) {
-        provenAmendIndices.push(shellTrace.index);
-        orderedAmendIndices.push(shellTrace.index);
+        ops.push({
+          toolIndex: shellTrace.index,
+          isAmend: commit.amend,
+          proven: true,
+        });
       } else if (
         shellTrace.exitCode !== null &&
         shellTrace.exitCode !== 0 &&
         commandExitApplies(shellTrace, cmdIndex)
       ) {
-        // A definitively failed amend did not create a reflog entry.
+        // A definitively failed commit did not create a reflog entry.
         continue;
       } else {
-        ambiguousAmendIndices.push(shellTrace.index);
-        orderedAmendIndices.push(shellTrace.index);
+        ops.push({
+          toolIndex: shellTrace.index,
+          isAmend: commit.amend,
+          proven: false,
+        });
       }
     }
   }
 
-  return { provenAmendIndices, ambiguousAmendIndices, orderedAmendIndices };
+  return ops;
+};
+
+const uniqueTimeline = (
+  ops: readonly CommitTraceEntry[],
+  entries: readonly PairReflogEntry[]
+): readonly ResolvedCommitEvent[] | null => {
+  const opCount = ops.length;
+  const entryCount = entries.length;
+
+  const ways: number[][] = Array.from({ length: opCount + 1 }, () =>
+    Array.from({ length: entryCount + 1 }, () => 0)
+  );
+
+  const lastRow = ways[opCount];
+
+  if (lastRow !== undefined) {
+    lastRow[entryCount] = 1;
+  }
+
+  for (let opIndex = opCount - 1; opIndex >= 0; opIndex -= 1) {
+    const op = ops[opIndex];
+    const row = ways[opIndex];
+    const nextRow = ways[opIndex + 1];
+
+    if (op === undefined || row === undefined || nextRow === undefined) {
+      continue;
+    }
+
+    for (let entryIndex = entryCount; entryIndex >= 0; entryIndex -= 1) {
+      let count = 0;
+
+      if (!op.proven) {
+        count += nextRow[entryIndex] ?? 0;
+      }
+
+      const entry = entries[entryIndex];
+
+      if (entry !== undefined && op.isAmend === entry.isAmend) {
+        count += nextRow[entryIndex + 1] ?? 0;
+      }
+
+      row[entryIndex] = Math.min(2, count);
+    }
+  }
+
+  if (ways[0]?.[0] !== 1) {
+    return null;
+  }
+
+  const events: ResolvedCommitEvent[] = [];
+  let opIndex = 0;
+  let entryIndex = 0;
+
+  while (opIndex < opCount) {
+    const op = ops[opIndex];
+    const entry = entries[entryIndex];
+    const nextRow = ways[opIndex + 1];
+
+    if (
+      op !== undefined &&
+      entry !== undefined &&
+      op.isAmend === entry.isAmend &&
+      nextRow?.[entryIndex + 1] === 1
+    ) {
+      events.push({ toolIndex: op.toolIndex, sha: entry.sha });
+      entryIndex += 1;
+    }
+
+    opIndex += 1;
+  }
+
+  return events;
 };
 
 const resolveReviewEndCommit = (
   rangeEndToken: string | null,
   toolIndex: number,
-  history: Awaited<ReturnType<typeof pairReflog>>,
-  commits: ReadonlySet<string>,
-  resolvedAmendIndices: readonly number[],
-  ambiguousAmendIndices: readonly number[],
-  traceMatchesReflog: boolean
+  timeline: readonly ResolvedCommitEvent[] | null,
+  commits: ReadonlySet<string>
 ): string | null => {
   if (rangeEndToken === "HEAD") {
-    const amendsBefore = resolvedAmendIndices.filter(
-      (amendIndex) => amendIndex < toolIndex
-    ).length;
-
-    const hadAmbiguousAmend = ambiguousAmendIndices.some(
-      (amendIndex) => amendIndex < toolIndex
-    );
-
-    if (amendsBefore === 0 && (!hadAmbiguousAmend || traceMatchesReflog)) {
-      return history.preAmendHead;
+    if (timeline === null) {
+      return null;
     }
 
-    if (amendsBefore > 0 && traceMatchesReflog) {
-      return history.amended[amendsBefore - 1] ?? null;
+    let head: string | null = null;
+
+    for (const event of timeline) {
+      if (event.toolIndex < toolIndex) {
+        head = event.sha;
+      } else {
+        break;
+      }
     }
 
-    return null;
+    return head;
   }
 
   if (rangeEndToken === null) {
@@ -265,8 +388,7 @@ export const reviewHandoffs = async (
   childMessagesBySessionId: ReadonlyMap<string, readonly SessionMessageInfo[]>,
   options?: ReviewHandoffsOptions
 ): Promise<readonly ReviewHandoff[]> => {
-  const { provenAmendIndices, ambiguousAmendIndices, orderedAmendIndices } =
-    collectAmendIndices(shellRuns);
+  const traceOps = collectCommitTrace(shellRuns);
 
   const reviews = [];
 
@@ -300,16 +422,10 @@ export const reviewHandoffs = async (
   );
 
   const commits = new Set([...history.created, ...history.amended]);
-  const exactProven = provenAmendIndices.length === history.amended.length;
 
-  const traceMatchesReflog =
-    exactProven ||
-    (history.amended.length > 0 &&
-      orderedAmendIndices.length === history.amended.length);
-
-  const resolvedAmendIndices = exactProven
-    ? provenAmendIndices
-    : orderedAmendIndices;
+  const timeline = history.hasNonCommitMove
+    ? null
+    : uniqueTimeline(traceOps, history.entries);
 
   const turnsBySessionId = new Map<
     string,
@@ -333,11 +449,8 @@ export const reviewHandoffs = async (
       const resolvedEndCommit = resolveReviewEndCommit(
         rangeEndToken,
         toolIndex,
-        history,
-        commits,
-        resolvedAmendIndices,
-        ambiguousAmendIndices,
-        traceMatchesReflog
+        timeline,
+        commits
       );
 
       let turns = turnsBySessionId.get(childSessionId);

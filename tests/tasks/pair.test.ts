@@ -151,6 +151,11 @@ test("resolves review ranges against the reflog at the handoff index", async () 
     const trace = extractSessionEvidence(
       [
         assistant([
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: Revise notes'" },
+            { exit: 0 }
+          ),
           tool("shell", { command: "echo 'git commit --amend --no-edit'" }),
           tool(
             "subagent",
@@ -207,7 +212,7 @@ test("resolves review ranges against the reflog at the handoff index", async () 
 
     expect(handoffs).toMatchObject([
       {
-        toolIndex: 1,
+        toolIndex: 2,
         childSessionId: "first",
         rangeStart: start,
         rangeEndToken: "HEAD",
@@ -216,7 +221,7 @@ test("resolves review ranges against the reflog at the handoff index", async () 
         reviewerModel: "synthetic/review#high",
       },
       {
-        toolIndex: 3,
+        toolIndex: 4,
         childSessionId: "last",
         rangeStart: baseline,
         rangeEndToken: "HEAD",
@@ -294,6 +299,11 @@ test("resolves reflog-proven amends in reviewHandoffs even when git commit --ame
     const trace = extractSessionEvidence(
       [
         assistant([
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: Revise notes'" },
+            { exit: 0 }
+          ),
           tool(
             "subagent",
             { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
@@ -392,6 +402,11 @@ test("segments reused reviewer child sessions by turn in reviewHandoffs", async 
       [
         assistant([
           tool(
+            "shell",
+            { command: "git commit -m 'notes: Revise notes'" },
+            { exit: 0 }
+          ),
+          tool(
             "subagent",
             { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
             { sessionID: "shared" }
@@ -436,6 +451,11 @@ test("segments reused reviewer child sessions by turn in reviewHandoffs", async 
       [
         assistant([
           tool(
+            "shell",
+            { command: "git commit -m 'notes: Revise notes'" },
+            { exit: 0 }
+          ),
+          tool(
             "subagent",
             { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
             { sessionID: "failed-first" }
@@ -471,6 +491,363 @@ test("segments reused reviewer child sessions by turn in reviewHandoffs", async 
         reviewerModel: "synthetic/review#high",
       },
     ]);
+  });
+});
+
+test("reconciles HEAD handoffs chronologically across ordinary commits, amends, and mismatches", async () => {
+  const clean = "No actionable findings.";
+
+  const messages = new Map<string, readonly SessionMessageInfo[]>([
+    ["r1", [assistant([{ type: "text", text: clean }])]],
+    ["r2", [assistant([{ type: "text", text: clean }])]],
+    ["r3", [assistant([{ type: "text", text: clean }])]],
+  ]);
+
+  await inTrial(async (repo) => {
+    const baseline = await initGitRepo(
+      repo,
+      { "notes.txt": "Initial\n" },
+      "fixture: Seed notes"
+    );
+
+    // Same-SHA branch creation at baseline must not invalidate HEAD attribution.
+    await runTaskGit(repo, "switch", "-c", "topic");
+
+    const path = nodePath.join(repo, "notes.txt");
+
+    await writeFile(path, "First\n");
+    const c1 = await commitTaskFiles(repo, ["notes.txt"], "notes: First");
+
+    await writeFile(path, "Second\n");
+    const c2 = await commitTaskFiles(repo, ["notes.txt"], "notes: Second");
+
+    const trace = extractSessionEvidence(
+      [
+        assistant([
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: First'" },
+            { exit: 0 }
+          ),
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r1" }
+          ),
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: Second'" },
+            { exit: 0 }
+          ),
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r2" }
+          ),
+        ]),
+      ],
+      { timedOut: false }
+    );
+
+    const handoffs = await reviewHandoffs(
+      repo,
+      baseline,
+      trace.tools,
+      trace.shellRuns,
+      messages
+    );
+
+    expect(handoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)).toEqual([
+      c1,
+      c2,
+    ]);
+
+    const ambiguousTrace = extractSessionEvidence(
+      [
+        assistant([
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: First'\ngit status" },
+            { exit: 0 }
+          ),
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r1" }
+          ),
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: Second'\ngit status" },
+            { exit: 0 }
+          ),
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: Extra'\ngit status" },
+            { exit: 0 }
+          ),
+        ]),
+      ],
+      { timedOut: false }
+    );
+
+    const ambiguousHandoffs = await reviewHandoffs(
+      repo,
+      baseline,
+      ambiguousTrace.tools,
+      ambiguousTrace.shellRuns,
+      messages
+    );
+
+    expect(
+      ambiguousHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
+    ).toEqual([null]);
+  });
+
+  await inTrial(async (repo) => {
+    const baseline = await initGitRepo(
+      repo,
+      { "notes.txt": "Initial\n" },
+      "fixture: Seed notes"
+    );
+
+    const path = nodePath.join(repo, "notes.txt");
+
+    await writeFile(path, "First\n");
+    const c1 = await commitTaskFiles(repo, ["notes.txt"], "notes: First");
+
+    await writeFile(path, "Amended\n");
+    await runTaskGit(repo, "add", "--", "notes.txt");
+    await runTaskGit(repo, "commit", "--amend", "--no-edit");
+    const rawA1 = await runTaskGit(repo, "rev-parse", "HEAD");
+    const a1 = rawA1.trim();
+
+    await writeFile(path, "Second\n");
+    const c2 = await commitTaskFiles(repo, ["notes.txt"], "notes: Second");
+
+    const trace = extractSessionEvidence(
+      [
+        assistant([
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: First'" },
+            { exit: 0 }
+          ),
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r1" }
+          ),
+          tool(
+            "shell",
+            { command: "git commit --amend --no-edit" },
+            { exit: 0 }
+          ),
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r2" }
+          ),
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: Second'" },
+            { exit: 0 }
+          ),
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r3" }
+          ),
+        ]),
+      ],
+      { timedOut: false }
+    );
+
+    const handoffs = await reviewHandoffs(
+      repo,
+      baseline,
+      trace.tools,
+      trace.shellRuns,
+      messages
+    );
+
+    expect(handoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)).toEqual([
+      c1,
+      a1,
+      c2,
+    ]);
+
+    const mismatchedTrace = extractSessionEvidence(
+      [
+        assistant([
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: First'" },
+            { exit: 0 }
+          ),
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: Wrong'" },
+            { exit: 0 }
+          ),
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: Second'" },
+            { exit: 0 }
+          ),
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r3" }
+          ),
+        ]),
+      ],
+      { timedOut: false }
+    );
+
+    const mismatchedHandoffs = await reviewHandoffs(
+      repo,
+      baseline,
+      mismatchedTrace.tools,
+      mismatchedTrace.shellRuns,
+      messages
+    );
+
+    expect(
+      mismatchedHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
+    ).toEqual([null]);
+
+    await runTaskGit(repo, "switch", "--detach", a1);
+
+    const movedHandoffs = await reviewHandoffs(
+      repo,
+      baseline,
+      trace.tools,
+      trace.shellRuns,
+      messages
+    );
+
+    expect(
+      movedHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
+    ).toEqual([null, null, null]);
+  });
+
+  await inTrial(async (repo) => {
+    const baseline = await initGitRepo(
+      repo,
+      { "notes.txt": "Initial\n" },
+      "fixture: Seed notes"
+    );
+
+    const path = nodePath.join(repo, "notes.txt");
+
+    await writeFile(path, "First\n");
+    await commitTaskFiles(repo, ["notes.txt"], "notes: First");
+
+    const emptyTrace = extractSessionEvidence(
+      [
+        assistant([
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r1" }
+          ),
+        ]),
+      ],
+      { timedOut: false }
+    );
+
+    const unanchoredHandoffs = await reviewHandoffs(
+      repo,
+      baseline,
+      emptyTrace.tools,
+      emptyTrace.shellRuns,
+      messages
+    );
+
+    expect(
+      unanchoredHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
+    ).toEqual([null]);
+
+    await writeFile(path, "Amended\n");
+    await runTaskGit(repo, "add", "--", "notes.txt");
+    await runTaskGit(repo, "commit", "--amend", "--no-edit");
+    const rawA1 = await runTaskGit(repo, "rev-parse", "HEAD");
+    const a1 = rawA1.trim();
+
+    const uniqueBatchedTrace = extractSessionEvidence(
+      [
+        assistant([
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: First'" },
+            { exit: 0 }
+          ),
+          tool(
+            "shell",
+            { command: "git commit --amend --no-edit\ngit status" },
+            { exit: 0 }
+          ),
+          tool(
+            "shell",
+            { command: "git commit -m 'notes: Failed'\ngit status" },
+            { exit: 0 }
+          ),
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r2" }
+          ),
+        ]),
+      ],
+      { timedOut: false }
+    );
+
+    const uniqueBatchedHandoffs = await reviewHandoffs(
+      repo,
+      baseline,
+      uniqueBatchedTrace.tools,
+      uniqueBatchedTrace.shellRuns,
+      messages
+    );
+
+    expect(
+      uniqueBatchedHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
+    ).toEqual([a1]);
+
+    const untrackedCreateTrace = extractSessionEvidence(
+      [
+        assistant([
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r1" }
+          ),
+          tool(
+            "shell",
+            { command: "git commit --amend --no-edit" },
+            { exit: 0 }
+          ),
+          tool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: "r2" }
+          ),
+        ]),
+      ],
+      { timedOut: false }
+    );
+
+    const untrackedCreateHandoffs = await reviewHandoffs(
+      repo,
+      baseline,
+      untrackedCreateTrace.tools,
+      untrackedCreateTrace.shellRuns,
+      messages
+    );
+
+    expect(
+      untrackedCreateHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
+    ).toEqual([null, null]);
   });
 });
 
