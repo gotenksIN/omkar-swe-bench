@@ -875,6 +875,31 @@ test("keeps completed rows when an interrupted fixture setup rejects", async () 
   }
 });
 
+test("rejects cleanly without hanging when a runPool executor throws synchronously", async () => {
+  const started: number[] = [];
+  const expectedError = new Error("sync boom 1");
+  let caught: Error | null = null;
+
+  try {
+    await runPool(
+      poolJobs(),
+      ({ repetition }) => {
+        started.push(repetition);
+
+        throw repetition === 1
+          ? expectedError
+          : new Error(`sync boom ${repetition}`);
+      },
+      { workers: 2, signal: new AbortController().signal }
+    );
+  } catch (error) {
+    caught = error instanceof Error ? error : null;
+  }
+
+  expect(caught).toBe(expectedError);
+  expect(started).toEqual([1]);
+});
+
 test("retries transient API failures with cost folding and isolates post-run grading errors in runPool", async () => {
   mkdirSync("/tmp/opencode", { recursive: true });
   const directory = mkdtempSync("/tmp/opencode/bench-live-trial-");

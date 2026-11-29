@@ -78,7 +78,6 @@ export const runPool = async (
   }));
 
   const activeByProvider = new Map<string, number>();
-  const inFlight = new Set<Promise<void>>();
   const done = Promise.withResolvers<undefined>();
   let activeTotal = 0;
   let hasError = false;
@@ -123,25 +122,23 @@ export const runPool = async (
           }
         }
 
-        inFlight.delete(task);
         dispatch();
 
-        if (inFlight.size === 0) {
+        if (activeTotal === 0) {
           done.resolve(undefined);
         }
       }
     };
 
-    const task = runEntry();
-    inFlight.add(task);
+    void runEntry();
   };
 
   const dispatch = (): void => {
-    if (hasError) {
-      return;
-    }
-
     while (!signal.aborted && activeTotal < workers) {
+      if (hasError) {
+        break;
+      }
+
       const nextPos = pending.findIndex(({ providers }) => canRun(providers));
 
       if (nextPos === -1) {
@@ -161,7 +158,7 @@ export const runPool = async (
 
   dispatch();
 
-  if (inFlight.size > 0) {
+  if (activeTotal > 0) {
     await done.promise;
   }
 
