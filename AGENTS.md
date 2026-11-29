@@ -20,24 +20,28 @@
 - Narrow values before use.
   Prefix any unavoidable type assertion with `// SAFETY: <verified invariant>` and never chain assertions.
 - Use a single loop, `flatMap`, or iterator helpers instead of chaining array `filter` and `map`, and mutate a fresh local accumulator instead of accumulating spreads.
+- Keep benchmark task fixture data separate from grading mechanics, presentation inside `src/report/`, and shared test builders in `tests/helpers/`.
+- Keep internal helpers and types unexported unless another `src/` module or a contract test needs them; never add test-only fields to production return types.
+- Anchor tests to observable behavior rather than internal poll counts or silent early returns (`if (!check) return;`).
 
 ## Module boundaries
 
-| Module         | Owns                                                                       |
-| -------------- | -------------------------------------------------------------------------- |
-| `src/cli.ts`   | CLI entry point (`list`, `run`, `report`, `judge`, `craft`)                |
-| `src/ast/`     | Shell, Python, and TypeScript (`oxc-parser`) static analysis               |
-| `src/config/`  | Model specs, neutral/custom agent prompts, and provider config generation  |
-| `src/driver/`  | OpenCode server lifecycle, HTTP/SSE session protocol, and telemetry        |
-| `src/graders/` | Findings parser, Git invariants, trace checks, and host-side craft grading |
-| `src/judge/`   | Anonymized blind-judging packet export and answer validation               |
-| `src/report/`  | LSAS/ACI/ZSDR scoring, SVG charts, Markdown, and HTML reports              |
-| `src/runner/`  | Trial scheduling (`runPool`), retry lifecycle, and attempt orchestration   |
-| `src/sandbox/` | `bwrap` mount planning, environment filtering, host tools, and isolation   |
-| `src/tasks/`   | Benchmark task definitions, fixtures, and sandboxed behavioral probes      |
-| `src/util/`    | Atomic file writes and recursive JSON types and parsers                    |
+| Module                   | Owns                                                                        |
+| ------------------------ | --------------------------------------------------------------------------- |
+| `src/cli.ts`, `src/cli/` | CLI entry point and subcommands (`list`, `run`, `report`, `judge`, `craft`) |
+| `src/ast/`               | Shell, Python, and TypeScript (`oxc-parser`) static analysis                |
+| `src/config/`            | Model specs, neutral/custom agent prompts, and provider config generation   |
+| `src/driver/`            | OpenCode server lifecycle, HTTP/SSE session protocol, and telemetry         |
+| `src/graders/`           | Findings parser, Git invariants, trace checks, and host-side craft grading  |
+| `src/judge/`             | Anonymized blind-judging packet export and answer validation                |
+| `src/report/`            | LSAS/ACI/ZSDR scoring, SVG charts, Markdown, and HTML reports               |
+| `src/runner/`            | Trial scheduling (`runPool`), retry lifecycle, and attempt orchestration    |
+| `src/sandbox/`           | `bwrap` mount planning, environment filtering, host tools, and isolation    |
+| `src/tasks/`             | Benchmark task definitions, fixtures, and sandboxed behavioral probes       |
+| `src/util/`              | Atomic file writes and recursive JSON types and parsers                     |
 
 ## Verification and commits
 
 - Run `bun run typecheck`, `bun run check`, and `bun test`.
+- Run `everystate` state-machine checks when changing concurrency, quiescence, teardown, retry, or git-history reconciliation logic (`src/driver/session-runner.ts`, `src/runner/pool.ts`, `src/runner/run-trial.ts`, `src/tasks/pair/handoffs.ts`).
 - Create one scoped commit per task with subject `<scope>: <Capitalized summary>` and sign off with `-s`.
