@@ -11,16 +11,14 @@ import {
   REVIEWER_MODELS,
   validateModels,
 } from "./config/models.ts";
-import {
-  analyzeTrialsCodeCraft,
-  renderCraftMarkdown,
-} from "./graders/craft.ts";
+import { analyzeTrialsCodeCraft } from "./graders/craft.ts";
 import {
   exportBlindJudgePacket,
   exportCoderDiffJudgePacket,
   validateBlindJudgeAnswers,
 } from "./judge/blind.ts";
 import { renderBenchmarkCharts } from "./report/charts.ts";
+import { renderCraftMarkdown } from "./report/craft.ts";
 import { renderHtmlReport } from "./report/html.ts";
 import {
   readResultsJson,
