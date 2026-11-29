@@ -10,16 +10,18 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware .",
     "format": "oxfmt --write .",
-    "check": "oxlint --type-aware . && oxfmt --check .",
+    "check": "oxlint --type-aware . && oxfmt --check . && knip",
     "test": "bun test --parallel"
   },
   "dependencies": {
     "@opencode/client": "latest",
+    "effect": "latest",
     "oxc-parser": "latest"
   },
   "devDependencies": {
     "@types/bun": "latest",
     "everystate": "latest",
+    "knip": "latest",
     "oxfmt": "latest",
     "oxlint": "latest",
     "oxlint-tsgolint": "latest",

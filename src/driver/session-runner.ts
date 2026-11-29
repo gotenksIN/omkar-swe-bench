@@ -32,8 +32,6 @@ export {
   isRetryableApiFailure,
 } from "./session-diagnostics.ts";
 
-export type { ErrorDiagnostic } from "./session-diagnostics.ts";
-
 export { waitForLocationReady } from "./session-http.ts";
 
 export interface SessionRunResult {

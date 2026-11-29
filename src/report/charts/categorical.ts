@@ -1,7 +1,7 @@
 import { displayModelLabel } from "../scoring.ts";
 import type { BenchmarkSummary, FailureTier } from "../scoring.ts";
 import {
-  esc,
+  escapeMarkup as esc,
   FONT_MONO,
   FONT_SANS,
   providerVar,

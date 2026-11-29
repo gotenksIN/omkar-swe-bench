@@ -231,7 +231,7 @@ export const escapeMarkup = (text: string): string =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 
-export const esc = escapeMarkup;
+const esc = escapeMarkup;
 
 const providerDisplay = (provider: string): string => {
   switch (provider) {

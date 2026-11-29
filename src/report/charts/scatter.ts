@@ -1,7 +1,7 @@
 import { computeParetoFrontier, displayModelLabel } from "../scoring.ts";
 import type { ModelRoleSummary } from "../scoring.ts";
 import {
-  esc,
+  escapeMarkup as esc,
   FONT_MONO,
   FONT_SANS,
   linearTicks,

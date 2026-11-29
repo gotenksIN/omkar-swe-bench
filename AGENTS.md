@@ -2,8 +2,7 @@
 
 ## Project constraints
 
-- Keep the toolchain free of WASM dependencies.
-  `typescript` 7 (`tsgo`) does not expose a JavaScript compiler AST API, so analyze TypeScript on the host with native `oxc-parser`, Python via host `python3` stdlib `ast`, and shell traces in pure TypeScript.
+- `typescript` 7 (`tsgo`) does not expose a JavaScript compiler AST API, so analyze TypeScript on the host with native `oxc-parser`, Python via host `python3` stdlib `ast`, and shell traces in pure TypeScript.
 - Never mount harness lint or anti-slop packages or configs (`ultracite`, `oxlint`, `oxlint-tsgolint`, `oxfmt`) into trial sandboxes, and never seed trial repositories with them; deliver task-specific coding guidance as prose.
 - Treat live trial sandboxes as workspace and credential scoping, not a network security boundary (OpenCode requires network access to reach model APIs).
   Post-trial behavioral probes and TypeScript grading must stay network-isolated (`--unshare-net`) and must never fall back to unsandboxed execution if `bwrap` fails.
@@ -20,6 +19,7 @@
 - Narrow values before use.
   Prefix any unavoidable type assertion with `// SAFETY: <verified invariant>` and never chain assertions.
 - Use a single loop, `flatMap`, or iterator helpers instead of chaining array `filter` and `map`, and mutate a fresh local accumulator instead of accumulating spreads.
+- Use Effect v4 (`Schema`, `Scope`, `Data.TaggedError`, `Effect.gen`) for async orchestration, structured validation, and resource lifecycles.
 - Keep benchmark task fixture data separate from grading mechanics, presentation inside `src/report/`, and shared test builders in `tests/helpers/`.
 - Keep internal helpers and types unexported unless another `src/` module or a contract test needs them; never add test-only fields to production return types.
 - Anchor tests to observable behavior rather than internal poll counts or silent early returns (`if (!check) return;`).
@@ -42,6 +42,6 @@
 
 ## Verification and commits
 
-- Run `bun run typecheck`, `bun run check`, and `bun test`.
+- Run `bun run typecheck`, `bun run check` (`oxlint`, `oxfmt`, and `knip`), and `bun test`.
 - Run `everystate` state-machine checks when changing concurrency, quiescence, teardown, retry, or git-history reconciliation logic (`src/driver/session-runner.ts`, `src/runner/pool.ts`, `src/runner/run-trial.ts`, `src/tasks/pair/handoffs.ts`).
 - Create one scoped commit per task with subject `<scope>: <Capitalized summary>` and sign off with `-s`.

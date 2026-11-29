@@ -23,8 +23,6 @@ export {
 
 export type {
   ParsedShellScript,
-  ShellOperator,
-  ShellWord,
   SimpleCommand,
   UnwrappedCommand,
 } from "./bash-commands.ts";
