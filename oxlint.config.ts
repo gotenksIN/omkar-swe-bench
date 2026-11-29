@@ -28,4 +28,21 @@ export default defineConfig({
     "oxc/no-accumulating-spread": "error",
     "anti-slop/no-runtime-typeof": "error",
   },
+  overrides: [
+    {
+      files: ["src/**/*.ts"],
+      rules: {
+        "max-lines": [
+          "error",
+          { max: 750, skipBlankLines: true, skipComments: true },
+        ],
+      },
+    },
+    {
+      files: ["src/tasks/**/*.ts"],
+      rules: {
+        "max-lines": "off",
+      },
+    },
+  ],
 });
