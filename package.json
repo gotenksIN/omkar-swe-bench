@@ -14,15 +14,16 @@
     "test": "bun test --parallel"
   },
   "dependencies": {
-    "@opencode/client": "2.3.2",
-    "oxc-parser": "0.159.0"
+    "@opencode/client": "latest",
+    "oxc-parser": "latest"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.94.0",
-    "oxlint-tsgolint": "7.0.2007",
-    "typescript": "7.0.2",
-    "ultracite": "8.3.1"
+    "@types/bun": "latest",
+    "everystate": "latest",
+    "oxfmt": "latest",
+    "oxlint": "latest",
+    "oxlint-tsgolint": "latest",
+    "typescript": "latest",
+    "ultracite": "latest"
   }
 }
