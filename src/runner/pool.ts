@@ -1,3 +1,5 @@
+import { Deferred, Effect, Exit, Result, TxRef, TxSemaphore } from "effect";
+
 import type { EvalTask } from "../tasks/base.ts";
 import { jobProviderIds } from "./types.ts";
 import type { TrialJob, TrialResult } from "./types.ts";
@@ -44,6 +46,38 @@ interface PoolOptions {
   readonly onResult?: (completed: readonly TrialResult[]) => void;
 }
 
+const registerSignalStop = (
+  signal: AbortSignal,
+  stopRef: TxRef.TxRef<boolean>
+) =>
+  Effect.gen(function* wireAbortSignal() {
+    const abortDeferred = yield* Deferred.make<boolean>();
+
+    const onAbort = (): void => {
+      Deferred.doneUnsafe(abortDeferred, Exit.succeed(true));
+    };
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      }),
+      () =>
+        Effect.sync(() => {
+          signal.removeEventListener("abort", onAbort);
+        })
+    );
+
+    yield* Effect.forkScoped(
+      Deferred.await(abortDeferred).pipe(
+        Effect.andThen(Effect.tx(TxRef.set(stopRef, true)))
+      )
+    );
+  });
+
 export const runPool = async (
   jobs: readonly TrialJob[],
   execute: (job: TrialJob, signal: AbortSignal) => Promise<TrialResult>,
@@ -57,104 +91,151 @@ export const runPool = async (
     throw new RangeError("Set maxPerProvider to a positive integer.");
   }
 
-  const results: (TrialResult | undefined)[] = Array.from({
-    length: jobs.length,
-  });
-
-  const pending = jobs.map((job, index) => ({
+  // Validate all job model specs up front before launching any worker fiber.
+  const planned = jobs.map((job, index) => ({
     index,
     job,
-    providers: jobProviderIds(job),
+    providers: jobProviderIds(job).toSorted(),
   }));
 
-  const activeByProvider = new Map<string, number>();
-  const done = Promise.withResolvers<undefined>();
-  let activeTotal = 0;
-  let hasError = false;
-  let firstError: unknown;
+  return await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* runPoolBody() {
+        const results: (TrialResult | undefined)[] = Array.from({
+          length: planned.length,
+        });
 
-  const completedResults = (): TrialResult[] =>
-    results.flatMap((entry) => (entry === undefined ? [] : [entry]));
+        const workerSemaphore = yield* TxSemaphore.make(workers);
+        const providerSemaphores = new Map<string, TxSemaphore.TxSemaphore>();
+        const stopRef = yield* TxRef.make(signal.aborted);
+        let hasError = false;
+        let firstError: unknown;
 
-  const canRun = (providers: readonly string[]): boolean =>
-    providers.every(
-      (provider) => (activeByProvider.get(provider) ?? 0) < maxPerProvider
-    );
-
-  const launch = (entry: (typeof pending)[number]): void => {
-    for (const provider of entry.providers) {
-      activeByProvider.set(provider, (activeByProvider.get(provider) ?? 0) + 1);
-    }
-
-    const runEntry = async (): Promise<void> => {
-      try {
-        const result = await execute(entry.job, signal);
-        results[entry.index] =
-          signal.aborted && !result.partial
-            ? { ...result, partial: true, passed: false, exit_code: 130 }
-            : result;
-        onResult?.(completedResults());
-      } catch (error) {
-        if (!hasError) {
-          hasError = true;
-          firstError = error;
-        }
-      } finally {
-        activeTotal -= 1;
-
-        for (const provider of entry.providers) {
-          const remaining = (activeByProvider.get(provider) ?? 1) - 1;
-
-          if (remaining <= 0) {
-            activeByProvider.delete(provider);
-          } else {
-            activeByProvider.set(provider, remaining);
+        for (const { providers } of planned) {
+          for (const provider of providers) {
+            if (!providerSemaphores.has(provider)) {
+              providerSemaphores.set(
+                provider,
+                yield* TxSemaphore.make(maxPerProvider)
+              );
+            }
           }
         }
 
-        dispatch();
+        const completedResults = (): TrialResult[] =>
+          results.flatMap((entry) => (entry === undefined ? [] : [entry]));
 
-        if (activeTotal === 0) {
-          done.resolve(undefined);
+        const recordFailure = (cause: unknown): Effect.Effect<void> => {
+          if (hasError) {
+            return Effect.void;
+          }
+
+          hasError = true;
+          firstError = cause;
+
+          return Effect.tx(TxRef.set(stopRef, true));
+        };
+
+        yield* registerSignalStop(signal, stopRef);
+
+        const runJob = ({ index, job, providers }: (typeof planned)[number]) =>
+          Effect.scoped(
+            Effect.gen(function* runPooledJob() {
+              if (hasError || signal.aborted) {
+                return;
+              }
+
+              const jobProviderSems = providers.flatMap((provider) => {
+                const sem = providerSemaphores.get(provider);
+
+                return sem === undefined ? [] : [sem];
+              });
+
+              // Reserve the complete sorted provider set and global worker slot
+              // atomically so a blocked multi-provider job never holds a partial
+              // provider permit or starves an idle worker for another provider.
+              const acquired = yield* Effect.acquireRelease(
+                Effect.tx(
+                  Effect.gen(function* reserveJobPermits() {
+                    if (yield* TxRef.get(stopRef)) {
+                      return false;
+                    }
+
+                    for (const sem of jobProviderSems) {
+                      yield* TxSemaphore.acquire(sem);
+                    }
+
+                    yield* TxSemaphore.acquire(workerSemaphore);
+
+                    return true;
+                  })
+                ),
+                (didAcquire) =>
+                  didAcquire
+                    ? Effect.tx(
+                        Effect.gen(function* releaseJobPermits() {
+                          yield* TxSemaphore.release(workerSemaphore);
+
+                          for (const sem of jobProviderSems) {
+                            yield* TxSemaphore.release(sem);
+                          }
+                        })
+                      )
+                    : Effect.void
+              );
+
+              if (!acquired || hasError || signal.aborted) {
+                return;
+              }
+
+              let work: Promise<TrialResult>;
+
+              try {
+                work = execute(job, signal);
+              } catch (error) {
+                yield* recordFailure(error);
+
+                return;
+              }
+
+              const outcome = yield* Effect.result(
+                Effect.tryPromise({
+                  try: async () => await work,
+                  catch: (cause) => cause,
+                })
+              );
+
+              if (Result.isFailure(outcome)) {
+                yield* recordFailure(outcome.failure);
+
+                return;
+              }
+
+              const result = outcome.success;
+              results[index] =
+                signal.aborted && !result.partial
+                  ? { ...result, partial: true, passed: false, exit_code: 130 }
+                  : result;
+
+              try {
+                onResult?.(completedResults());
+              } catch (error) {
+                yield* recordFailure(error);
+              }
+            })
+          );
+
+        yield* Effect.forEach(planned, runJob, {
+          concurrency: "unbounded",
+          discard: true,
+        });
+
+        if (hasError) {
+          return yield* Effect.fail(firstError);
         }
-      }
-    };
 
-    void runEntry();
-  };
-
-  const dispatch = (): void => {
-    while (!signal.aborted && activeTotal < workers) {
-      if (hasError) {
-        break;
-      }
-
-      const nextPos = pending.findIndex(({ providers }) => canRun(providers));
-
-      if (nextPos === -1) {
-        break;
-      }
-
-      const [entry] = pending.splice(nextPos, 1);
-
-      if (entry === undefined) {
-        break;
-      }
-
-      activeTotal += 1;
-      launch(entry);
-    }
-  };
-
-  dispatch();
-
-  if (activeTotal > 0) {
-    await done.promise;
-  }
-
-  if (hasError) {
-    throw firstError;
-  }
-
-  return completedResults();
+        return completedResults();
+      })
+    )
+  );
 };
