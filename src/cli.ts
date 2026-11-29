@@ -25,7 +25,7 @@ import {
   renderMarkdownReport,
 } from "./report/markdown.ts";
 import { readResultsJson, writeResultsJson } from "./report/results-io.ts";
-import { summarizeBenchmark } from "./report/scoring.ts";
+import { formatModelPairLabel, summarizeBenchmark } from "./report/scoring.ts";
 import { runPool, scheduleTrials } from "./runner/pool.ts";
 import { runTrial, validateTrialCatalog } from "./runner/run-trial.ts";
 import type { RunConfig, TrialJob, TrialResult } from "./runner/types.ts";
@@ -143,9 +143,6 @@ const sandboxEnabled = async (mode = "require"): Promise<boolean> => {
 const progress = (line: string): void => {
   process.stderr.write(`${line}\n`);
 };
-
-const modelLabel = (model: string, reviewerModel: string | null): string =>
-  reviewerModel === null ? model : `${model} -> ${reviewerModel}`;
 
 const formatDuration = (seconds: number): string => {
   const totalTenths = Math.max(0, Math.round(seconds * 10));
@@ -477,7 +474,7 @@ const run = async (args: string[]): Promise<number> => {
         if (!dryRun) {
           started += 1;
           progress(
-            `[start ${started}/${jobs.length}] ${job.task.id} | ${modelLabel(job.model, job.reviewerModel)}`
+            `[start ${started}/${jobs.length}] ${job.task.id} | ${formatModelPairLabel(job.model, job.reviewerModel)}`
           );
         }
 
@@ -491,7 +488,7 @@ const run = async (args: string[]): Promise<number> => {
           const pct = `${Math.round(result.score * 100)}%`.padStart(4);
 
           progress(
-            `[${finished}/${jobs.length}] ${status} ${pct} | ${result.task_id} | ${modelLabel(result.model, result.reviewer_model)}` +
+            `[${finished}/${jobs.length}] ${status} ${pct} | ${result.task_id} | ${formatModelPairLabel(result.model, result.reviewer_model)}` +
               ` | ${result.wall_s.toFixed(1)}s | $${result.total_cost_usd.toFixed(4)}${failureDetail(result)}`
           );
         }
@@ -610,7 +607,7 @@ const report = (args: string[]): number => {
 
     atomicWriteFile(
       nodePath.join(outDir, "summary.md"),
-      renderDetailedReport(results, charts, "charts")
+      renderDetailedReport(summary, charts, "charts")
     );
     atomicWriteFile(
       nodePath.join(outDir, "report.html"),

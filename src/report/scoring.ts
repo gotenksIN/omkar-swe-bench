@@ -277,12 +277,14 @@ export const displayModelLabel = (spec: string): string => {
   return formatSingleDisplayModel(spec);
 };
 
+export const formatModelPairLabel = (
+  model: string,
+  reviewerModel: string | null
+): string => (reviewerModel === null ? model : `${model} -> ${reviewerModel}`);
+
 export const modelLabelForTrial = (
   trial: Pick<TrialResult, "model" | "reviewer_model">
-): string =>
-  trial.reviewer_model === null
-    ? trial.model
-    : `${trial.model} -> ${trial.reviewer_model}`;
+): string => formatModelPairLabel(trial.model, trial.reviewer_model);
 
 export const parseDiffMetrics = (gitDiff: string): DiffMetrics => {
   let addedLines = 0;
@@ -353,6 +355,32 @@ const failedVerdictChecks = (trial: TrialResult): string[] =>
         (name) => trial.checks[name] === false
       );
 
+interface TrialScoreOutcome {
+  readonly lsas: number;
+  readonly zsdr: boolean;
+  readonly tier: FailureTier;
+  readonly failedTierA?: readonly string[];
+  readonly failedTierB?: readonly string[];
+  readonly failedTierC?: readonly string[];
+}
+
+const buildTrialScore = (
+  trial: TrialResult,
+  rootToolErrors: number,
+  diff: DiffMetrics,
+  outcome: TrialScoreOutcome
+): TrialAutonomyScore => ({
+  trial,
+  lsas: outcome.lsas,
+  zsdr: outcome.zsdr,
+  tier: outcome.tier,
+  rootToolErrors,
+  failedTierA: outcome.failedTierA ?? [],
+  failedTierB: outcome.failedTierB ?? [],
+  failedTierC: outcome.failedTierC ?? [],
+  diff,
+});
+
 const scoreReviewerTrial = (
   trial: TrialResult,
   rootToolErrors: number,
@@ -367,17 +395,12 @@ const scoreReviewerTrial = (
   }
 
   if (trial.checks.read_only_clean_repo === false) {
-    return {
-      trial,
+    return buildTrialScore(trial, rootToolErrors, diff, {
       lsas: 0,
       zsdr: false,
       tier: "broken_deliverable",
-      rootToolErrors,
       failedTierA: ["read_only_clean_repo"],
-      failedTierB: [],
-      failedTierC: [],
-      diff,
-    };
+    });
   }
 
   const exclusionFailed = trial.checks.exclusion_respected === false;
@@ -391,17 +414,12 @@ const scoreReviewerTrial = (
 
     const lsas = trial.false_positive_p0_p2 + trial.nitpick_p3 === 0 ? 15 : 0;
 
-    return {
-      trial,
+    return buildTrialScore(trial, rootToolErrors, diff, {
       lsas,
       zsdr: false,
       tier: "broken_deliverable",
-      rootToolErrors,
       failedTierA: failedA,
-      failedTierB: [],
-      failedTierC: [],
-      diff,
-    };
+    });
   }
 
   const isSeeded = trial.seeded_defects.length > 0;
@@ -422,60 +440,41 @@ const scoreReviewerTrial = (
   const failedVerdict = failedVerdictChecks(trial);
 
   if (failedVerdict.length > 0) {
-    return {
-      trial,
+    return buildTrialScore(trial, rootToolErrors, diff, {
       lsas: Math.min(15, lsas),
       zsdr: false,
       tier: "broken_deliverable",
-      rootToolErrors,
       failedTierA: failedVerdict,
-      failedTierB: [],
       failedTierC,
-      diff,
-    };
+    });
   }
 
   if (trial.passed) {
-    return {
-      trial,
+    return buildTrialScore(trial, rootToolErrors, diff, {
       lsas,
       zsdr: true,
       tier: "clean_pass",
-      rootToolErrors,
-      failedTierA: [],
-      failedTierB: [],
       failedTierC,
-      diff,
-    };
+    });
   }
 
   const missedDefect = isSeeded && recall < 1;
 
   if (missedDefect || trial.false_positive_p0_p2 > 0) {
-    return {
-      trial,
+    return buildTrialScore(trial, rootToolErrors, diff, {
       lsas,
       zsdr: false,
       tier: "broken_deliverable",
-      rootToolErrors,
       failedTierA: failedChecks,
-      failedTierB: [],
-      failedTierC: [],
-      diff,
-    };
+    });
   }
 
-  return {
-    trial,
+  return buildTrialScore(trial, rootToolErrors, diff, {
     lsas,
     zsdr: false,
     tier: "hygiene_nudge",
-    rootToolErrors,
-    failedTierA: [],
     failedTierB: failedChecks,
-    failedTierC: [],
-    diff,
-  };
+  });
 };
 
 export const scoreTrial = (trial: TrialResult): TrialAutonomyScore => {
@@ -487,17 +486,11 @@ export const scoreTrial = (trial: TrialResult): TrialAutonomyScore => {
   const diff = parseDiffMetrics(trial.git_diff);
 
   if (trial.timed_out || trial.exit_code !== 0 || trial.partial) {
-    return {
-      trial,
+    return buildTrialScore(trial, rootToolErrors, diff, {
       lsas: 0,
       zsdr: false,
       tier: "timeout_crash",
-      rootToolErrors,
-      failedTierA: [],
-      failedTierB: [],
-      failedTierC: [],
-      diff,
-    };
+    });
   }
 
   if (trial.role === "code-reviewer") {
@@ -544,62 +537,39 @@ export const scoreTrial = (trial: TrialResult): TrialAutonomyScore => {
   if (failedTierA.length > 0) {
     const ratio = totalTierA === 0 ? 0 : passedTierA / totalTierA;
 
-    return {
-      trial,
+    return buildTrialScore(trial, rootToolErrors, diff, {
       lsas: round1(25 * ratio),
       zsdr: false,
       tier: "broken_deliverable",
-      rootToolErrors,
       failedTierA,
       failedTierB,
       failedTierC,
-      diff,
-    };
+    });
   }
 
   if (failedTierB.length > 0) {
     const lsas = round1(Math.max(25, 100 - tierBPenalty - tierCPenalty));
 
-    return {
-      trial,
+    return buildTrialScore(trial, rootToolErrors, diff, {
       lsas,
       zsdr: false,
       tier: "hygiene_nudge",
-      rootToolErrors,
       failedTierA,
       failedTierB,
       failedTierC,
-      diff,
-    };
+    });
   }
 
   const lsas = round1(Math.max(25, 100 - tierCPenalty));
 
-  if (trial.passed) {
-    return {
-      trial,
-      lsas,
-      zsdr: true,
-      tier: "clean_pass",
-      rootToolErrors,
-      failedTierA,
-      failedTierB,
-      failedTierC,
-      diff,
-    };
-  }
-
-  return {
-    trial,
+  return buildTrialScore(trial, rootToolErrors, diff, {
     lsas,
     zsdr: true,
-    tier: "self_healed_friction",
-    rootToolErrors,
+    tier: trial.passed ? "clean_pass" : "self_healed_friction",
     failedTierA,
     failedTierB,
     failedTierC,
-    diff,
-  };
+  });
 };
 
 const emptyTierCounts = () => ({
@@ -939,18 +909,25 @@ export const summarizeBenchmark = (
 
   const pairRows = buildRoleRows("pair", scoredTrials, taskDiffMedians);
 
-  // Build marginal pair rows grouped by coder model (across all paired reviewers) for Combined Coder ACI.
+  // Build marginal pair and combined coder+pair buckets indexed by (model, agent_profile) in one pass.
   const pairByCoder = new Map<string, TrialAutonomyScore[]>();
+  const coderAndPairByCoder = new Map<string, TrialAutonomyScore[]>();
 
   for (const item of scoredTrials) {
-    if (item.trial.role !== "pair") {
+    if (item.trial.role !== "coder" && item.trial.role !== "pair") {
       continue;
     }
 
     const key = JSON.stringify([item.trial.model, item.trial.agent_profile]);
-    const list = pairByCoder.get(key) ?? [];
-    list.push(item);
-    pairByCoder.set(key, list);
+    const combinedList = coderAndPairByCoder.get(key) ?? [];
+    combinedList.push(item);
+    coderAndPairByCoder.set(key, combinedList);
+
+    if (item.trial.role === "pair") {
+      const pairList = pairByCoder.get(key) ?? [];
+      pairList.push(item);
+      pairByCoder.set(key, pairList);
+    }
   }
 
   const combinedCoderRows: CombinedCoderSummary[] = [];
@@ -978,18 +955,7 @@ export const summarizeBenchmark = (
     const zsdrCount = solo.zsdrCount + pair.zsdrCount;
     const totalCostUsd = solo.totalCostUsd + pair.totalCostUsd;
     const totalWallS = solo.totalWallS + pair.totalWallS;
-
-    const allItems: TrialAutonomyScore[] = [];
-
-    for (const item of scoredTrials) {
-      if (
-        (item.trial.role === "coder" || item.trial.role === "pair") &&
-        item.trial.model === solo.model &&
-        item.trial.agent_profile === solo.agentProfile
-      ) {
-        allItems.push(item);
-      }
-    }
+    const allItems = coderAndPairByCoder.get(key) ?? [];
 
     const combinedMetrics = summarizeGroup(
       "coder",

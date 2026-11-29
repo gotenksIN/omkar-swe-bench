@@ -158,93 +158,83 @@ const renderLabIcon = (
   return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${scale.toFixed(4)})"><path d="${pathData}" fill="${color}" fill-rule="evenodd"/></g>`;
 };
 
-const providerVar = (provider: string): string => {
+export const providerCssKey = (provider: string): string => {
   switch (provider) {
     case "anthropic": {
-      return "var(--p-anthropic)";
+      return "p-anthropic";
     }
 
     case "google": {
-      return "var(--p-google)";
+      return "p-google";
     }
 
     case "openai": {
-      return "var(--p-openai)";
+      return "p-openai";
     }
 
     case "deepseek": {
-      return "var(--p-deepseek)";
+      return "p-deepseek";
     }
 
     default: {
-      return "var(--p-other)";
+      return "p-other";
     }
   }
 };
 
-const TIER_META: readonly {
+const providerVar = (provider: string): string =>
+  `var(--${providerCssKey(provider)})`;
+
+interface TierPresentation {
   readonly key: FailureTier;
   readonly label: string;
   readonly fillVar: string;
   readonly inkVar: string;
-}[] = [
-  {
+}
+
+const TIER_BY_KEY: Readonly<Record<FailureTier, TierPresentation>> = {
+  clean_pass: {
     key: "clean_pass",
     label: "Clean pass",
     fillVar: "var(--t-clean)",
     inkVar: "var(--t-clean-ink)",
   },
-  {
+  self_healed_friction: {
     key: "self_healed_friction",
     label: "Self-healed",
     fillVar: "var(--t-friction)",
     inkVar: "var(--t-friction-ink)",
   },
-  {
+  hygiene_nudge: {
     key: "hygiene_nudge",
     label: "Hygiene nudge",
     fillVar: "var(--t-nudge)",
     inkVar: "var(--t-nudge-ink)",
   },
-  {
+  broken_deliverable: {
     key: "broken_deliverable",
     label: "Broken / refusal",
     fillVar: "var(--t-broken)",
     inkVar: "var(--t-broken-ink)",
   },
-  {
+  timeout_crash: {
     key: "timeout_crash",
     label: "Timeout / crash",
     fillVar: "var(--t-timeout)",
     inkVar: "var(--t-timeout-ink)",
   },
-];
-
-const TIER_BY_KEY: Readonly<
-  Record<FailureTier, { readonly fillVar: string; readonly inkVar: string }>
-> = {
-  clean_pass: { fillVar: "var(--t-clean)", inkVar: "var(--t-clean-ink)" },
-  self_healed_friction: {
-    fillVar: "var(--t-friction)",
-    inkVar: "var(--t-friction-ink)",
-  },
-  hygiene_nudge: { fillVar: "var(--t-nudge)", inkVar: "var(--t-nudge-ink)" },
-  broken_deliverable: {
-    fillVar: "var(--t-broken)",
-    inkVar: "var(--t-broken-ink)",
-  },
-  timeout_crash: {
-    fillVar: "var(--t-timeout)",
-    inkVar: "var(--t-timeout-ink)",
-  },
 };
 
-const esc = (text: string): string =>
+const TIER_LIST: readonly TierPresentation[] = Object.values(TIER_BY_KEY);
+
+export const escapeMarkup = (text: string): string =>
   text
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+
+const esc = escapeMarkup;
 
 const providerDisplay = (provider: string): string => {
   switch (provider) {
@@ -567,7 +557,19 @@ const renderParetoStepPath = (
   return `<path d="${pathPts.join(" ")}" fill="none" stroke="var(--c-frontier)" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.65"/>`;
 };
 
-const renderParetoScatter = (options: ParetoChartOptions): string => {
+interface ScatterFrame {
+  readonly width: number;
+  readonly plotH: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+  readonly keyTop: number;
+  readonly height: number;
+  readonly plotW: number;
+}
+
+const createScatterFrame = (itemCount: number): ScatterFrame => {
   const width = 760;
   const plotH = 290;
   const left = 68;
@@ -575,8 +577,54 @@ const renderParetoScatter = (options: ParetoChartOptions): string => {
   const top = 114;
   const bottom = top + plotH;
   const keyTop = bottom + 56;
-  const height = keyTop + rankedKeyHeight(options.items.length);
-  const plotW = right - left;
+
+  return {
+    width,
+    plotH,
+    left,
+    right,
+    top,
+    bottom,
+    keyTop,
+    height: keyTop + rankedKeyHeight(itemCount),
+    plotW: right - left,
+  };
+};
+
+const renderHorizontalTick = (
+  frame: ScatterFrame,
+  py: number,
+  label: string
+): readonly [string, string] => [
+  `<line x1="${frame.left}" y1="${py.toFixed(1)}" x2="${frame.right}" y2="${py.toFixed(1)}" stroke="var(--c-grid)" stroke-width="1"/>`,
+  `<text x="${frame.left - 10}" y="${(py + 4).toFixed(1)}" text-anchor="end" fill="var(--c-muted)" font-family="${FONT_MONO}" font-size="12">${label}</text>`,
+];
+
+const renderVerticalTick = (
+  frame: ScatterFrame,
+  px: number,
+  label: string
+): readonly [string, string] => [
+  `<line x1="${px.toFixed(1)}" y1="${frame.top}" x2="${px.toFixed(1)}" y2="${frame.bottom}" stroke="var(--c-grid)" stroke-width="1"/>`,
+  `<text x="${px.toFixed(1)}" y="${frame.bottom + 21}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_MONO}" font-size="12">${label}</text>`,
+];
+
+const renderScatterAxes = (
+  frame: ScatterFrame,
+  xLabel: string,
+  yLabel: string
+): readonly string[] => [
+  `<line x1="${frame.left}" y1="${frame.top}" x2="${frame.left}" y2="${frame.bottom}" stroke="var(--c-axis)" stroke-width="1"/>`,
+  `<line x1="${frame.left}" y1="${frame.bottom}" x2="${frame.right}" y2="${frame.bottom}" stroke="var(--c-axis)" stroke-width="1"/>`,
+  `<text x="${(frame.left + frame.right) / 2}" y="${frame.bottom + 42}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_SANS}" font-size="12.5">${esc(xLabel)}</text>`,
+  `<text x="20" y="${(frame.top + frame.bottom) / 2}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_SANS}" font-size="12.5" transform="rotate(-90 20 ${(frame.top + frame.bottom) / 2})">${esc(yLabel)}</text>`,
+];
+
+const renderParetoScatter = (options: ParetoChartOptions): string => {
+  const frame = createScatterFrame(options.items.length);
+
+  const { width, plotH, left, right, top, bottom, keyTop, height, plotW } =
+    frame;
 
   const xs = options.items.map((item) =>
     Math.max(item.x, options.logX ? 0.05 : 0)
@@ -633,11 +681,7 @@ const renderParetoScatter = (options: ParetoChartOptions): string => {
 
   // Horizontal gridlines and Y ticks.
   for (const yTick of linearTicks(minY, 100, 6)) {
-    const py = scaleY(yTick);
-    parts.push(
-      `<line x1="${left}" y1="${py.toFixed(1)}" x2="${right}" y2="${py.toFixed(1)}" stroke="var(--c-grid)" stroke-width="1"/>`,
-      `<text x="${left - 10}" y="${(py + 4).toFixed(1)}" text-anchor="end" fill="var(--c-muted)" font-family="${FONT_MONO}" font-size="12">${yTick.toFixed(0)}</text>`
-    );
+    parts.push(...renderHorizontalTick(frame, scaleY(yTick), yTick.toFixed(0)));
   }
 
   // Vertical gridlines and X ticks.
@@ -652,19 +696,11 @@ const renderParetoScatter = (options: ParetoChartOptions): string => {
       continue;
     }
 
-    parts.push(
-      `<line x1="${px.toFixed(1)}" y1="${top}" x2="${px.toFixed(1)}" y2="${bottom}" stroke="var(--c-grid)" stroke-width="1"/>`,
-      `<text x="${px.toFixed(1)}" y="${bottom + 21}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_MONO}" font-size="12">${esc(options.formatX(xTick))}</text>`
-    );
+    parts.push(...renderVerticalTick(frame, px, esc(options.formatX(xTick))));
   }
 
   // Axes and directional hints.
-  parts.push(
-    `<line x1="${left}" y1="${top}" x2="${left}" y2="${bottom}" stroke="var(--c-axis)" stroke-width="1"/>`,
-    `<line x1="${left}" y1="${bottom}" x2="${right}" y2="${bottom}" stroke="var(--c-axis)" stroke-width="1"/>`,
-    `<text x="${(left + right) / 2}" y="${bottom + 42}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_SANS}" font-size="12.5">${esc(options.xLabel)}</text>`,
-    `<text x="20" y="${(top + bottom) / 2}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_SANS}" font-size="12.5" transform="rotate(-90 20 ${(top + bottom) / 2})">${esc(options.yLabel)}</text>`
-  );
+  parts.push(...renderScatterAxes(frame, options.xLabel, options.yLabel));
 
   if (minY > 0) {
     parts.push(
@@ -753,15 +789,10 @@ const renderParetoScatter = (options: ParetoChartOptions): string => {
 const renderReviewerCalibration = (
   rows: readonly ModelRoleSummary[]
 ): string => {
-  const width = 760;
-  const plotH = 290;
-  const left = 68;
-  const right = width - 28;
-  const top = 114;
-  const bottom = top + plotH;
-  const keyTop = bottom + 56;
-  const height = keyTop + rankedKeyHeight(rows.length);
-  const plotW = right - left;
+  const frame = createScatterFrame(rows.length);
+
+  const { width, plotH, left, right, top, bottom, keyTop, height, plotW } =
+    frame;
 
   const maxAlarms = Math.max(
     4,
@@ -814,26 +845,21 @@ const renderReviewerCalibration = (
   );
 
   for (const yTick of linearTicks(minRecall, 100, 5)) {
-    const py = scaleY(yTick);
     parts.push(
-      `<line x1="${left}" y1="${py.toFixed(1)}" x2="${right}" y2="${py.toFixed(1)}" stroke="var(--c-grid)" stroke-width="1"/>`,
-      `<text x="${left - 10}" y="${(py + 4).toFixed(1)}" text-anchor="end" fill="var(--c-muted)" font-family="${FONT_MONO}" font-size="12">${yTick.toFixed(0)}%</text>`
+      ...renderHorizontalTick(frame, scaleY(yTick), `${yTick.toFixed(0)}%`)
     );
   }
 
   for (let alarms = 0; alarms <= maxAlarms; alarms += 1) {
-    const px = scaleX(alarms);
-    parts.push(
-      `<line x1="${px.toFixed(1)}" y1="${top}" x2="${px.toFixed(1)}" y2="${bottom}" stroke="var(--c-grid)" stroke-width="1"/>`,
-      `<text x="${px.toFixed(1)}" y="${bottom + 21}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_MONO}" font-size="12">${alarms}</text>`
-    );
+    parts.push(...renderVerticalTick(frame, scaleX(alarms), String(alarms)));
   }
 
   parts.push(
-    `<line x1="${left}" y1="${top}" x2="${left}" y2="${bottom}" stroke="var(--c-axis)" stroke-width="1"/>`,
-    `<line x1="${left}" y1="${bottom}" x2="${right}" y2="${bottom}" stroke="var(--c-axis)" stroke-width="1"/>`,
-    `<text x="${(left + right) / 2}" y="${bottom + 42}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_SANS}" font-size="12.5">Weighted False Alarms (2× P0–P2 + 1× P3 — right is cleaner)</text>`,
-    `<text x="20" y="${(top + bottom) / 2}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_SANS}" font-size="12.5" transform="rotate(-90 20 ${(top + bottom) / 2})">Seeded Defect Recall (%)</text>`
+    ...renderScatterAxes(
+      frame,
+      "Weighted False Alarms (2× P0–P2 + 1× P3 — right is cleaner)",
+      "Seeded Defect Recall (%)"
+    )
   );
 
   const badgeR = 10;
@@ -976,7 +1002,7 @@ const renderFailureTaxonomy = (summary: BenchmarkSummary): string => {
   // Single-row compact legend.
   let legendX = 32;
 
-  for (const tier of TIER_META) {
+  for (const tier of TIER_LIST) {
     parts.push(
       `<rect x="${legendX}" y="79" width="12" height="12" rx="3" fill="${tier.fillVar}"/>`,
       `<text x="${legendX + 17}" y="89.5" fill="var(--c-muted)" font-family="${FONT_SANS}" font-size="12">${esc(tier.label)}</text>`
@@ -1007,7 +1033,7 @@ const renderFailureTaxonomy = (summary: BenchmarkSummary): string => {
 
     let segX = barLeft;
 
-    for (const tier of TIER_META) {
+    for (const tier of TIER_LIST) {
       const count = row.counts[tier.key];
 
       if (count === 0) {
@@ -1281,7 +1307,7 @@ const renderTaskHeatmap = (summary: BenchmarkSummary): string => {
   // Compact legend.
   let legendX = 32;
 
-  for (const tier of TIER_META) {
+  for (const tier of TIER_LIST) {
     parts.push(
       `<rect x="${legendX}" y="79" width="11" height="11" rx="2.5" fill="${tier.fillVar}"/>`,
       `<text x="${legendX + 16}" y="89" fill="var(--c-muted)" font-family="${FONT_SANS}" font-size="11.5">${esc(tier.label)}</text>`
@@ -1381,24 +1407,19 @@ const renderTaskHeatmap = (summary: BenchmarkSummary): string => {
 };
 
 const renderOverheadAndDiff = (summary: BenchmarkSummary): string => {
-  const rows =
+  const sourceRows =
     summary.combinedCoderRows.length > 0
-      ? summary.combinedCoderRows.map((row) => ({
-          model: row.model,
-          provider: row.provider,
-          tokPerS: row.medianTotalTokPerS ?? 0,
-          reasoningShare: row.medianReasoningShare,
-          coldVisibleS: row.coldVisibleS,
-          diffRatio: row.medianDiffRatio ?? 1,
-        }))
-      : summary.coderRows.map((row) => ({
-          model: row.model,
-          provider: row.provider,
-          tokPerS: row.medianTotalTokPerS ?? 0,
-          reasoningShare: row.medianReasoningShare,
-          coldVisibleS: row.coldVisibleS,
-          diffRatio: row.medianDiffRatio ?? 1,
-        }));
+      ? summary.combinedCoderRows
+      : summary.coderRows;
+
+  const rows = sourceRows.map((row) => ({
+    model: row.model,
+    provider: row.provider,
+    tokPerS: row.medianTotalTokPerS ?? 0,
+    reasoningShare: row.medianReasoningShare,
+    coldVisibleS: row.coldVisibleS,
+    diffRatio: row.medianDiffRatio ?? 1,
+  }));
 
   const width = 840;
   const rowH = 38;
@@ -1492,6 +1513,18 @@ const renderOverheadAndDiff = (summary: BenchmarkSummary): string => {
   return parts.join("\n");
 };
 
+const buildParetoChart = (
+  meta: Omit<GeneratedChart, "svg">,
+  options: Omit<ParetoChartOptions, "title" | "subtitle">
+): GeneratedChart => ({
+  ...meta,
+  svg: renderParetoScatter({
+    ...options,
+    title: meta.title,
+    subtitle: meta.subtitle,
+  }),
+});
+
 export const renderBenchmarkCharts = (
   summary: BenchmarkSummary
 ): readonly GeneratedChart[] => {
@@ -1510,23 +1543,25 @@ export const renderBenchmarkCharts = (
       tip: `${displayModelLabel(row.model)} | ACI ${row.aci.toFixed(1)} (Solo ${row.solo.lsas.toFixed(1)}, Pair ${row.pair.lsas.toFixed(1)}) | Pass ${row.passedCount}/${row.totalTrials} | ZSDR ${(100 * row.zsdrRate).toFixed(1)}% | Cost $${row.totalCostUsd.toFixed(2)} | Wall ${Math.round(row.totalWallS)}s`,
     }));
 
-    charts.push({
-      id: "coder-cost-pareto",
-      filename: "coder-cost-pareto.svg",
-      title: "Coder Autonomy vs. Cost Pareto Frontier",
-      subtitle: `ACI (0.6× Solo + 0.4× Pair LSAS, ${trialCount} trials) vs. total suite cost (USD, log scale)`,
-      category: "coder",
-      svg: renderParetoScatter({
-        title: "Coder Autonomy vs. Cost Pareto Frontier",
-        subtitle: `ACI (0.6× Solo + 0.4× Pair LSAS, ${trialCount} trials) vs. total suite cost (USD, log scale)`,
-        xLabel: `Total ${trialCount}-Trial API Cost (USD, log scale)`,
-        yLabel: "Autonomous Coder Index (ACI, 0–100)",
-        logX: true,
-        formatX: (value) =>
-          `$${value < 1 ? value.toFixed(2) : value.toFixed(value % 1 === 0 ? 0 : 1)}`,
-        items: costItems,
-      }),
-    });
+    charts.push(
+      buildParetoChart(
+        {
+          id: "coder-cost-pareto",
+          filename: "coder-cost-pareto.svg",
+          title: "Coder Autonomy vs. Cost Pareto Frontier",
+          subtitle: `ACI (0.6× Solo + 0.4× Pair LSAS, ${trialCount} trials) vs. total suite cost (USD, log scale)`,
+          category: "coder",
+        },
+        {
+          xLabel: `Total ${trialCount}-Trial API Cost (USD, log scale)`,
+          yLabel: "Autonomous Coder Index (ACI, 0–100)",
+          logX: true,
+          formatX: (value) =>
+            `$${value < 1 ? value.toFixed(2) : value.toFixed(value % 1 === 0 ? 0 : 1)}`,
+          items: costItems,
+        }
+      )
+    );
 
     const speedItems: ScatterItem[] = summary.combinedCoderRows.map((row) => ({
       id: row.model,
@@ -1538,22 +1573,24 @@ export const renderBenchmarkCharts = (
       tip: `${displayModelLabel(row.model)} | ACI ${row.aci.toFixed(1)} | Total wall ${(row.totalWallS / 60).toFixed(1)} min (${Math.round(row.totalWallS)}s) | Med wall ${row.medianWallS.toFixed(1)}s | Cost $${row.totalCostUsd.toFixed(2)}`,
     }));
 
-    charts.push({
-      id: "coder-speed-pareto",
-      filename: "coder-speed-pareto.svg",
-      title: "Coder Autonomy vs. Wall-Clock Time Pareto Frontier",
-      subtitle: `ACI (${trialCount} trials) vs. total end-to-end wall-clock time (minutes)`,
-      category: "coder",
-      svg: renderParetoScatter({
-        title: "Coder Autonomy vs. Wall-Clock Time Pareto Frontier",
-        subtitle: `ACI (${trialCount} trials) vs. total end-to-end wall-clock time (minutes)`,
-        xLabel: `Total ${trialCount}-Trial Wall-Clock Time (minutes)`,
-        yLabel: "Autonomous Coder Index (ACI, 0–100)",
-        logX: false,
-        formatX: (value) => `${value.toFixed(0)}m`,
-        items: speedItems,
-      }),
-    });
+    charts.push(
+      buildParetoChart(
+        {
+          id: "coder-speed-pareto",
+          filename: "coder-speed-pareto.svg",
+          title: "Coder Autonomy vs. Wall-Clock Time Pareto Frontier",
+          subtitle: `ACI (${trialCount} trials) vs. total end-to-end wall-clock time (minutes)`,
+          category: "coder",
+        },
+        {
+          xLabel: `Total ${trialCount}-Trial Wall-Clock Time (minutes)`,
+          yLabel: "Autonomous Coder Index (ACI, 0–100)",
+          logX: false,
+          formatX: (value) => `${value.toFixed(0)}m`,
+          items: speedItems,
+        }
+      )
+    );
   } else if (summary.coderRows.length > 0) {
     const costItems: ScatterItem[] = summary.coderRows.map((row) => ({
       id: row.label,
@@ -1565,25 +1602,26 @@ export const renderBenchmarkCharts = (
       tip: `${displayModelLabel(row.model)} | Solo LSAS ${row.lsas.toFixed(1)} | Pass ${row.passedCount}/${row.trials} | ZSDR ${(100 * row.zsdrRate).toFixed(1)}% | Cost $${row.totalCostUsd.toFixed(2)} | Med wall ${row.medianWallS.toFixed(1)}s`,
     }));
 
-    charts.push({
-      id: "coder-cost-pareto",
-      filename: "coder-cost-pareto.svg",
-      title: "Standalone Coder Autonomy vs. Cost Pareto Frontier",
-      subtitle:
-        "Low-Steering Autonomy Score (LSAS) vs. total suite API cost (USD, log scale)",
-      category: "coder",
-      svg: renderParetoScatter({
-        title: "Standalone Coder Autonomy vs. Cost Pareto Frontier",
-        subtitle:
-          "Low-Steering Autonomy Score (LSAS) vs. total suite API cost (USD, log scale)",
-        xLabel: "Total Suite API Cost (USD, log scale)",
-        yLabel: "Low-Steering Autonomy Score (LSAS, 0–100)",
-        logX: true,
-        formatX: (value) =>
-          `$${value < 1 ? value.toFixed(2) : value.toFixed(1)}`,
-        items: costItems,
-      }),
-    });
+    charts.push(
+      buildParetoChart(
+        {
+          id: "coder-cost-pareto",
+          filename: "coder-cost-pareto.svg",
+          title: "Standalone Coder Autonomy vs. Cost Pareto Frontier",
+          subtitle:
+            "Low-Steering Autonomy Score (LSAS) vs. total suite API cost (USD, log scale)",
+          category: "coder",
+        },
+        {
+          xLabel: "Total Suite API Cost (USD, log scale)",
+          yLabel: "Low-Steering Autonomy Score (LSAS, 0–100)",
+          logX: true,
+          formatX: (value) =>
+            `$${value < 1 ? value.toFixed(2) : value.toFixed(1)}`,
+          items: costItems,
+        }
+      )
+    );
   }
 
   if (summary.reviewerRows.length > 0) {
@@ -1602,23 +1640,23 @@ export const renderBenchmarkCharts = (
     );
 
     charts.push(
-      {
-        id: "reviewer-cost-pareto",
-        filename: "reviewer-cost-pareto.svg",
-        title: "Code Reviewer Autonomy vs. Cost Pareto Frontier",
-        subtitle: `Code Reviewer LSAS (${calNote}) vs. suite API cost (USD, log scale)`,
-        category: "reviewer",
-        svg: renderParetoScatter({
+      buildParetoChart(
+        {
+          id: "reviewer-cost-pareto",
+          filename: "reviewer-cost-pareto.svg",
           title: "Code Reviewer Autonomy vs. Cost Pareto Frontier",
           subtitle: `Code Reviewer LSAS (${calNote}) vs. suite API cost (USD, log scale)`,
+          category: "reviewer",
+        },
+        {
           xLabel: "Suite API Cost (USD, log scale)",
           yLabel: "Code Reviewer LSAS (0–100)",
           logX: true,
           formatX: (value) =>
             `$${value < 1 ? value.toFixed(2) : value.toFixed(1)}`,
           items: reviewerCostItems,
-        }),
-      },
+        }
+      ),
       {
         id: "reviewer-calibration",
         filename: "reviewer-calibration.svg",

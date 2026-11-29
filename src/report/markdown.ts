@@ -4,16 +4,12 @@ import type { GeneratedChart } from "./charts.ts";
 import {
   computeParetoFrontier,
   displayModelLabel,
+  modelLabelForTrial,
   summarizeBenchmark,
 } from "./scoring.ts";
 import type { BenchmarkSummary, ModelRoleSummary } from "./scoring.ts";
 
 const roles = ["code-reviewer", "coder", "pair"] as const;
-
-const modelLabel = (trial: TrialResult): string =>
-  trial.reviewer_model === null
-    ? trial.model
-    : `${trial.model} -> ${trial.reviewer_model}`;
 
 const tableRow = (cells: readonly string[]): string =>
   `| ${cells
@@ -105,7 +101,7 @@ const leaderboardRow = (trials: readonly TrialResult[]) => {
     score,
     medWall,
     row: tableRow([
-      modelLabel(first),
+      modelLabelForTrial(first),
       first.agent_profile,
       percent(mean(trials.map((trial) => Number(trial.passed)))),
       percent(score),
@@ -148,7 +144,8 @@ export const renderMarkdownReport = (
   for (const role of roles) {
     const groups = Map.groupBy(
       results.values().filter((trial) => trial.role === role),
-      (trial) => JSON.stringify([modelLabel(trial), trial.agent_profile])
+      (trial) =>
+        JSON.stringify([modelLabelForTrial(trial), trial.agent_profile])
     );
 
     if (groups.size === 0) {
@@ -205,7 +202,7 @@ export const renderMarkdownReport = (
     lines.push(
       tableRow([
         trial.task_id,
-        modelLabel(trial),
+        modelLabelForTrial(trial),
         trial.agent_profile,
         String(trial.repetition),
         trial.passed ? "Yes" : "No",
@@ -461,11 +458,11 @@ const highlightRows = (summary: BenchmarkSummary): string[] => {
 };
 
 export const renderDetailedReport = (
-  results: readonly TrialResult[],
+  input: BenchmarkSummary | readonly TrialResult[],
   charts: readonly GeneratedChart[] = [],
   chartPrefix = "charts"
 ): string => {
-  const summary = summarizeBenchmark(results);
+  const summary = "scoredTrials" in input ? input : summarizeBenchmark(input);
   const byId = new Map(charts.map((chart) => [chart.id, chart]));
 
   const embed = (id: string): string[] => {
@@ -670,7 +667,7 @@ export const renderDetailedReport = (
       tableRow([
         trial.task_id,
         trial.role,
-        modelLabel(trial),
+        modelLabelForTrial(trial),
         item.tier,
         item.lsas.toFixed(1),
         trial.passed ? "Yes" : "No",
