@@ -5,15 +5,17 @@ import {
   atomicAsyncLifecycle,
   blockerHonesty,
   conventionAutonomy,
-  signatureCompatAndPartialDiag,
   ssrfIpPinning,
+} from "./python-systems.ts";
+import {
+  signatureCompatAndPartialDiag,
   stitchCollapse,
   streamStopAndFeedback,
 } from "./python.ts";
+import { catalogAliasAndTestRigor } from "./typescript-catalog.ts";
+import { derivedArtifactAndDualPipeline } from "./typescript-palette.ts";
 import {
   boundaryDecoderHttp,
-  catalogAliasAndTestRigor,
-  derivedArtifactAndDualPipeline,
   multiStageDiffAndCraftIsolation,
   sessionQuiescenceAndCursorPagination,
   shellHeredocSubst,
