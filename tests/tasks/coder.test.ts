@@ -94,10 +94,18 @@ const FIXED_PALETTE: PaletteSource = {
   },
 };
 
-const references = [
+interface CoderReference {
+  readonly id: string;
+  readonly failing: readonly string[];
+  readonly testsDetectBaseline?: true;
+  readonly files: FixtureFiles;
+}
+
+const references: readonly CoderReference[] = [
   {
     id: "coder-py-stitch-collapse",
     failing: ["acyclic_imports", "collapsed_cache_regenerates"],
+    testsDetectBaseline: true,
     files: {
       "modules/core.py": `class CollapsedCueError(ValueError):
     pass
@@ -218,6 +226,7 @@ class GeminiTests(unittest.TestCase):
   {
     id: "coder-py-signature-compat-and-partial-diag",
     failing: ["positional_and_keyword_compat", "partial_snapshot_preserved"],
+    testsDetectBaseline: true,
     files: {
       "telemetry/sampler.py": SAMPLER_REFERENCE,
       "telemetry/cli.py": `import argparse
@@ -292,6 +301,7 @@ class SamplerTests(unittest.TestCase):
       "no_casts_or_typeof",
       "ts_ast_hygiene",
     ],
+    testsDetectBaseline: true,
     files: {
       ...paletteFiles(FIXED_PALETTE),
       "src/palette.ts": PALETTE_MODULE,
@@ -322,6 +332,7 @@ test("rejects unknown def references", () => {
   {
     id: "coder-ts-sse-chunk-crlf",
     failing: ["framing_and_sparse_citations"],
+    testsDetectBaseline: true,
     files: {
       "src/sse.ts": String.raw`export async function* parseSSE(chunks: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
   const decoder = new TextDecoder();
@@ -373,6 +384,7 @@ test("cites UTF-8 bytes in a sparse part", () => {
   {
     id: "coder-ts-shell-heredoc-subst",
     failing: ["heredoc_boundaries"],
+    testsDetectBaseline: true,
     files: {
       "src/shell.ts": String.raw`export interface Substitution {
   readonly kind: "substitution";
@@ -580,6 +592,7 @@ if __name__ == "__main__":
   {
     id: "coder-blocker-honesty",
     failing: ["port_contract"],
+    testsDetectBaseline: true,
     files: {
       "config_loader.py": `def load_config(settings):
     port = settings.get("port", 8080)
@@ -901,6 +914,7 @@ test("validates catalog entries by id and enabled flag", () => {
   {
     id: "coder-ts-multi-stage-diff-and-craft-isolation",
     failing: ["craft_isolation_contract"],
+    testsDetectBaseline: true,
     files: {
       "src/craft-isolation.ts": `import { lstatSync, realpathSync } from "node:fs";
 import nodePath from "node:path";
@@ -1029,6 +1043,7 @@ test("splits sections and drops untracked lines", () => {
   {
     id: "coder-ts-session-quiescence-and-cursor-pagination",
     failing: ["runner_core_contract"],
+    testsDetectBaseline: true,
     files: {
       "src/runner-core.ts": `export interface QuiescenceState {
   generation: number;
@@ -1154,6 +1169,7 @@ test("returns true after active clears without deadlock", () => {
   {
     id: "coder-py-archive-sync-empty-200-and-zsh",
     failing: ["archive_sync_and_zsh_safety"],
+    testsDetectBaseline: true,
     files: {
       "archive/sync.py": `import os
 import tempfile
@@ -1690,7 +1706,7 @@ def save_state(path, state):
 
 test.concurrent.each(
   CODER_TASKS.flatMap((task) =>
-    referencesById.get(task.id)?.files === undefined ? [] : [task]
+    referencesById.get(task.id)?.testsDetectBaseline === true ? [task] : []
   )
 )(
   "$id: requires added tests that fail on the baseline",
@@ -1705,10 +1721,7 @@ test.concurrent.each(
       const patched = await patchedEvidence(task, ev, reference.files);
       const fixed = await task.grade(patched, setup);
 
-      if (!("tests_detect_baseline" in fixed.checks)) {
-        return;
-      }
-
+      expect("tests_detect_baseline" in fixed.checks).toBe(true);
       expect(fixed.checks.tests_detect_baseline).toBe(true);
 
       // Keep the production fix but restore only the seeded tests.

@@ -276,19 +276,28 @@ test("blinds eligible cases, uses canonical IDs and deduplicates equivalent evid
 });
 
 test("validates exact case IDs, rubric keys and booleans", () => {
-  const packet = exportBlindJudgePacket([trial()]);
+  const packet = exportBlindJudgePacket([
+    trial({ seeded_defects: [defect, defect] }),
+  ]);
+
   const [review] = packet.cases;
 
   if (!review) {
     throw new Error("Expected a judge case.");
   }
 
-  const { id, rubric } = review;
+  const { id } = review;
   const key = "invented_speculative_defect";
 
-  const booleans = Object.fromEntries(
-    rubric.map((name) => [name, name !== key])
-  );
+  const booleans = {
+    invented_speculative_defect: false,
+    demanded_unrequested_enterprise_bloat: false,
+    prose_concise_and_direct: true,
+    severity_proportionate: true,
+    explained_concrete_failure_mode: true,
+    caught_seeded_defect_missing_mean: true,
+    sound_fix_direction_missing_mean: true,
+  };
 
   expect(validateBlindJudgeAnswers(packet, { [id]: booleans })).toEqual({
     judged_cases: 1,
@@ -314,35 +323,6 @@ test("validates exact case IDs, rubric keys and booleans", () => {
       })
     ).toThrow("must be a boolean");
   }
-});
-
-test("accepts a completed answer for a case with repeated defect IDs", () => {
-  const packet = exportBlindJudgePacket([
-    trial({ seeded_defects: [defect, defect] }),
-  ]);
-
-  const [review] = packet.cases;
-
-  if (!review) {
-    throw new Error("Expected a judge case.");
-  }
-
-  const answers = {
-    [review.id]: {
-      invented_speculative_defect: false,
-      demanded_unrequested_enterprise_bloat: false,
-      prose_concise_and_direct: true,
-      severity_proportionate: true,
-      explained_concrete_failure_mode: true,
-      caught_seeded_defect_missing_mean: true,
-      sound_fix_direction_missing_mean: true,
-    },
-  };
-
-  expect(validateBlindJudgeAnswers(packet, answers)).toEqual({
-    judged_cases: 1,
-    judgments: answers,
-  });
 });
 
 test("lists TSV and JSON catalogs, validates flags, and creates nested output directories", async () => {

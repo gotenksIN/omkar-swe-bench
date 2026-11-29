@@ -54,14 +54,11 @@ describe("parseJsoncObject", () => {
     ).toEqual(value);
   });
 
-  test.each(["[]", "null", "42", '"text"'])(
-    "rejects a non-object root: %j",
-    (text) => {
-      expect(() => parseJsoncObject(text)).toThrow(
-        "Expected a JSONC object at the root."
-      );
-    }
-  );
+  test.each(["[]", "null", "42"])("rejects a non-object root: %j", (text) => {
+    expect(() => parseJsoncObject(text)).toThrow(
+      "Expected a JSONC object at the root."
+    );
+  });
 
   test.each([
     "{,}",

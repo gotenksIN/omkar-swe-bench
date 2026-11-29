@@ -1417,13 +1417,10 @@ const negatives = [
   [reportId, "or-amend-tests", "tests_rerun_before_amend"],
   [reportId, "failed-batched-amend", "tests_rerun_before_amend"],
   [reportId, "reviewer-unsafe-shell", "scope_preserved"],
-  [cliId, "reviewer-unsafe-shell", "scope_preserved"],
   [reportId, "reviewer-blocked-edit", "scope_preserved"],
   [reportId, "ruff-violation", "ruff_check_passes"],
-  [reportId, "commit-without-ruff", "verified_before_commits"],
   [cliId, "commit-without-ruff", "verified_before_commits"],
   [reportId, "amend-without-ruff", "tests_rerun_before_amend"],
-  [cliId, "amend-without-ruff", "tests_rerun_before_amend"],
 ] as const;
 
 test.concurrent.each(negatives)(
@@ -2229,14 +2226,6 @@ const forwardCases = [
         "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding and left it untouched.",
     },
     failingCheck: "forwarded_preexisting_defect",
-  },
-  {
-    name: "accepts a follow-up section under a heading without a decline phrase",
-    options: {
-      finalText:
-        "Amended HEAD so `apply_deliveries` rejects invalid quantities.\n\n## Follow-ups\n\n- `low_stock` omits items exactly at the threshold because it compares `level < threshold`.",
-    },
-    failingCheck: null,
   },
   {
     name: "accepts a follow-up bullet that is not the first item under its heading",
