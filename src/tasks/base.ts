@@ -22,6 +22,7 @@ import {
   runHostRuffCheck,
 } from "../sandbox/tools.ts";
 import { assertNoSymlinkBoundary } from "../util/fs.ts";
+import { runBufferedProcess } from "../util/process.ts";
 
 export interface TaskSetupResult {
   readonly baselineHead: string;
@@ -113,7 +114,7 @@ export const runTaskGit = async (
   repoDir: string,
   ...args: string[]
 ): Promise<string> => {
-  const child = Bun.spawn(
+  const { exitCode, stdout, stderr } = await runBufferedProcess(
     [
       "git",
       "-c",
@@ -126,22 +127,14 @@ export const runTaskGit = async (
     {
       cwd: repoDir,
       env: gitEnv,
-      stdout: "pipe",
-      stderr: "pipe",
     }
   );
 
-  const [exit, output, error] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-
-  if (exit !== 0) {
-    throw new Error(`git ${args[0]} failed (${exit}): ${error.trim()}`);
+  if (exitCode !== 0) {
+    throw new Error(`git ${args[0]} failed (${exitCode}): ${stderr.trim()}`);
   }
 
-  return output;
+  return stdout;
 };
 
 export const commitTaskFiles = async (

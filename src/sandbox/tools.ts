@@ -12,6 +12,7 @@ import nodePath from "node:path";
 
 import { assertNoSymlinkBoundary, atomicWriteFile } from "../util/fs.ts";
 import { isJsonObject, parseJsonText } from "../util/json.ts";
+import { runBufferedProcess } from "../util/process.ts";
 
 export interface TsCompilerDir {
   readonly sourceDir: string;
@@ -82,18 +83,13 @@ export const runHostRuffCheck = async (
 ): Promise<{ exitCode: number; output: string }> => {
   const ruff = requireGlobalRuff();
 
-  const child = Bun.spawn([ruff, "check", "--no-cache", "."], {
-    cwd: repoDir,
-    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NO_COLOR: "1" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
+  const { exitCode, stdout, stderr } = await runBufferedProcess(
+    [ruff, "check", "--no-cache", "."],
+    {
+      cwd: repoDir,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NO_COLOR: "1" },
+    }
+  );
 
   return { exitCode, output: stdout + stderr };
 };

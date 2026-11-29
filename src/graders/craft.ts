@@ -19,6 +19,8 @@ import {
   isString,
   parseJsonText,
 } from "../util/json.ts";
+import { runBufferedProcess } from "../util/process.ts";
+import type { BufferedProcessResult } from "../util/process.ts";
 
 export interface CraftDiagnostic {
   readonly rule: string;
@@ -84,12 +86,6 @@ interface DiffStats {
   readonly addedLines: number;
   readonly addedProdLines: number;
   readonly touchedLinesByFile: ReadonlyMap<string, ReadonlySet<number>>;
-}
-
-interface HostProcessResult {
-  readonly exitCode: number;
-  readonly stdout: string;
-  readonly stderr: string;
 }
 
 const harnessRoot = nodePath.resolve(import.meta.dir, "../..");
@@ -282,8 +278,8 @@ const runHostProcess = async (
   command: readonly string[],
   cwd: string,
   stdinText?: string
-): Promise<HostProcessResult> => {
-  const proc = Bun.spawn([...command], {
+): Promise<BufferedProcessResult> =>
+  await runBufferedProcess(command, {
     cwd,
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -292,25 +288,14 @@ const runHostProcess = async (
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_TERMINAL_PROMPT: "0",
     },
-    stdin: stdinText === undefined ? "ignore" : new Blob([stdinText]),
-    stdout: "pipe",
-    stderr: "pipe",
+    ...(stdinText === undefined ? null : { stdin: stdinText }),
   });
-
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-
-  return { exitCode, stdout, stderr };
-};
 
 const runSnapshotGit = async (
   repoDir: string,
   args: readonly string[],
   stdinText?: string
-): Promise<HostProcessResult> =>
+): Promise<BufferedProcessResult> =>
   await runHostProcess(
     [
       "git",

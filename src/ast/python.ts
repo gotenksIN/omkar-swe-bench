@@ -1,4 +1,5 @@
 import { parseJsonText } from "../util/json.ts";
+import { collectBufferedProcess } from "../util/process.ts";
 
 export interface MonkeypatchCheckOptions {
   readonly projectModules?: readonly string[];
@@ -273,13 +274,9 @@ const runPythonAst = async (request: PythonAstRequest): Promise<boolean> => {
   }, 15_000);
 
   try {
-    const [exitCode, reply] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
+    const { exitCode, stdout } = await collectBufferedProcess(child);
 
-    return exitCode === 0 && parseJsonText(reply) === true;
+    return exitCode === 0 && parseJsonText(stdout) === true;
   } catch {
     return false;
   } finally {

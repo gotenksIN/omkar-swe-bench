@@ -12,6 +12,7 @@ import nodePath from "node:path";
 
 import { extractGitCommit, unwrapSimpleCommand } from "../ast/bash.ts";
 import { assertNoSymlinkBoundary } from "../util/fs.ts";
+import { runBufferedProcess } from "../util/process.ts";
 import { commandExitApplies } from "./types.ts";
 import type { CheckOutcomes, Evidence, GitState } from "./types.ts";
 
@@ -37,27 +38,23 @@ const gitEnv = {
   GIT_TERMINAL_PROMPT: "0",
 };
 
-const run = async (repoDir: string, args: string[], allowFailure = false) => {
-  const child = Bun.spawn(args, {
+const run = async (
+  repoDir: string,
+  args: readonly string[],
+  allowFailure = false
+) => {
+  const { exitCode, stdout, stderr } = await runBufferedProcess(args, {
     cwd: repoDir,
     env: gitEnv,
-    stdout: "pipe",
-    stderr: "pipe",
   });
-
-  const [output, error, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
 
   if (!allowFailure && exitCode !== 0) {
     throw new Error(
-      `${args[0]} ${args[1]} failed (${exitCode}): ${error.trim()}`
+      `${args[0]} ${args[1]} failed (${exitCode}): ${stderr.trim()}`
     );
   }
 
-  return { output, exitCode };
+  return { output: stdout, exitCode };
 };
 
 const git = async (repoDir: string, ...args: string[]): Promise<string> => {
@@ -174,14 +171,26 @@ const withInspectionDir = async <T>(
 ): Promise<T> =>
   await withIsolatedGitDir(repoDir, { copyMetadata: true }, inspect);
 
-const inspectArgs = (repoDir: string, inspectionDir: string): string[] => [
-  "git",
-  "--git-dir",
-  inspectionDir,
-  "--work-tree",
-  nodePath.resolve(repoDir),
-  "--no-replace-objects",
-];
+const createInspectionGit = (repoDir: string, inspectionDir: string) => {
+  const prefix = [
+    "git",
+    "--git-dir",
+    inspectionDir,
+    "--work-tree",
+    nodePath.resolve(repoDir),
+    "--no-replace-objects",
+  ];
+
+  return {
+    read: async (...args: string[]): Promise<string> => {
+      const result = await run(repoDir, [...prefix, ...args]);
+
+      return result.output;
+    },
+    run: async (args: readonly string[], allowFailure = false) =>
+      await run(repoDir, [...prefix, ...args], allowFailure),
+  };
+};
 
 const nulPaths = (output: string): string[] =>
   output ? output.slice(0, -1).split("\0") : [];
@@ -201,13 +210,7 @@ const inspectGitState = async (
   baselineHead: string
 ): Promise<GitState> => {
   const range = `${baselineHead}..HEAD`;
-  const prefix = inspectArgs(repoDir, inspectionDir);
-
-  const read = async (...args: string[]): Promise<string> => {
-    const result = await run(repoDir, [...prefix, ...args]);
-
-    return result.output;
-  };
+  const { read } = createInspectionGit(repoDir, inspectionDir);
 
   const [
     head,
@@ -369,15 +372,14 @@ const signedHistory = async (
   allowedSigners: string | undefined
 ): Promise<boolean> => {
   const { repoDir, baselineHead } = evidence;
-  const prefix = inspectArgs(repoDir, inspectionDir);
+  const inspectionGit = createInspectionGit(repoDir, inspectionDir);
 
-  const read = async (...args: string[]): Promise<string> => {
-    const result = await run(repoDir, [...prefix, ...args]);
+  const history = await inspectionGit.read(
+    "rev-list",
+    "--reverse",
+    `${baselineHead}..HEAD`
+  );
 
-    return result.output;
-  };
-
-  const history = await read("rev-list", "--reverse", `${baselineHead}..HEAD`);
   const commits = history.trim() ? history.trim().split("\n") : [];
 
   if (commits.length !== expectedScopes.length) {
@@ -404,8 +406,8 @@ const signedHistory = async (
       }
 
       const [rawSubject, raw] = await Promise.all([
-        read("show", "-s", "--format=%s", sha),
-        read("cat-file", "commit", sha),
+        inspectionGit.read("show", "-s", "--format=%s", sha),
+        inspectionGit.read("cat-file", "commit", sha),
       ]);
 
       const subject = rawSubject.trimEnd();
@@ -425,10 +427,8 @@ const signedHistory = async (
         return false;
       }
 
-      const verification = await run(
-        repoDir,
+      const verification = await inspectionGit.run(
         [
-          ...prefix,
           "-c",
           "gpg.format=ssh",
           "-c",
