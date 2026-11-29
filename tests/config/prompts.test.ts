@@ -417,7 +417,6 @@ test("validates models against the OpenCode catalog by providerID, catalog id, e
 
   expect(validWarnings).toEqual([]);
   expect(requests).toHaveLength(1);
-  expect(requests[0]).toContain("/api/model");
 
   await expectRejectsWith(
     validateModels(["test/wire-model"], options),

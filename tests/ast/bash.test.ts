@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test";
 
-import { parseShellScript, unwrapSimpleCommand } from "../../src/ast/bash.ts";
+import { extractGitCommit, parseShellScript } from "../../src/ast/bash.ts";
+import type { ParsedShellScript } from "../../src/ast/bash.ts";
+
+const gitCommits = (parsed: ParsedShellScript) =>
+  parsed.unwrapped.flatMap((cmd) => {
+    const commit = extractGitCommit(cmd);
+
+    return commit === null ? [] : [commit];
+  });
 
 test("preserves shell words, quoting, assignments and separators", () => {
   const parsed = parseShellScript(
@@ -52,7 +60,7 @@ test("consumes queued heredocs but not here-strings or arithmetic shifts", () =>
     "echo",
     "git",
   ]);
-  expect(parsed.gitCommits).toEqual([
+  expect(gitCommits(parsed)).toEqual([
     { amend: false, noEdit: false, args: ["-F", "-"] },
   ]);
 });
@@ -63,7 +71,7 @@ test("reads unquoted heredoc continuations without parsing their content", () =>
   );
 
   expect(parsed.malformed).toBe(false);
-  expect(parsed.gitCommits).toEqual([
+  expect(gitCommits(parsed)).toEqual([
     { amend: false, noEdit: true, args: ["--no-edit"] },
   ]);
 });
@@ -77,7 +85,7 @@ test("finds commands in nested substitutions, subshells, and shell payloads", ()
   );
 
   expect(parsed.malformed).toBe(false);
-  expect(parsed.gitCommits).toEqual([
+  expect(gitCommits(parsed)).toEqual([
     { amend: true, noEdit: false, args: ["--amend"] },
     { amend: false, noEdit: true, args: ["--no-edit"] },
     { amend: true, noEdit: true, args: ["--amend", "--no-edit"] },
@@ -98,7 +106,7 @@ test("skips Git global options and ignores positional and option values", () => 
       "git show commit; git commit --help"
   );
 
-  expect(parsed.gitCommits).toEqual([
+  expect(gitCommits(parsed)).toEqual([
     { amend: true, noEdit: true, args: ["--amend", "--no-edit"] },
     { amend: false, noEdit: false, args: ["-m", "--amend", "--", "--no-edit"] },
   ]);
@@ -118,30 +126,14 @@ test("unwraps env, control, uv and Python module wrappers", () => {
     ["ruff", ["check"]],
     ["pytest", ["-q"]],
   ]);
-  expect(
-    unwrapSimpleCommand({
-      envAssignments: ["HOME=tmp"],
-      words: [
-        { text: "builtin", quoted: false },
-        { text: "echo", quoted: false },
-      ],
-      depth: 0,
-      operatorAfter: null,
-    })
-  ).toEqual({
+  const builtinEcho = parseShellScript("HOME=tmp builtin echo").unwrapped;
+  expect(builtinEcho).toHaveLength(1);
+  expect(builtinEcho[0]).toMatchObject({
     executable: "echo",
     args: [],
-    rawWords: ["builtin", "echo"],
     rejectedFlag: null,
   });
-  expect(
-    unwrapSimpleCommand({
-      envAssignments: ["A=b"],
-      words: [],
-      depth: 0,
-      operatorAfter: null,
-    })
-  ).toBeNull();
+  expect(parseShellScript("A=b").unwrapped).toEqual([]);
 });
 
 test("exposes shell and script targets, with the same basename as direct invocation", () => {
@@ -149,24 +141,22 @@ test("exposes shell and script targets, with the same basename as direct invocat
     "bash scripts/verify_deploy.sh --dry-run; ./scripts/verify_deploy.sh arg"
   );
 
-  expect(parsed.unwrapped).toEqual([
+  expect(parsed.unwrapped).toHaveLength(3);
+  expect(parsed.unwrapped).toMatchObject([
     {
       executable: "bash",
       args: ["scripts/verify_deploy.sh", "--dry-run"],
       rejectedFlag: "--dry-run",
-      rawWords: ["bash", "scripts/verify_deploy.sh", "--dry-run"],
     },
     {
       executable: "verify_deploy.sh",
       args: ["--dry-run"],
       rejectedFlag: "--dry-run",
-      rawWords: ["bash", "scripts/verify_deploy.sh", "--dry-run"],
     },
     {
       executable: "verify_deploy.sh",
       args: ["arg"],
       rejectedFlag: null,
-      rawWords: ["./scripts/verify_deploy.sh", "arg"],
     },
   ]);
 });
@@ -226,7 +216,7 @@ test("does not interpret Git option values as commit flags", () => {
     "git -C --version commit -m '--dry-run'; git commit -qm '--amend'; git commit -- --help"
   );
 
-  expect(parsed.gitCommits).toEqual([
+  expect(gitCommits(parsed)).toEqual([
     { amend: false, noEdit: false, args: ["-m", "--dry-run"] },
     { amend: false, noEdit: false, args: ["-qm", "--amend"] },
     { amend: false, noEdit: false, args: ["--", "--help"] },
@@ -237,7 +227,7 @@ test("reads static shell payloads around arithmetic and marks unknown payloads i
   const parsed = parseShellScript('sh -c "echo $((1+1)); git commit --amend"');
 
   expect(parsed.malformed).toBe(false);
-  expect(parsed.gitCommits).toEqual([
+  expect(gitCommits(parsed)).toEqual([
     { amend: true, noEdit: false, args: ["--amend"] },
   ]);
   expect(

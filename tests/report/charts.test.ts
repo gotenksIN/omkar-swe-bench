@@ -65,17 +65,21 @@ test("generates the full 8-chart SVG suite for multi-phase benchmark summaries",
   ];
 
   const charts = renderBenchmarkCharts(summarizeBenchmark(trials));
+  const ids = charts.map((chart) => chart.id);
 
-  expect(charts.map((chart) => chart.id)).toEqual([
-    "coder-cost-pareto",
-    "coder-speed-pareto",
-    "reviewer-cost-pareto",
-    "reviewer-calibration",
-    "failure-taxonomy",
-    "pair-synergy-matrix",
-    "task-heatmap",
-    "overhead-and-diff",
-  ]);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids.toSorted()).toEqual(
+    [
+      "coder-cost-pareto",
+      "coder-speed-pareto",
+      "reviewer-cost-pareto",
+      "reviewer-calibration",
+      "failure-taxonomy",
+      "pair-synergy-matrix",
+      "task-heatmap",
+      "overhead-and-diff",
+    ].toSorted()
+  );
 
   for (const chart of charts) {
     expect(chart.svg.startsWith("<svg ")).toBe(true);
@@ -90,10 +94,15 @@ test("generates only role-relevant charts for single-phase coder runs", () => {
     summarizeBenchmark([makeChartTrial({ model: "openai/gpt-6.2-sol#medium" })])
   );
 
-  expect(charts.map((chart) => chart.id)).toEqual([
-    "coder-cost-pareto",
-    "failure-taxonomy",
-    "task-heatmap",
-    "overhead-and-diff",
-  ]);
+  const ids = charts.map((chart) => chart.id);
+
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids.toSorted()).toEqual(
+    [
+      "coder-cost-pareto",
+      "failure-taxonomy",
+      "task-heatmap",
+      "overhead-and-diff",
+    ].toSorted()
+  );
 });

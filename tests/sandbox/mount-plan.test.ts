@@ -79,17 +79,78 @@ afterEach(() => {
   rmSync(workspace, { recursive: true, force: true });
 });
 
+const optionValues = (
+  args: readonly string[],
+  flag: string
+): readonly string[] => {
+  const values: string[] = [];
+
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === flag && index + 1 < args.length) {
+      values.push(args[index + 1] ?? "");
+    }
+  }
+
+  return values;
+};
+
+const bindTriples = (
+  args: readonly string[],
+  flag: "--bind" | "--ro-bind"
+): readonly {
+  readonly index: number;
+  readonly source: string;
+  readonly target: string;
+}[] => {
+  const results: {
+    readonly index: number;
+    readonly source: string;
+    readonly target: string;
+  }[] = [];
+
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === flag && index + 2 < args.length) {
+      results.push({
+        index,
+        source: args[index + 1] ?? "",
+        target: args[index + 2] ?? "",
+      });
+    }
+  }
+
+  return results;
+};
+
+const flagArgIndex = (
+  args: readonly string[],
+  flag: string,
+  value: string
+): number => {
+  for (let index = 0; index < args.length - 1; index += 1) {
+    if (args[index] === flag && args[index + 1] === value) {
+      return index;
+    }
+  }
+
+  return -1;
+};
+
 test("orders system mounts, tmpfs masks, the workspace bind, and file-level config overlays", () => {
   const plan = compileMountPlan(input);
 
-  expect(plan.unshareArgs).toEqual([
+  for (const flag of [
     "--unshare-pid",
     "--unshare-ipc",
     "--unshare-uts",
     "--new-session",
     "--die-with-parent",
-  ]);
-  expect(plan.binds[0]).toEqual({
+  ]) {
+    expect(plan.bwrapArgs).toContain(flag);
+  }
+
+  expect(plan.bwrapArgs).not.toContain("--unshare-net");
+
+  expect(plan.binds).toContainEqual({
     source: "/usr",
     target: "/usr",
     readOnly: true,
@@ -113,9 +174,12 @@ test("orders system mounts, tmpfs masks, the workspace bind, and file-level conf
   const configJson = nodePath.join(config, "opencode.json");
   const configJsonc = nodePath.join(config, "opencode.jsonc");
 
-  expect(plan.tmpfsPaths).toEqual(["/tmp", input.hostHome]);
-  expect(plan.bwrapArgs.indexOf("--tmpfs")).toBeLessThan(
-    plan.bwrapArgs.indexOf(input.trialDir)
+  expect(optionValues(plan.bwrapArgs, "--tmpfs")).toEqual([
+    "/tmp",
+    input.hostHome,
+  ]);
+  expect(flagArgIndex(plan.bwrapArgs, "--tmpfs", input.hostHome)).toBeLessThan(
+    flagArgIndex(plan.bwrapArgs, "--bind", input.trialDir)
   );
   expect(plan.binds).toContainEqual({
     source: input.repoDir,
@@ -188,22 +252,40 @@ test("deduplicates resolved extraRoFiles and validates hostToolFiles executable 
     extraRoFiles: [credential, alias],
   });
 
-  const args = plan.bwrapArgs.slice(plan.bwrapArgs.indexOf("--dir"));
+  const hostBin = nodePath.join(input.trialDir, "host-bin");
+  const roBinds = bindTriples(plan.bwrapArgs, "--ro-bind");
 
-  expect(args).toEqual([
+  const credBinds = roBinds.filter(
+    ({ source, target }) => source === credential && target === credential
+  );
+
+  const toolBinds = roBinds.filter(
+    ({ source, target }) =>
+      source === tool && target === nodePath.join(hostBin, "bun")
+  );
+
+  expect(credBinds).toHaveLength(1);
+  expect(toolBinds).toHaveLength(1);
+
+  const credDirIndex = flagArgIndex(
+    plan.bwrapArgs,
     "--dir",
-    nodePath.dirname(credential),
-    "--ro-bind",
-    credential,
-    credential,
-    "--tmpfs",
-    nodePath.join(input.trialDir, "host-bin"),
-    "--ro-bind",
-    tool,
-    nodePath.join(input.trialDir, "host-bin", "bun"),
+    nodePath.dirname(credential)
+  );
+
+  const hostBinTmpfsIndex = flagArgIndex(plan.bwrapArgs, "--tmpfs", hostBin);
+
+  const hostBinRemountIndex = flagArgIndex(
+    plan.bwrapArgs,
     "--remount-ro",
-    nodePath.join(input.trialDir, "host-bin"),
-  ]);
+    hostBin
+  );
+
+  expect(credDirIndex).toBeGreaterThanOrEqual(0);
+  expect(credDirIndex).toBeLessThan(credBinds[0]?.index ?? -1);
+  expect(hostBinTmpfsIndex).toBeGreaterThanOrEqual(0);
+  expect(hostBinTmpfsIndex).toBeLessThan(toolBinds[0]?.index ?? -1);
+  expect(toolBinds[0]?.index ?? -1).toBeLessThan(hostBinRemountIndex);
 
   const expectInvalidHostTool = (invalid: string): void => {
     expect(() =>
@@ -253,7 +335,7 @@ test("binds optional caches before the minimal compiler packages and links them 
     opencodeBinCacheDir: binCache,
   });
 
-  expect(plan.binds.slice(-8).map(({ target }) => target)).toEqual([
+  const cacheTargets = [
     nodePath.join(
       input.trialDir,
       "cache",
@@ -262,13 +344,34 @@ test("binds optional caches before the minimal compiler packages and links them 
       COMMIT_GUARD_PACKAGE
     ),
     nodePath.join(input.trialDir, "cache", "opencode", "bin"),
+  ];
+
+  const compilerTargets = [
     nodePath.join(input.trialDir, "node_modules", "typescript"),
     nodePath.join(input.trialDir, "node_modules", "@typescript"),
     nodePath.join(input.trialDir, "node_modules", "@types"),
     nodePath.join(input.trialDir, "node_modules", "bun-types"),
     nodePath.join(input.trialDir, "node_modules", "undici-types"),
     nodePath.join(input.trialDir, "ts-bin"),
-  ]);
+  ];
+
+  const bindIndexByTarget = new Map(
+    plan.binds.map((bind, index) => [bind.target, { bind, index }])
+  );
+
+  for (const mountTarget of [...cacheTargets, ...compilerTargets]) {
+    expect(bindIndexByTarget.get(mountTarget)?.bind.readOnly).toBe(true);
+  }
+
+  const lastCacheIndex = Math.max(
+    ...cacheTargets.map((t) => bindIndexByTarget.get(t)?.index ?? -1)
+  );
+
+  const firstCompilerIndex = Math.min(
+    ...compilerTargets.map((t) => bindIndexByTarget.get(t)?.index ?? -1)
+  );
+
+  expect(lastCacheIndex).toBeLessThan(firstCompilerIndex);
   expect(
     plan.binds.find(({ source }) => source === pnpmTypescript)?.target
   ).toBe(nodePath.join(input.trialDir, "node_modules", "typescript"));

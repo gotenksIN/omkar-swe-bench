@@ -88,11 +88,13 @@ test("filters providers and rewrites tokens relative to the canonical source and
     google: { settings: { apiKey: "{env:GOOGLE_KEY}" } },
   };
 
-  expect(credentials).toEqual({
-    filteredProviders: providers,
-    extraRoFiles: [relativeFile, homeFile],
-    extraEnvNames: ["API_KEY", "OTHER", "GOOGLE_KEY"],
-  });
+  expect(credentials.filteredProviders).toEqual(providers);
+  expect(credentials.extraRoFiles.toSorted()).toEqual(
+    [relativeFile, homeFile].toSorted()
+  );
+  expect(credentials.extraEnvNames.toSorted()).toEqual(
+    ["API_KEY", "OTHER", "GOOGLE_KEY"].toSorted()
+  );
 
   const configFile = writeProviderConfig(workspace, credentials);
   expect(configFile).toBe(

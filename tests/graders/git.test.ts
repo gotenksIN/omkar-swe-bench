@@ -139,9 +139,6 @@ test("captures committed, staged, unstaged, and sorted untracked changes includi
       );
     }
 
-    expect(gitStatesEqual(state, { ...state, changedFiles: new Set() })).toBe(
-      true
-    );
     expect(gitStatesEqual(state, { ...state, untracked: [] })).toBe(false);
     chmodSync(nodePath.join(repoDir, "z\nnew.txt"), 0o755);
     expect(

@@ -1755,8 +1755,14 @@ test("states the strict typeof ban without the undefined exception", async () =>
           "utf-8"
         );
 
-        expect(agents).toContain("instead of runtime `typeof`.");
-        expect(agents).not.toContain('"undefined"');
+        const typeofParagraph = agents
+          .split(/\n{2,}/u)
+          .find((paragraph) =>
+            paragraph.includes("instead of runtime `typeof`.")
+          );
+
+        expect(typeofParagraph).toBeDefined();
+        expect(typeofParagraph).not.toContain('"undefined"');
       });
     })
   );

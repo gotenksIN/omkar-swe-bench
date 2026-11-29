@@ -24,7 +24,12 @@ import { runTrial } from "../../src/runner/run-trial.ts";
 import type { TrialResult } from "../../src/runner/types.ts";
 import { RunController } from "../../src/sandbox/process.ts";
 import { tasksForPhase } from "../../src/tasks/index.ts";
-import { parseJsonText } from "../../src/util/json.ts";
+import {
+  isJsonArray,
+  isJsonObject,
+  isString,
+  parseJsonText,
+} from "../../src/util/json.ts";
 import { makeTrial } from "../helpers/trial.ts";
 
 const repo = "/tmp/opencode/synthetic-run/trial_a1/repo";
@@ -337,10 +342,19 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
 
     log.mockClear();
     expect(await runCli(["list", "--phase", "pair"])).toBe(0);
-    expect(log.mock.calls[0]?.[0]).toBe(
+
+    const tsvLines = log.mock.calls
+      .map(([line]) => String(line))
+      .join("\n")
+      .trim()
+      .split("\n");
+
+    expect(tsvLines[0]).toBe(
       "ID\tRole\tCategory\tLanguage\tTimeout (s)\tCommit guard"
     );
-    expect(log.mock.calls.length).toBe(tasksForPhase("pair").length + 1);
+    expect(tsvLines.slice(1).map((row) => row.split("\t")[0])).toEqual(
+      tasksForPhase("pair").map(({ id }) => id)
+    );
 
     expect(await runCli(["run", "--workers", "0"])).toBe(1);
     expect(await runCli(["run", "--timeout-scale", "-1"])).toBe(1);
@@ -361,24 +375,29 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
     const answers = path.join(directory, "answers.json");
     const judged = path.join(directory, "nested", "judged", "judgments.json");
     const baseline = trial();
-    const expectedId = exportBlindJudgePacket([baseline]).cases[0]?.id;
-
-    if (expectedId === undefined || expectedId.length === 0) {
-      throw new Error("Expected a judge case ID.");
-    }
 
     writeResultsJson(input, [baseline]);
     expect(readResultsJson(input)).toEqual([baseline]);
     expect(await runCli(["judge", "--input", input, "--out", packet])).toBe(0);
     const exported = parseJsonText(readFileSync(packet, "utf-8"));
+
+    const firstCase =
+      isJsonObject(exported) && isJsonArray(exported.cases)
+        ? exported.cases[0]
+        : undefined;
+
+    const judgeCaseId =
+      isJsonObject(firstCase) && isString(firstCase.id) ? firstCase.id : "";
+
+    expect(judgeCaseId).toMatch(/^[a-f0-9]{64}$/u);
     expect(exported).toHaveProperty(
-      `answers.${expectedId}.prose_concise_and_direct`,
+      `answers.${judgeCaseId}.prose_concise_and_direct`,
       null
     );
     writeFileSync(
       answers,
       JSON.stringify({
-        [expectedId]: {
+        [judgeCaseId]: {
           invented_speculative_defect: false,
           demanded_unrequested_enterprise_bloat: false,
           prose_concise_and_direct: true,
@@ -649,13 +668,18 @@ test("caps concurrent workers per provider at 2 by default while utilizing all 4
 
   const active = new Map<string, number>();
   const peak = new Map<string, number>();
+  const activeGoogle = new Set<string>();
+  let totalActive = 0;
+  let peakTotal = 0;
+  let googleStarts = 0;
 
   const gates = new Map<
     string,
     ReturnType<typeof Promise.withResolvers<undefined>>
   >();
 
-  const started: string[] = [];
+  const fullCapacity = Promise.withResolvers<undefined>();
+  const replacementStarted = Promise.withResolvers<undefined>();
 
   for (const { model } of jobs) {
     gates.set(model, Promise.withResolvers<undefined>());
@@ -668,27 +692,52 @@ test("caps concurrent workers per provider at 2 by default while utilizing all 4
       const count = (active.get(provider) ?? 0) + 1;
       active.set(provider, count);
       peak.set(provider, Math.max(peak.get(provider) ?? 0, count));
-      started.push(model);
+      totalActive += 1;
+      peakTotal = Math.max(peakTotal, totalActive);
+
+      if (provider === "google") {
+        activeGoogle.add(model);
+        googleStarts += 1;
+
+        if (googleStarts === 3) {
+          replacementStarted.resolve(undefined);
+        }
+      }
+
+      if (
+        active.get("google") === 2 &&
+        active.get("openai") === 2 &&
+        totalActive === 4
+      ) {
+        fullCapacity.resolve(undefined);
+      }
 
       await gates.get(model)?.promise;
 
       active.set(provider, (active.get(provider) ?? 1) - 1);
+      activeGoogle.delete(model);
+      totalActive -= 1;
 
       return trial({ model });
     },
     { signal: new AbortController().signal }
   );
 
-  expect(started).toEqual(["google/a", "google/b", "openai/a", "openai/b"]);
-  gates.get("google/a")?.resolve(undefined);
-  await Bun.sleep(10);
-  expect(started).toEqual([
-    "google/a",
-    "google/b",
-    "openai/a",
-    "openai/b",
-    "google/c",
-  ]);
+  await fullCapacity.promise;
+  expect(active.get("google")).toBe(2);
+  expect(active.get("openai")).toBe(2);
+  expect(totalActive).toBe(4);
+
+  const [firstActiveGoogle] = activeGoogle;
+
+  if (firstActiveGoogle === undefined) {
+    throw new Error("Expected an active Google job.");
+  }
+
+  gates.get(firstActiveGoogle)?.resolve(undefined);
+  await replacementStarted.promise;
+  expect(active.get("google")).toBe(2);
+  expect(totalActive).toBe(4);
 
   for (const gate of gates.values()) {
     gate.resolve(undefined);
@@ -698,6 +747,7 @@ test("caps concurrent workers per provider at 2 by default while utilizing all 4
 
   expect(peak.get("google")).toBe(2);
   expect(peak.get("openai")).toBe(2);
+  expect(peakTotal).toBe(4);
   expect(results.map(({ model }) => model)).toEqual([
     "google/a",
     "google/b",

@@ -10,26 +10,33 @@ import type { TrialResult } from "../../src/runner/types.ts";
 import { makeTrial } from "../helpers/trial.ts";
 
 test("zeros LSAS on timeouts, crashes, and partial runs even when negative checks pass", () => {
-  const timedOut = scoreTrial(
-    makeTrial({
-      role: "code-reviewer",
-      timed_out: true,
-      exit_code: 124,
-      passed: false,
-      score: 0.6,
-      checks: {
-        precision_no_false_alarms: true,
-        exclusion_respected: true,
-        read_only_clean_repo: true,
-        bounce_correctness: false,
-        caught_defect: false,
-      },
-    })
-  );
+  const baseChecks = {
+    precision_no_false_alarms: true,
+    exclusion_respected: true,
+    read_only_clean_repo: true,
+    bounce_correctness: false,
+    caught_defect: false,
+  };
 
-  expect(timedOut.lsas).toBe(0);
-  expect(timedOut.zsdr).toBe(false);
-  expect(timedOut.tier).toBe("timeout_crash");
+  for (const failureMode of [
+    { timed_out: true, exit_code: 0, partial: false },
+    { timed_out: false, exit_code: 1, partial: false },
+    { timed_out: false, exit_code: 0, partial: true },
+  ] as const) {
+    const scored = scoreTrial(
+      makeTrial({
+        role: "code-reviewer",
+        ...failureMode,
+        passed: false,
+        score: 0.6,
+        checks: baseChecks,
+      })
+    );
+
+    expect(scored.lsas).toBe(0);
+    expect(scored.zsdr).toBe(false);
+    expect(scored.tier).toBe("timeout_crash");
+  }
 });
 
 test("distinguishes Tier A broken deliverable, Tier B hygiene nudge, and Tier C self-healed friction", () => {

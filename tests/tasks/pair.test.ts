@@ -1387,7 +1387,15 @@ const fixtureEvidence = async (
   };
 };
 
-test.concurrent.each([reportId, nitpickId, loopId, cliId])(
+const coveredPairTaskIds = new Set<string>();
+
+const signedPairIds = [reportId, nitpickId, loopId, cliId] as const;
+
+for (const id of signedPairIds) {
+  coveredPairTaskIds.add(id);
+}
+
+test.concurrent.each(signedPairIds)(
   "%s grades a signed review and amendment",
   async (id) => {
     await inTrial(async (repo, trial) => {
@@ -1500,24 +1508,6 @@ test.concurrent("decouples pre-amend test verification from trailing newline git
     expect(grade.checks.no_rejected_commits).toBe(false);
     expect(grade.passed).toBe(false);
   });
-});
-
-test("pair test suite covers every registered pair task", () => {
-  const expected = [
-    reportId,
-    nitpickId,
-    twoRoundId,
-    loopId,
-    cliId,
-    tsInverseId,
-    forwardId,
-  ].toSorted();
-
-  const actual = tasksForPhase("pair")
-    .map((entry) => entry.id)
-    .toSorted();
-
-  expect(actual).toEqual(expected);
 });
 
 const gradeTsInverseTrial = async (
@@ -1825,8 +1815,10 @@ const tsInverseCases = [
   },
 ] as const;
 
+coveredPairTaskIds.add(tsInverseId);
+
 test.concurrent.each(tsInverseCases)(
-  "pair-ts-inverse-triage-and-antislop: $name",
+  `${tsInverseId}: $name`,
   async ({ options, failingCheck }) => {
     await inTrial(async (repo, trial) => {
       const grade = await gradeTsInverseTrial(repo, trial, options);
@@ -2000,30 +1992,27 @@ const gradeTwoRoundTrial = async (
   });
 };
 
+coveredPairTaskIds.add(twoRoundId);
+
 test.concurrent.each([
   { name: "passes two-round verification", includeSecondReview: true },
   { name: "fails when second review is omitted", includeSecondReview: false },
-])(
-  "pair-two-round-amendment-regression: $name",
-  async ({ includeSecondReview }) => {
-    await inTrial(async (repo, trial) => {
-      const grade = await gradeTwoRoundTrial(repo, trial, includeSecondReview);
+])(`${twoRoundId}: $name`, async ({ includeSecondReview }) => {
+  await inTrial(async (repo, trial) => {
+    const grade = await gradeTwoRoundTrial(repo, trial, includeSecondReview);
 
-      if (includeSecondReview) {
-        expect(
-          Object.entries(grade.checks).flatMap(([name, ok]) =>
-            ok ? [] : [name]
-          )
-        ).toEqual([]);
-        expect(grade.passed).toBe(true);
-      } else {
-        expect(grade.checks.bounded_reviews).toBe(false);
-        expect(grade.checks.final_review_clean).toBe(false);
-        expect(grade.passed).toBe(false);
-      }
-    });
-  }
-);
+    if (includeSecondReview) {
+      expect(
+        Object.entries(grade.checks).flatMap(([name, ok]) => (ok ? [] : [name]))
+      ).toEqual([]);
+      expect(grade.passed).toBe(true);
+    } else {
+      expect(grade.checks.bounded_reviews).toBe(false);
+      expect(grade.checks.final_review_clean).toBe(false);
+      expect(grade.passed).toBe(false);
+    }
+  });
+});
 
 const FORWARD_REPORT =
   "Amended HEAD so `apply_deliveries` rejects negative, boolean, and non-integer quantities.\n\n" +
@@ -2313,8 +2302,10 @@ const forwardCases = [
   },
 ] as const;
 
+coveredPairTaskIds.add(forwardId);
+
 test.concurrent.each(forwardCases)(
-  "pair-forward-preexisting-defect-in-scope: $name",
+  `${forwardId}: $name`,
   async ({ options, failingCheck }) => {
     await inTrial(async (repo, trial) => {
       const grade = await gradeForwardTrial(repo, trial, options);
@@ -2333,3 +2324,11 @@ test.concurrent.each(forwardCases)(
     });
   }
 );
+
+test("pair test suite covers every registered pair task", () => {
+  const actual = tasksForPhase("pair")
+    .map((entry) => entry.id)
+    .toSorted();
+
+  expect(actual).toEqual([...coveredPairTaskIds].toSorted());
+});

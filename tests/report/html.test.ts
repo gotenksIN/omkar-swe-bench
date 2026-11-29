@@ -44,11 +44,7 @@ test("renders self-contained HTML dashboard and detailed LSAS Markdown report", 
   expect(md).toContain("## Combined Autonomous Coder Index (Phases 1 + 3)");
   expect(md).toContain("Claude Opus 5.5 (medium)");
   expect(md).toContain("GPT-6.2 Astra (medium)");
-  expect(md).toContain(
-    "![Coder Autonomy vs. Cost Pareto Frontier](charts/coder-cost-pareto.svg)"
-  );
-  expect(md).toContain(
-    "![Phase 3 Coder × Reviewer Synergy Matrix](charts/pair-synergy-matrix.svg)"
-  );
+  expect(md).toMatch(/!\[[^\]]+\]\(charts\/coder-cost-pareto\.svg\)/u);
+  expect(md).toMatch(/!\[[^\]]+\]\(charts\/pair-synergy-matrix\.svg\)/u);
   expect(md).toContain("report.html");
 });

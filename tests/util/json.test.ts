@@ -115,34 +115,18 @@ describe("JSON predicates", () => {
   });
 
   test("distinguishes objects from arrays and rejects invalid contents", () => {
-    const data = [
-      null,
-      [],
-      [1],
-      [undefined],
-      {},
-      { x: null },
-      { x: undefined },
-    ];
-
-    expect(data.map(isJsonObject)).toEqual([
-      false,
-      false,
-      false,
-      false,
-      true,
-      true,
-      false,
-    ]);
-    expect(data.map(isJsonArray)).toEqual([
-      false,
-      true,
-      true,
-      false,
-      false,
-      false,
-      false,
-    ]);
+    expect(isJsonObject(null)).toBe(false);
+    expect(isJsonArray(null)).toBe(false);
+    expect(isJsonObject([])).toBe(false);
+    expect(isJsonObject([1])).toBe(false);
+    expect(isJsonArray([])).toBe(true);
+    expect(isJsonArray([1])).toBe(true);
+    expect(isJsonArray([undefined])).toBe(false);
+    expect(isJsonObject({})).toBe(true);
+    expect(isJsonObject({ x: null })).toBe(true);
+    expect(isJsonObject({ x: undefined })).toBe(false);
+    expect(isJsonArray({})).toBe(false);
+    expect(isJsonArray({ x: null })).toBe(false);
   });
 
   test("rejects cycles but accepts repeated references", () => {

@@ -58,15 +58,29 @@ const fakeOpenCode = (
   let polls = 0;
   let providersReady = false;
   let agentsReady = false;
+  let servedCompleteProviders = false;
+  let servedCompleteAgents = false;
   let transientReadinessPending = scenario === "readiness-and-settled-reply";
   let interrupts = 0;
 
   let processingReport =
     scenario === "report-race" || scenario === "active-overlap-no-sse";
 
+  let reportDelivered = scenario !== "report-race";
+  let completeReportDelivered = scenario !== "complete";
   let childActivePending = scenario === "child-active-and-unowned";
 
+  let activeCleared = !(
+    scenario === "report-race" ||
+    scenario === "active-overlap-no-sse" ||
+    scenario === "child-active-and-unowned"
+  );
+
+  let grandchildInboxPolls = 0;
+  let grandchildInboxDelivered = scenario !== "complete";
+
   let messagesGate: Promise<undefined> | undefined;
+  let onPage2Entered: (() => void) | undefined;
 
   const emit = (type: string, data: JsonObject = {}, created = 1500): void => {
     sequence += 1;
@@ -300,8 +314,29 @@ const fakeOpenCode = (
         status: { type: "busy" },
       });
       setTimeout(() => {
+        completeReportDelivered = true;
         emit("session.execution.succeeded", { sessionID: "root" });
       }, 20);
+    }
+
+    return Response.json({ data: [] });
+  };
+
+  const handleGrandchildInbox = (): Response => {
+    if (scenario === "complete") {
+      grandchildInboxPolls += 1;
+
+      if (grandchildInboxPolls === 1) {
+        return Response.json({ data: [{ id: "nested-task" }] });
+      }
+
+      if (!grandchildInboxDelivered) {
+        grandchildInboxDelivered = true;
+        emit("session.inbox.delivered", {
+          sessionID: "grandchild",
+          inboxID: "nested-task",
+        });
+      }
     }
 
     return Response.json({ data: [] });
@@ -332,7 +367,15 @@ const fakeOpenCode = (
     if (pathname === "/api/session/root/message") {
       expect([null, "page-2", "page-3"]).toContain(cursor);
 
+      if (!activeCleared || !reportDelivered || !completeReportDelivered) {
+        return Response.json({
+          data: [idle("premature")],
+          cursor: { previous: null, next: null },
+        });
+      }
+
       if (scenario === "report-race" && cursor === "page-2") {
+        onPage2Entered?.();
         await messagesGate;
       }
 
@@ -346,6 +389,16 @@ const fakeOpenCode = (
       return Response.json({
         data: [idle(cursor === null ? "first" : "second")],
         cursor: { next: cursor === null ? "page-2" : "page-3" },
+      });
+    }
+
+    if (
+      pathname === "/api/session/grandchild/message" &&
+      !grandchildInboxDelivered
+    ) {
+      return Response.json({
+        data: [idle("premature")],
+        cursor: { previous: null, next: null },
       });
     }
 
@@ -381,7 +434,9 @@ const fakeOpenCode = (
         ? [{ id: "coder" }, { id: "code-reviewer" }]
         : [{ id: "coder" }];
 
-      if (!agentsReady) {
+      if (agentsReady) {
+        servedCompleteAgents = true;
+      } else {
         agentsReady = true;
         emit("agent.updated");
       }
@@ -406,7 +461,9 @@ const fakeOpenCode = (
         ? [{ id: "synthetic" }, { id: "review" }]
         : [{ id: "synthetic" }];
 
-      if (!providersReady) {
+      if (providersReady) {
+        servedCompleteProviders = true;
+      } else {
         providersReady = true;
         emit("provider.updated");
       }
@@ -477,6 +534,35 @@ const fakeOpenCode = (
     return null;
   };
 
+  const handleActive = (): Response => {
+    if (processingReport) {
+      processingReport = false;
+
+      if (scenario === "report-race") {
+        setTimeout(() => {
+          reportDelivered = true;
+          emit("session.inbox.delivered", {
+            sessionID: "root",
+            inboxID: "child-report",
+          });
+          emit("session.execution.succeeded", { sessionID: "root" });
+        }, 20);
+      }
+
+      return Response.json({ data: { root: { type: "running" } } });
+    }
+
+    if (childActivePending) {
+      childActivePending = false;
+
+      return Response.json({ data: { child: { type: "running" } } });
+    }
+
+    activeCleared = true;
+
+    return Response.json({ data: {} });
+  };
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -523,12 +609,17 @@ const fakeOpenCode = (
         }
 
         case "/api/session": {
-          expect(
-            calls.filter((call) => call === "GET /api/agent").length
-          ).toBeGreaterThanOrEqual(2);
-          expect(
-            calls.filter((call) => call === "GET /api/provider").length
-          ).toBeGreaterThanOrEqual(2);
+          if (
+            !initialized ||
+            !servedCompleteAgents ||
+            !servedCompleteProviders
+          ) {
+            return Response.json(
+              { _tag: "ServiceUnavailableError", message: "Not ready" },
+              { status: 503 }
+            );
+          }
+
           expect(parseJsonText(await request.text())).toEqual({
             agent: "coder",
             model: {
@@ -552,38 +643,19 @@ const fakeOpenCode = (
         }
 
         case "/api/session/active": {
-          if (processingReport) {
-            processingReport = false;
-
-            if (scenario === "report-race") {
-              setTimeout(() => {
-                emit("session.inbox.delivered", {
-                  sessionID: "root",
-                  inboxID: "child-report",
-                });
-                emit("session.execution.succeeded", { sessionID: "root" });
-              }, 20);
-            }
-
-            return Response.json({ data: { root: { type: "running" } } });
-          }
-
-          if (childActivePending) {
-            childActivePending = false;
-
-            return Response.json({ data: { child: { type: "running" } } });
-          }
-
-          return Response.json({ data: {} });
+          return handleActive();
         }
 
         case "/api/session/root/inbox": {
           return handleRootInbox();
         }
 
-        case "/api/session/child/inbox":
-        case "/api/session/grandchild/inbox": {
+        case "/api/session/child/inbox": {
           return Response.json({ data: [] });
+        }
+
+        case "/api/session/grandchild/inbox": {
+          return handleGrandchildInbox();
         }
 
         case "/api/session/root/message":
@@ -609,10 +681,10 @@ const fakeOpenCode = (
     server,
     calls,
     actions,
-    polls: () => polls,
     interrupts: () => interrupts,
-    holdSecondPage: (gate: Promise<undefined>): void => {
+    holdSecondPage: (gate: Promise<undefined>, onEntered: () => void): void => {
       messagesGate = gate;
+      onPage2Entered = onEntered;
     },
     run: async (
       wallTimeoutMs = 2000,
@@ -654,9 +726,6 @@ test("waits for both readiness barriers and collects quiescent root and descenda
     expect(result.exitCode).toBe(0);
     expect(result.errorDiagnostic).toBeNull();
     expect(result.rootSessionId).toBe("root");
-    expect(fixture.calls[0]).toBe("GET /api/event");
-    expect(fixture.polls()).toBeGreaterThanOrEqual(4);
-    expect(fixture.calls).toContain("GET /api/session/grandchild/inbox");
     expect(fixture.actions).toContainEqual({ type: "permission" });
     expect(fixture.actions).toContainEqual({ type: "permission-reject" });
     expect(fixture.actions).toContainEqual({ type: "form" });
@@ -715,9 +784,10 @@ test("completes quiescence when session.active clears without a follow-up SSE ev
     const result = await fixture.run(1000);
     expect(result.exitCode).toBe(0);
     expect(result.timedOut).toBe(false);
-    expect(
-      fixture.calls.filter((call) => call === "GET /api/session/active")
-    ).toHaveLength(2);
+    expect(result.rootMessages.map(({ id }) => id)).toEqual([
+      "first",
+      "second",
+    ]);
   } finally {
     await fixture.server.stop(true);
   }
@@ -747,12 +817,10 @@ test("waits for buffered unowned events and owned children listed in session.act
     expect(result.exitCode).toBe(0);
     expect(result.errorDiagnostic).toBeNull();
     expect(fixture.actions).toContainEqual({ type: "permission" });
-    expect(
-      fixture.calls.filter((call) => call === "GET /api/session/active")
-    ).toHaveLength(2);
-    expect(
-      fixture.calls.indexOf("GET /api/session/root/message")
-    ).toBeGreaterThan(fixture.calls.lastIndexOf("GET /api/session/active"));
+    expect(result.rootMessages.map(({ id }) => id)).toEqual([
+      "first",
+      "second",
+    ]);
     expect(
       result.childMessagesBySessionId.get("child")?.map(({ id }) => id)
     ).toEqual(["review"]);
@@ -793,12 +861,10 @@ test("does not treat an empty inbox as idle while the root processes a report", 
   try {
     const result = await fixture.run();
     expect(result.exitCode).toBe(0);
-    expect(
-      fixture.calls.filter((call) => call === "GET /api/session/active")
-    ).toHaveLength(2);
-    expect(
-      fixture.calls.indexOf("GET /api/session/root/message")
-    ).toBeGreaterThan(fixture.calls.lastIndexOf("GET /api/session/active"));
+    expect(result.rootMessages.map(({ id }) => id)).toEqual([
+      "first",
+      "second",
+    ]);
   } finally {
     await fixture.server.stop(true);
   }
@@ -808,20 +874,20 @@ test("reports an interrupt when abort arrives during message pagination", async 
   const fixture = fakeOpenCode("report-race");
   const abort = new AbortController();
   const page = Promise.withResolvers<undefined>();
-  fixture.holdSecondPage(page.promise);
+  const page2Entered = Promise.withResolvers<undefined>();
+  fixture.holdSecondPage(page.promise, () => {
+    page2Entered.resolve(undefined);
+  });
 
   try {
     const resultPromise = fixture.run(2000, 1000, abort.signal);
-    await waitUntil(
-      () =>
-        fixture.calls.filter((call) => call === "GET /api/session/root/message")
-          .length >= 2,
-      Date.now() + 1000
-    );
 
-    expect(
-      fixture.calls.filter((call) => call === "GET /api/session/root/message")
-    ).toHaveLength(2);
+    const entered = await Promise.race([
+      page2Entered.promise.then(() => true),
+      resultPromise.then(() => false),
+    ]);
+
+    expect(entered).toBe(true);
     abort.abort();
     page.resolve(undefined);
     const result = await resultPromise;

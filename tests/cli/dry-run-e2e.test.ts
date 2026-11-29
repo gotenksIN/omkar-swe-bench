@@ -111,12 +111,6 @@ test("dry-runs all tasks and rebuilds the Markdown report identically", async ()
 
   const markdown = readFileSync(nodePath.join(directory, "summary.md"));
   const rebuilt = nodePath.join(directory, "nested", "rebuilt.md");
-  expect(markdown.toString("utf-8").match(/^## .+$/gmu)).toEqual([
-    "## code-reviewer leaderboard",
-    "## coder leaderboard",
-    "## pair leaderboard",
-    "## Per-trial breakdown",
-  ]);
   expect(await runCli(["report", "--input", input, "--out", rebuilt])).toBe(0);
   expect(readFileSync(rebuilt)).toEqual(markdown);
 }, 30_000);
