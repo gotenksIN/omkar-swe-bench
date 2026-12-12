@@ -88,6 +88,11 @@ test("joins REST text content, records shell errors, and places nested calls in 
                   input: { command: "capture-baseline" },
                 },
                 {
+                  tool: "shell",
+                  status: "interrupted",
+                  input: { command: "bun test" },
+                },
+                {
                   tool: "execute",
                   status: "completed",
                   metadata: {
@@ -142,39 +147,40 @@ test("joins REST text content, records shell errors, and places nested calls in 
     [0, "execute", "completed"],
     [1, "commit_context", "completed"],
     [2, "shell", "completed"],
-    [3, "execute", "completed"],
-    [4, "read", "completed"],
-    [5, "shell", "completed"],
-    [6, "shell", "error"],
+    [3, "shell", "interrupted"],
+    [4, "execute", "completed"],
+    [5, "read", "completed"],
+    [6, "shell", "completed"],
     [7, "shell", "error"],
-    [8, "shell", "running"],
-    [9, "read", "pending"],
+    [8, "shell", "error"],
+    [9, "shell", "running"],
+    [10, "read", "pending"],
   ]);
   expect(
     trace.tools.every(
       ({ sessionId, isSubagent }) => sessionId === "child" && isSubagent
     )
   ).toBe(true);
-  expect(trace.tools[6]).toMatchObject({
+  expect(trace.tools[7]).toMatchObject({
     errorText: "Missing fixtures/prod.json",
     textOutput: "",
   });
   expect(trace.shellRuns).toMatchObject([
     { index: 2, exitCode: null, output: "" },
     {
-      index: 5,
+      index: 6,
       exitCode: 0,
       output: "All checks passed.",
       parsed: { unwrapped: [{ executable: "ruff", args: ["check", "."] }] },
     },
     {
-      index: 6,
+      index: 7,
       exitCode: 8,
       status: "error",
       output: "Missing fixtures/prod.json",
       workdir: "/tmp/opencode/repo",
     },
-    { index: 7, exitCode: 1, status: "error", output: "Test output" },
+    { index: 8, exitCode: 1, status: "error", output: "Test output" },
   ]);
   expect(trace.finalText).toBe("Final\nanswer");
   expect(trace.transcriptText).toBe("First message\nFinal\nanswer");

@@ -79,7 +79,8 @@ const nestedTool = (call: JsonObject): ToolDetails | null => {
     (status !== "pending" &&
       status !== "running" &&
       status !== "completed" &&
-      status !== "error")
+      status !== "error" &&
+      status !== "interrupted")
   ) {
     return null;
   }

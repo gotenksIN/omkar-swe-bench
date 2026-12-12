@@ -51,7 +51,12 @@ export interface ToolTraceEntry {
   readonly sessionId: string;
   readonly isSubagent: boolean;
   readonly tool: string;
-  readonly status: "pending" | "running" | "completed" | "error";
+  readonly status:
+    | "pending"
+    | "running"
+    | "completed"
+    | "error"
+    | "interrupted";
   readonly input: JsonObject;
   readonly textOutput: string;
   readonly errorText: string | null;
