@@ -36,6 +36,7 @@ import {
   exportCoderDiffJudgePacket,
   validateBlindJudgeAnswers,
 } from "./judge/blind.ts";
+import { evaluateAblation, renderAblationMarkdown } from "./report/ablation.ts";
 import { renderBenchmarkCharts } from "./report/charts.ts";
 import { renderCraftMarkdown } from "./report/craft.ts";
 import { renderHtmlReport } from "./report/html.ts";
@@ -46,6 +47,7 @@ import {
 import { readResultsJson, writeResultsJson } from "./report/results-io.ts";
 import { formatModelPairLabel, summarizeBenchmark } from "./report/scoring.ts";
 import { runPool, scheduleTrials } from "./runner/pool.ts";
+import type { TrialCondition } from "./runner/pool.ts";
 import { runTrial, validateTrialCatalog } from "./runner/run-trial.ts";
 import { jobModelSpecs, jobProviderIds } from "./runner/types.ts";
 import type { RunConfig, TrialJob, TrialResult } from "./runner/types.ts";
@@ -92,13 +94,13 @@ const scalarValueFlags = new Set([
   "--api-retries",
   "--sandbox",
   "--providers-file",
-  "--agents-file",
   "--out",
   "--out-dir",
   "--workspace-root",
   "--timeout-scale",
   "--answers",
   "--target",
+  "--prune-min-delta",
 ]);
 
 const globalBooleanFlags = new Set(["--help", "-h", "--version", "-v"]);
@@ -128,6 +130,7 @@ const repeatableValueFlags = new Set([
   "--task",
   "--coder-model",
   "--reviewer-model",
+  "--agents-file",
 ]);
 
 const isOptionToken = (token: string): boolean =>
@@ -465,6 +468,91 @@ const validateRunPrerequisites = (
   }
 };
 
+const parseAgentConditions = (
+  specs: readonly string[]
+): readonly TrialCondition[] | undefined => {
+  if (specs.length === 0) {
+    return undefined;
+  }
+
+  const seenLabels = new Set<string>();
+
+  return specs.map((raw): TrialCondition => {
+    const eq = raw.indexOf("=");
+    let condition: TrialCondition;
+
+    if (eq > 0) {
+      const label = raw.slice(0, eq).trim();
+      const target = raw.slice(eq + 1).trim();
+
+      if (label.length === 0 || target.length === 0) {
+        throw new Error(`Invalid --agents-file condition: ${raw}`);
+      }
+
+      condition =
+        target === "neutral"
+          ? { label }
+          : { label, agentsFile: nodePath.resolve(target) };
+    } else if (raw === "neutral") {
+      condition = { label: "neutral" };
+    } else {
+      const resolved = nodePath.resolve(raw);
+
+      condition = {
+        label: `file:${nodePath.basename(resolved)}`,
+        agentsFile: resolved,
+      };
+    }
+
+    if (seenLabels.has(condition.label)) {
+      throw new Error(
+        `Duplicate --agents-file condition label "${condition.label}"; pass explicit label=path prefixes to disambiguate.`
+      );
+    }
+
+    seenLabels.add(condition.label);
+
+    return condition;
+  });
+};
+
+const selectPhaseTasks = (
+  phase: "all" | "coder" | "reviewer" | "pair",
+  requestedIds: readonly string[]
+) => {
+  const phaseTasks = tasksForPhase(phase);
+
+  for (const id of requestedIds) {
+    if (!TASKS_BY_ID.has(id)) {
+      throw new Error(`Unknown task ID: ${id}`);
+    }
+
+    if (!phaseTasks.some((task) => task.id === id)) {
+      throw new Error(`Task ${id} does not match --phase.`);
+    }
+  }
+
+  const requested = new Set(requestedIds);
+
+  return requested.size === 0
+    ? phaseTasks
+    : phaseTasks.filter((task) => requested.has(task.id));
+};
+
+const parsePruneMinDelta = (raw: string | undefined): number => {
+  if (raw === undefined) {
+    return 2;
+  }
+
+  const parsed = Number(raw);
+
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error("--prune-min-delta must be a non-negative number.");
+  }
+
+  return parsed;
+};
+
 const buildRunConfig = (
   runId: string,
   sandboxed: boolean,
@@ -684,8 +772,10 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
         Flag.optional
       ),
       agentsFile: Flag.String("agents-file").pipe(
-        Flag.withDescription("Path to custom agent prompts JSON/JSONC"),
-        Flag.optional
+        Flag.withDescription(
+          "Custom agent prompts JSON/JSONC (repeatable; optional label=path or neutral)"
+        ),
+        Flag.atLeast(0)
       ),
       out: outFlag,
       workspaceRoot: Flag.String("workspace-root").pipe(
@@ -708,24 +798,7 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
     (values) =>
       Effect.tryPromise({
         try: async () => {
-          const phaseTasks = tasksForPhase(values.phase);
-
-          for (const id of values.task) {
-            if (!TASKS_BY_ID.has(id)) {
-              throw new Error(`Unknown task ID: ${id}`);
-            }
-
-            if (!phaseTasks.some((task) => task.id === id)) {
-              throw new Error(`Task ${id} does not match --phase.`);
-            }
-          }
-
-          const requested = new Set(values.task);
-
-          const tasks =
-            requested.size === 0
-              ? phaseTasks
-              : phaseTasks.filter((task) => requested.has(task.id));
+          const tasks = selectPhaseTasks(values.phase, values.task);
 
           const coderModels =
             values.coderModel.length > 0 ? values.coderModel : CODER_MODELS;
@@ -751,12 +824,15 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
             tasks
           );
 
+          const conditions = parseAgentConditions(values.agentsFile);
+
           const jobs = scheduleTrials({
             tasks,
             coderModels,
             reviewerModels,
             pairReviewerModels,
             trialsPerCell,
+            ...(conditions === undefined ? null : { conditions }),
           });
 
           const modelSpecs = collectModelSpecs(
@@ -797,6 +873,9 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
                 nodePath.join("artifacts", timestamp)
             );
 
+            const singleAgentsFile =
+              conditions?.length === 1 ? conditions[0]?.agentsFile : undefined;
+
             const options = buildRunConfig(
               runId,
               sandboxed,
@@ -807,7 +886,7 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
               Option.getOrUndefined(values.workspaceRoot),
               values.keepWorkspaces,
               Option.getOrUndefined(values.providersFile),
-              Option.getOrUndefined(values.agentsFile)
+              singleAgentsFile
             );
 
             const runStartedAt = performance.now();
@@ -918,16 +997,32 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
         Flag.withDescription("Also export PNG charts alongside SVGs"),
         Flag.withDefault(false)
       ),
+      pruneMinDelta: Flag.String("prune-min-delta").pipe(
+        Flag.withDescription(
+          "Minimum median LSAS gain required to keep a larger ablation arm (default: 2.0)"
+        ),
+        Flag.optional
+      ),
     },
     (values) =>
       Effect.try({
         try: () => {
           const results = readInputResults(values.input);
+
+          const pruneMinDelta = parsePruneMinDelta(
+            Option.getOrUndefined(values.pruneMinDelta)
+          );
+
+          const ablation = evaluateAblation(results, pruneMinDelta);
+
+          const ablationSection =
+            ablation === null ? "" : `\n${renderAblationMarkdown(ablation)}`;
+
           const outDirValue = Option.getOrUndefined(values.outDir);
 
           if (outDirValue === undefined) {
             output(
-              renderMarkdownReport(results),
+              `${renderMarkdownReport(results)}${ablationSection}`,
               Option.getOrUndefined(values.out)
             );
           } else {
@@ -955,7 +1050,7 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
 
             atomicWriteFile(
               nodePath.join(outDir, "summary.md"),
-              renderDetailedReport(summary, charts, "charts")
+              `${renderDetailedReport(summary, charts, "charts")}${ablationSection}`
             );
             atomicWriteFile(
               nodePath.join(outDir, "report.html"),

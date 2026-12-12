@@ -7,7 +7,11 @@ import type {
   SessionMessageAssistantTool,
 } from "@opencode/client";
 
-import { extractSessionEvidence, ranCommand } from "../../src/graders/trace.ts";
+import {
+  extractOpenedPaths,
+  extractSessionEvidence,
+  ranCommand,
+} from "../../src/graders/trace.ts";
 import { ranFixtureChecks } from "../../src/tasks/base.ts";
 
 const assistant = (
@@ -818,6 +822,7 @@ test("credits silent tsc in multi-statement shell calls and unwraps bun/node tsc
     ranFixtureChecks({ ...multiLineFailedTsc, repoDir }, "typescript")
       .staticCheck
   ).toBe(false);
+
   const conditionalSkippedTsc = extractSessionEvidence(
     [
       assistant([
@@ -853,4 +858,54 @@ test("credits silent tsc in multi-statement shell calls and unwraps bun/node tsc
     ranFixtureChecks({ ...errexitSkippedTsc, repoDir }, "typescript")
       .staticCheck
   ).toBe(false);
+});
+
+test("extractOpenedPaths collects repo-relative reads from tools and shell commands", () => {
+  const repoDir = "/tmp/opencode/repo";
+
+  const trace = extractSessionEvidence(
+    [
+      assistant([
+        tool("read", {
+          status: "completed",
+          input: { path: `${repoDir}/AGENTS.md` },
+          content: [{ type: "text", text: "rules" }],
+        }),
+        tool("read", {
+          status: "completed",
+          input: { path: "/etc/passwd" },
+          content: [{ type: "text", text: "outside" }],
+        }),
+        tool("grep", {
+          status: "completed",
+          input: { path: "src/app.ts", pattern: "foo" },
+          content: [{ type: "text", text: "match" }],
+        }),
+        completedShell(
+          "cat README.md && rg -n pattern docs/guide.md && git show HEAD:CONTRIBUTING.md && cat .git/HEAD",
+          repoDir,
+          0
+        ),
+        completedShell("cat NEVER_FAILED.md", repoDir, 1),
+        completedShell("cat MISSING_OR.md || true", repoDir, 0),
+        completedShell("cat READ_BEFORE_FAIL.md; false", repoDir, 1),
+        completedShell("false && cat SKIPPED.md", repoDir, 0),
+        tool("read", {
+          status: "running",
+          input: { path: "INTERRUPTED.md" },
+          metadata: {},
+        }),
+      ]),
+    ],
+    { timedOut: false }
+  );
+
+  expect(extractOpenedPaths(trace.tools, trace.shellRuns, repoDir)).toEqual([
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    "READ_BEFORE_FAIL.md",
+    "docs/guide.md",
+    "src/app.ts",
+  ]);
 });

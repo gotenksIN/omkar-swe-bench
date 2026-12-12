@@ -12,6 +12,11 @@ export interface SeededDefectRecord {
   readonly description: string;
 }
 
+interface AgentTextBytes {
+  readonly system_bytes: number;
+  readonly repo_docs_bytes: number;
+}
+
 export interface TrialResult extends TrialTelemetry {
   readonly task_id: string;
   readonly role: "coder" | "code-reviewer" | "pair";
@@ -50,6 +55,8 @@ export interface TrialResult extends TrialTelemetry {
   readonly seeded_defects: readonly SeededDefectRecord[];
   readonly git_diff: string;
   readonly error_message: string | null;
+  readonly opened_docs?: readonly string[];
+  readonly agent_text_bytes?: AgentTextBytes;
 }
 
 export const serializeSeededDefects = (
@@ -71,6 +78,8 @@ export interface TrialJob {
   readonly model: string;
   readonly reviewerModel: string | null;
   readonly repetition: number;
+  readonly agentsFile?: string;
+  readonly agentProfile?: string;
 }
 
 export const jobModelSpecs = (

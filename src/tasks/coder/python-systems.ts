@@ -301,13 +301,20 @@ import unittest
 
 
 class CommandTests(unittest.TestCase):
-    def test_doctor_json(self):
+    def test_status_json(self):
         output = subprocess.check_output(
-            [sys.executable, "-m", "cli.commands", "doctor", "--json"], text=True
+            [sys.executable, "-m", "cli.commands", "status", "--json"], text=True
         )
         self.assertEqual(
-            json.loads(output), {"ok": True, "command": "doctor", "data": {"checks": 3}}
+            json.loads(output),
+            {"ok": True, "command": "status", "data": {"state": "ready"}},
         )
+
+    def test_doctor_plain(self):
+        output = subprocess.check_output(
+            [sys.executable, "-m", "cli.commands", "doctor"], text=True
+        )
+        self.assertEqual(output, "3 checks passed\\n")
 `,
   },
   async probe(ev) {

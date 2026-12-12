@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { cpSync, readdirSync, rmSync, unlinkSync } from "node:fs";
+import { cpSync, readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import nodePath from "node:path";
 
@@ -31,7 +31,10 @@ import {
 import type { SessionRunResult } from "../driver/session-runner.ts";
 import { computeTelemetry } from "../driver/telemetry.ts";
 import { captureGitState } from "../graders/git.ts";
-import { extractSessionEvidence } from "../graders/trace.ts";
+import {
+  extractOpenedPaths,
+  extractSessionEvidence,
+} from "../graders/trace.ts";
 import { computeGradeResult } from "../graders/types.ts";
 import type { Evidence, GitState } from "../graders/types.ts";
 import { buildTrialEnv } from "../sandbox/env.ts";
@@ -366,6 +369,38 @@ export const validateTrialCatalog = async (
   await runTrialLifecycle(job, { ...options, keepWorkspaces: false }, specs);
 };
 
+const isDocFilename = (name: string): boolean =>
+  name.endsWith(".md") || name.endsWith(".mdc");
+
+const measureRepoDocsBytes = (rootDir: string): number => {
+  let total = 0;
+  const stack = [rootDir];
+
+  while (stack.length > 0) {
+    const dir = stack.pop();
+
+    if (dir === undefined) {
+      continue;
+    }
+
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === ".git" || entry.name === "node_modules") {
+        continue;
+      }
+
+      const fullPath = nodePath.join(dir, entry.name);
+
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (entry.isFile() && isDocFilename(entry.name)) {
+        total += statSync(fullPath).size;
+      }
+    }
+  }
+
+  return total;
+};
+
 const runTrialLifecycle = async (
   job: TrialJob,
   options: RunConfig,
@@ -410,10 +445,16 @@ const runTrialLifecycle = async (
   let providerPath: string | undefined;
   let setup: TaskSetupResult | undefined;
 
+  const resolvedAgentsFile = job.agentsFile ?? options.agentsFile;
+
   let profile =
-    options.agentsFile === undefined
+    job.agentProfile ??
+    (resolvedAgentsFile === undefined
       ? "neutral"
-      : `file:${nodePath.basename(options.agentsFile)}`;
+      : `file:${nodePath.basename(resolvedAgentsFile)}`);
+
+  let systemBytes = 0;
+  let repoDocsBytes = 0;
 
   let run = emptyRun();
   let spentRetryUsd = 0;
@@ -430,6 +471,7 @@ const runTrialLifecycle = async (
 
     const fixture = await task.setupRepo(repoDir);
     setup = fixture;
+    repoDocsBytes = measureRepoDocsBytes(repoDir);
     const beforeGit = await captureGitState(repoDir, fixture.baselineHead);
 
     if (task.needsTsCompiler) {
@@ -476,12 +518,26 @@ const runTrialLifecycle = async (
       configOptions = { ...configOptions, reviewerModel };
     }
 
-    if (options.agentsFile !== undefined) {
-      configOptions = { ...configOptions, agentsFile: options.agentsFile };
+    if (resolvedAgentsFile !== undefined) {
+      configOptions = { ...configOptions, agentsFile: resolvedAgentsFile };
+    }
+
+    if (job.agentProfile !== undefined) {
+      configOptions = { ...configOptions, agentProfile: job.agentProfile };
     }
 
     const { config, agent_profile } = buildTrialConfig(configOptions);
     writeTrialConfig(trialDir, config);
+
+    let activeSystem = config.agents.coder.system;
+
+    if (task.role === "code-reviewer") {
+      activeSystem = config.agents["code-reviewer"].system;
+    } else if (task.role === "pair") {
+      activeSystem = `${config.agents.coder.system}\n${config.agents["code-reviewer"].system}`;
+    }
+
+    systemBytes = Buffer.byteLength(activeSystem, "utf-8");
 
     return agent_profile;
   };
@@ -655,6 +711,8 @@ const runTrialLifecycle = async (
       runError ??
       (graderError === null ? null : `grader_error: ${graderError}`);
 
+    const openedDocs = extractOpenedPaths(tools, shellRuns, repoDir);
+
     const finalResult: TrialResult = {
       ...resultIdentity(),
       exit_code: exitCode,
@@ -678,6 +736,11 @@ const runTrialLifecycle = async (
       review_diff: grade.reviewDiff,
       git_diff: summarizeGit(afterGit),
       error_message: error,
+      opened_docs: openedDocs,
+      agent_text_bytes: {
+        system_bytes: systemBytes,
+        repo_docs_bytes: repoDocsBytes,
+      },
     };
 
     if (fixture.repositoryContext !== undefined) {

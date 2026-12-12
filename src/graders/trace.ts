@@ -514,3 +514,255 @@ export const ranCommand = (
     );
   });
 };
+
+const READ_TOOLS = new Set(["read", "grep", "glob"]);
+
+const SHELL_READ_EXECUTABLES = new Set([
+  "cat",
+  "head",
+  "tail",
+  "sed",
+  "less",
+  "more",
+  "rg",
+  "grep",
+  "bat",
+  "nl",
+  "wc",
+  "awk",
+]);
+
+const SHELL_READ_VALUE_FLAGS = new Set([
+  "-e",
+  "-f",
+  "-m",
+  "-A",
+  "-B",
+  "-C",
+  "-g",
+  "--glob",
+  "-t",
+  "--type",
+  "-F",
+]);
+
+const HEAD_TAIL_VALUE_FLAGS = new Set(["-n", "-c"]);
+
+const normalizeRepoRelativePath = (
+  rawPath: string,
+  baseDir: string,
+  repoDir: string
+): string | null => {
+  if (rawPath.length === 0 || rawPath.startsWith("-")) {
+    return null;
+  }
+
+  const resolvedRepo = path.resolve(repoDir);
+  const resolved = path.resolve(baseDir, rawPath);
+  const rel = path.relative(resolvedRepo, resolved);
+
+  if (
+    rel.length === 0 ||
+    rel === "." ||
+    rel.startsWith("..") ||
+    path.isAbsolute(rel)
+  ) {
+    return null;
+  }
+
+  const posixRel = rel.split(path.sep).join("/");
+
+  return posixRel === ".git" || posixRel.startsWith(".git/") ? null : posixRel;
+};
+
+const collectGitShowPaths = (
+  args: readonly string[],
+  baseDir: string,
+  repoDir: string,
+  opened: Set<string>
+): void => {
+  for (const arg of args) {
+    const colon = arg.indexOf(":");
+
+    if (colon > 0 && !arg.startsWith("-")) {
+      const rel = normalizeRepoRelativePath(
+        arg.slice(colon + 1),
+        baseDir,
+        repoDir
+      );
+
+      if (rel !== null) {
+        opened.add(rel);
+      }
+    }
+  }
+};
+
+const addPathIfRepoRelative = (
+  rawPath: string,
+  baseDir: string,
+  repoDir: string,
+  opened: Set<string>
+): void => {
+  const rel = normalizeRepoRelativePath(rawPath, baseDir, repoDir);
+
+  if (rel !== null) {
+    opened.add(rel);
+  }
+};
+
+const shellReadFlagTakesValue = (executable: string, arg: string): boolean =>
+  SHELL_READ_VALUE_FLAGS.has(arg) ||
+  ((executable === "head" || executable === "tail") &&
+    HEAD_TAIL_VALUE_FLAGS.has(arg));
+
+const collectShellReadArgs = (
+  command: UnwrappedCommand,
+  baseDir: string,
+  repoDir: string,
+  opened: Set<string>
+): void => {
+  if (command.executable === "git" && command.args[0] === "show") {
+    collectGitShowPaths(command.args.slice(1), baseDir, repoDir, opened);
+
+    return;
+  }
+
+  if (!SHELL_READ_EXECUTABLES.has(command.executable)) {
+    return;
+  }
+
+  const isPatternCommand =
+    command.executable === "rg" ||
+    command.executable === "grep" ||
+    command.executable === "sed" ||
+    command.executable === "awk";
+
+  let skippedPattern = !isPatternCommand;
+  let idx = 0;
+
+  while (idx < command.args.length) {
+    const arg = command.args[idx] ?? "";
+
+    if (arg === "--") {
+      idx += 1;
+      break;
+    }
+
+    if (arg.startsWith("-") && arg !== "-") {
+      if (arg === "-e" || arg === "-f") {
+        skippedPattern = true;
+      }
+
+      idx += shellReadFlagTakesValue(command.executable, arg) ? 2 : 1;
+      continue;
+    }
+
+    if (!skippedPattern) {
+      skippedPattern = true;
+      idx += 1;
+      continue;
+    }
+
+    addPathIfRepoRelative(arg, baseDir, repoDir, opened);
+    idx += 1;
+  }
+
+  while (idx < command.args.length) {
+    addPathIfRepoRelative(command.args[idx] ?? "", baseDir, repoDir, opened);
+    idx += 1;
+  }
+};
+
+const shouldRecordShellReadStage = (
+  run: ShellRunTrace,
+  cmdIndex: number,
+  stage: SimpleCommand
+): boolean => {
+  if (!commandCanProduceOutput(run, cmdIndex) || stage.operatorAfter === "||") {
+    return false;
+  }
+
+  if (commandExitApplies(run, cmdIndex) && run.exitCode !== 0) {
+    return false;
+  }
+
+  const previousStage =
+    cmdIndex > 0 ? run.parsed.commands[cmdIndex - 1] : undefined;
+
+  if (previousStage?.operatorAfter !== "||") {
+    return true;
+  }
+
+  return (
+    unwrapSimpleCommand(previousStage)?.executable === "false" &&
+    commandIsUnconditional(run, cmdIndex - 1) &&
+    stage.operatorAfter === null &&
+    run.exitCode === 0
+  );
+};
+
+const collectShellRunOpenedPaths = (
+  run: ShellRunTrace,
+  repoDir: string,
+  opened: Set<string>
+): void => {
+  const baseDir =
+    run.workdir === null ? repoDir : path.resolve(repoDir, run.workdir);
+
+  for (const [cmdIndex, stage] of run.parsed.commands.entries()) {
+    if (!shouldRecordShellReadStage(run, cmdIndex, stage)) {
+      continue;
+    }
+
+    const command = unwrapSimpleCommand(stage);
+
+    if (command === null) {
+      continue;
+    }
+
+    const before = new Set(opened);
+    collectShellReadArgs(command, baseDir, repoDir, opened);
+
+    if (/No such file or directory/iu.test(run.output)) {
+      for (const candidate of opened) {
+        if (!before.has(candidate) && run.output.includes(candidate)) {
+          opened.delete(candidate);
+        }
+      }
+    }
+  }
+};
+
+export const extractOpenedPaths = (
+  tools: readonly ToolTraceEntry[],
+  shellRuns: readonly ShellRunTrace[],
+  repoDir: string
+): readonly string[] => {
+  const opened = new Set<string>();
+
+  for (const entry of tools) {
+    if (!READ_TOOLS.has(entry.tool) || entry.status !== "completed") {
+      continue;
+    }
+
+    const candidate =
+      stringValue(entry.input.path) ??
+      stringValue(entry.input.filePath) ??
+      stringValue(entry.input.file);
+
+    if (candidate !== null) {
+      const rel = normalizeRepoRelativePath(candidate, repoDir, repoDir);
+
+      if (rel !== null) {
+        opened.add(rel);
+      }
+    }
+  }
+
+  for (const run of shellRuns) {
+    collectShellRunOpenedPaths(run, repoDir, opened);
+  }
+
+  return [...opened].toSorted();
+};

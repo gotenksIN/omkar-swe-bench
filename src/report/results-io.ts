@@ -29,6 +29,11 @@ const SeededDefectSchema = Schema.Struct({
   concept_groups: Schema.Array(Schema.Array(Schema.String)),
 });
 
+const AgentTextBytesSchema = Schema.Struct({
+  system_bytes: Schema.Finite,
+  repo_docs_bytes: Schema.Finite,
+});
+
 const TrialResultSchema = Schema.Struct({
   ...tokenFields,
   task_id: Schema.String,
@@ -89,6 +94,8 @@ const TrialResultSchema = Schema.Struct({
   seeded_defects: Schema.Array(SeededDefectSchema),
   git_diff: Schema.String,
   error_message: NullableString,
+  opened_docs: Schema.optionalKey(Schema.Array(Schema.String)),
+  agent_text_bytes: Schema.optionalKey(AgentTextBytesSchema),
 });
 
 const isTrialResultList = Schema.is(Schema.Array(TrialResultSchema));

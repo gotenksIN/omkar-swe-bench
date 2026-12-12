@@ -4,12 +4,18 @@ import type { EvalTask } from "../tasks/base.ts";
 import { jobProviderIds } from "./types.ts";
 import type { TrialJob, TrialResult } from "./types.ts";
 
+export interface TrialCondition {
+  readonly label: string;
+  readonly agentsFile?: string;
+}
+
 interface TrialMatrix {
   readonly tasks: readonly EvalTask[];
   readonly coderModels: readonly string[];
   readonly reviewerModels: readonly string[];
   readonly pairReviewerModels: readonly string[];
   readonly trialsPerCell: number;
+  readonly conditions?: readonly TrialCondition[];
 }
 
 export const scheduleTrials = (matrix: TrialMatrix): readonly TrialJob[] => {
@@ -19,7 +25,11 @@ export const scheduleTrials = (matrix: TrialMatrix): readonly TrialJob[] => {
     reviewerModels,
     pairReviewerModels,
     trialsPerCell,
+    conditions,
   } = matrix;
+
+  const arms: readonly (TrialCondition | null)[] =
+    conditions !== undefined && conditions.length > 0 ? conditions : [null];
 
   const jobs: TrialJob[] = [];
 
@@ -30,7 +40,25 @@ export const scheduleTrials = (matrix: TrialMatrix): readonly TrialJob[] => {
     for (const model of models) {
       for (const reviewerModel of reviewers) {
         for (let repetition = 1; repetition <= trialsPerCell; repetition += 1) {
-          jobs.push({ task, model, reviewerModel, repetition });
+          for (const arm of arms) {
+            if (arm === null) {
+              jobs.push({ task, model, reviewerModel, repetition });
+            } else {
+              const job: TrialJob = {
+                task,
+                model,
+                reviewerModel,
+                repetition,
+                agentProfile: arm.label,
+              };
+
+              jobs.push(
+                arm.agentsFile === undefined
+                  ? job
+                  : { ...job, agentsFile: arm.agentsFile }
+              );
+            }
+          }
         }
       }
     }

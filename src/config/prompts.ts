@@ -85,6 +85,7 @@ export interface TrialConfigOptions {
   readonly role: "coder" | "code-reviewer" | "pair";
   readonly needsCommitGuard?: boolean;
   readonly agentsFile?: string;
+  readonly agentProfile?: string;
   readonly reviewerModel?: string;
   readonly reviewRequirements?: string;
   readonly reviewerBrief?: string;
@@ -188,10 +189,24 @@ const readAgent = (
   return { description, system, permissions: rules };
 };
 
+const resolveAgentProfile = (
+  agentProfile: string | undefined,
+  agentsFile: string | undefined
+): string => {
+  if (agentProfile !== undefined) {
+    return agentProfile;
+  }
+
+  return agentsFile === undefined
+    ? "neutral"
+    : `file:${nodePath.basename(agentsFile)}`;
+};
+
 export const buildTrialConfig = ({
   role,
   needsCommitGuard = false,
   agentsFile,
+  agentProfile,
   reviewerModel,
   reviewRequirements,
   reviewerBrief,
@@ -276,10 +291,7 @@ export const buildTrialConfig = ({
             : reviewer,
       },
     },
-    agent_profile:
-      agentsFile === undefined
-        ? "neutral"
-        : `file:${nodePath.basename(agentsFile)}`,
+    agent_profile: resolveAgentProfile(agentProfile, agentsFile),
   };
 };
 
