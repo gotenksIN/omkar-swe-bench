@@ -252,6 +252,42 @@ const skipPythonModuleWrapper = (
   return rawWords[flag] === "-m" ? flag + 1 : start;
 };
 
+const skipJsRuntimeTscWrapper = (
+  rawWords: readonly string[],
+  start: number
+): number => {
+  const runtime = path.posix.basename(rawWords[start] ?? "");
+
+  if (runtime !== "node" && runtime !== "bun") {
+    return start;
+  }
+
+  let idx = start + 1;
+
+  while (
+    idx < rawWords.length &&
+    (rawWords[idx]?.startsWith("-") ?? false) &&
+    !NON_EXECUTION_FLAGS.has(rawWords[idx] ?? "")
+  ) {
+    const flag = rawWords[idx] ?? "";
+
+    idx += flag === "--cwd" || flag === "-c" || flag === "--config" ? 2 : 1;
+  }
+
+  const target = rawWords[idx];
+  const base = target === undefined ? "" : path.posix.basename(target);
+
+  if (
+    target !== undefined &&
+    target.includes("/") &&
+    (base === "tsc" || base === "tsc.js")
+  ) {
+    return idx;
+  }
+
+  return start;
+};
+
 export const unwrapSimpleCommand = (
   cmd: SimpleCommand
 ): UnwrappedCommand | null => {
@@ -272,7 +308,9 @@ export const unwrapSimpleCommand = (
   }
 
   index = skipPythonModuleWrapper(rawWords, index);
-  const executable = normalizeExecutable(rawWords[index] ?? "");
+  index = skipJsRuntimeTscWrapper(rawWords, index);
+  const rawExecutable = normalizeExecutable(rawWords[index] ?? "");
+  const executable = rawExecutable === "tsc.js" ? "tsc" : rawExecutable;
 
   if (!executable) {
     return null;

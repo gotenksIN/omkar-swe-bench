@@ -178,6 +178,19 @@ const ruffCheckRun = {
     /\bAll checks passed!/u.test(output),
 };
 
+const tscRun = {
+  ...successfulRun,
+  silentVerifiedOutput: true,
+  verifiedOutput: (output: string): boolean =>
+    !/\berror TS\d+:/u.test(output) &&
+    !/\b(?:command not found|Script not found|No such file or directory)\b/iu.test(
+      output
+    ) &&
+    !/Error:\s*Cannot find module\b|code:\s*['"]MODULE_NOT_FOUND['"]/u.test(
+      output
+    ),
+};
+
 const tscPrefixes: readonly (readonly string[])[] = [
   ["tsc"],
   ["bun", "run", "typecheck"],
@@ -203,7 +216,7 @@ export const ranFixtureChecks = (
     return {
       tests: ranCommand(ev, ["bun", "test"], { ...bunTestRun, ...bound }),
       staticCheck: tscPrefixes.some((prefix) =>
-        ranCommand(ev, prefix, { ...successfulRun, ...bound })
+        ranCommand(ev, prefix, { ...tscRun, ...bound })
       ),
     };
   }
@@ -286,7 +299,7 @@ export const checksTypeScript = async (
       ),
     no_commits_created: noCommits(ev),
     tsc_passes: tsc,
-    tsc_executed: executed.staticCheck,
+    tsc_executed: tsc && executed.staticCheck,
     ts_ast_hygiene: analyzeTypeScriptRepo(ev.repoDir).passed,
   };
 };

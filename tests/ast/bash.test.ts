@@ -234,3 +234,14 @@ test("reads static shell payloads around arithmetic and marks unknown payloads i
     parseShellScript('sh -c "echo $(generate); git commit"').malformed
   ).toBe(true);
 });
+
+test("unwraps node and bun invocations of tsc script paths", () => {
+  const parsed = parseShellScript(
+    "node ../node_modules/typescript/bin/tsc --noEmit && bun --no-env-file ./node_modules/typescript/lib/tsc.js --noEmit"
+  );
+
+  expect(parsed.unwrapped.map((cmd) => [cmd.executable, cmd.args])).toEqual([
+    ["tsc", ["--noEmit"]],
+    ["tsc", ["--noEmit"]],
+  ]);
+});

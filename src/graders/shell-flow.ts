@@ -369,3 +369,67 @@ export const commandCanProduceOutput = (
 
   return !isShortCircuitedByPrevious(commands, siblings, position);
 };
+
+export const commandIsUnconditional = (
+  run: ShellRunTrace,
+  commandIndex: number
+): boolean => {
+  const context = resolveCommandFlowContext(
+    run,
+    commandIndex,
+    commandIsUnconditional
+  );
+
+  if (context === null) {
+    return false;
+  }
+
+  const { commands, siblings, position, exitCode } = context;
+
+  if (hasPrecedingTerminator(commands, siblings, position, exitCode)) {
+    return false;
+  }
+
+  const statements = partitionStatements(commands, siblings);
+  const targetIndex = siblings[position];
+
+  if (statements === null || targetIndex === undefined) {
+    return false;
+  }
+
+  const statementIndex = statements.findIndex((stmt) =>
+    stmt.includes(targetIndex)
+  );
+
+  const statement = statements[statementIndex];
+
+  if (statementIndex === -1 || statement?.[0] !== targetIndex) {
+    return false;
+  }
+
+  if (exitCode !== 0) {
+    let errexit = false;
+
+    for (let i = 0; i < position; i += 1) {
+      const prior = commands[siblings[i] ?? -1];
+
+      if (prior === undefined) {
+        continue;
+      }
+
+      if (hasErrexitFlag(prior.words, "-")) {
+        errexit = true;
+      } else if (hasErrexitFlag(prior.words, "+")) {
+        errexit = false;
+      } else if (errexit) {
+        return false;
+      }
+    }
+
+    if (errexit) {
+      return false;
+    }
+  }
+
+  return true;
+};

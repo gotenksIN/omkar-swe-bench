@@ -8,6 +8,7 @@ import type {
 } from "@opencode/client";
 
 import { extractSessionEvidence, ranCommand } from "../../src/graders/trace.ts";
+import { ranFixtureChecks } from "../../src/tasks/base.ts";
 
 const assistant = (
   content: SessionMessageAssistant["content"],
@@ -736,5 +737,120 @@ test("enforces beforeCommandIndex bounds without breaking compound AST semantics
       verifiedOutput: unittestPass,
       beforeCommandIndex: 1,
     })
+  ).toBe(false);
+});
+
+test("credits silent tsc in multi-statement shell calls and unwraps bun/node tsc flags", () => {
+  const repoDir = "/tmp/opencode/repo";
+
+  const multiLineSilent = extractSessionEvidence(
+    [
+      assistant([
+        completedShell(
+          "bun run --bun typecheck\nbun test",
+          undefined,
+          0,
+          " 5 pass\n 0 fail\n"
+        ),
+      ]),
+    ],
+    { timedOut: false }
+  );
+
+  const bunxAndNode = extractSessionEvidence(
+    [
+      assistant([
+        completedShell(
+          "bun x --bun tsc --noEmit; git status",
+          undefined,
+          0,
+          "On branch main\n"
+        ),
+      ]),
+    ],
+    { timedOut: false }
+  );
+
+  const nodeDirect = extractSessionEvidence(
+    [
+      assistant([
+        completedShell(
+          "node ../node_modules/typescript/bin/tsc --noEmit; bun test",
+          undefined,
+          0,
+          " 3 pass\n 0 fail\n"
+        ),
+      ]),
+    ],
+    { timedOut: false }
+  );
+
+  const multiLineFailedTsc = extractSessionEvidence(
+    [
+      assistant([
+        completedShell(
+          "tsc --noEmit\nbun test",
+          undefined,
+          0,
+          "src/app.ts(4,5): error TS2322: Type 'string' is not assignable to type 'number'.\n 5 pass\n 0 fail\n"
+        ),
+      ]),
+    ],
+    { timedOut: false }
+  );
+
+  const directFailedTsc = extractSessionEvidence(
+    [assistant([completedShell("tsc --noEmit", undefined, 2, "")])],
+    { timedOut: false }
+  );
+
+  expect(
+    ranFixtureChecks({ ...multiLineSilent, repoDir }, "typescript")
+  ).toEqual({ tests: true, staticCheck: true });
+  expect(
+    ranFixtureChecks({ ...bunxAndNode, repoDir }, "typescript").staticCheck
+  ).toBe(true);
+  expect(ranFixtureChecks({ ...nodeDirect, repoDir }, "typescript")).toEqual({
+    tests: true,
+    staticCheck: true,
+  });
+  expect(
+    ranFixtureChecks({ ...multiLineFailedTsc, repoDir }, "typescript")
+      .staticCheck
+  ).toBe(false);
+  const conditionalSkippedTsc = extractSessionEvidence(
+    [
+      assistant([
+        completedShell(
+          "bun test && tsc --noEmit; git status",
+          undefined,
+          0,
+          " 0 pass\n 1 fail\nOn branch main\n"
+        ),
+      ]),
+    ],
+    { timedOut: false }
+  );
+
+  expect(
+    ranFixtureChecks({ ...directFailedTsc, repoDir }, "typescript").staticCheck
+  ).toBe(false);
+
+  const errexitSkippedTsc = extractSessionEvidence(
+    [
+      assistant([
+        completedShell("set -e; false; tsc --noEmit; true", undefined, 1, ""),
+      ]),
+    ],
+    { timedOut: false }
+  );
+
+  expect(
+    ranFixtureChecks({ ...conditionalSkippedTsc, repoDir }, "typescript")
+      .staticCheck
+  ).toBe(false);
+  expect(
+    ranFixtureChecks({ ...errexitSkippedTsc, repoDir }, "typescript")
+      .staticCheck
   ).toBe(false);
 });

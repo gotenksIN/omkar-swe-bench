@@ -20,7 +20,11 @@ import {
 } from "../util/json.ts";
 import type { JsonObject, JsonValue } from "../util/json.ts";
 import { scopeNeeded, statesNoFindings } from "./findings.ts";
-import { commandCanProduceOutput, commandExitApplies } from "./shell-flow.ts";
+import {
+  commandCanProduceOutput,
+  commandExitApplies,
+  commandIsUnconditional,
+} from "./shell-flow.ts";
 import type { Evidence, ShellRunTrace, ToolTraceEntry } from "./types.ts";
 
 interface ExtractedSessionTrace {
@@ -222,6 +226,7 @@ export interface RanCommandOptions {
   readonly outputPattern?: RegExp;
   readonly success?: boolean | null;
   readonly verifiedOutput?: (output: string) => boolean;
+  readonly silentVerifiedOutput?: boolean;
 }
 
 const ruffValueFlags = new Set(["--config", "--cache-dir", "--output-format"]);
@@ -269,6 +274,16 @@ const normalizeCommandArgs = (command: UnwrappedCommand): readonly string[] => {
   }
 
   if (command.executable === "bun") {
+    const base = stripLeadingFlags(command.args, bunValueFlags);
+
+    if (base[0] === "run" || base[0] === "x") {
+      return [base[0], ...stripLeadingFlags(base.slice(1), bunValueFlags)];
+    }
+
+    return base;
+  }
+
+  if (command.executable === "bunx" || command.executable === "npx") {
     return stripLeadingFlags(command.args, bunValueFlags);
   }
 
@@ -485,7 +500,10 @@ export const ranCommand = (
       candidateCommands.some(
         (stage, cmdIndex) =>
           matchesStage(stage, wantedPrefix) &&
-          commandCanProduceOutput(run, cmdIndex)
+          !commandExitApplies(run, cmdIndex) &&
+          (options.silentVerifiedOutput === true
+            ? commandIsUnconditional(run, cmdIndex)
+            : commandCanProduceOutput(run, cmdIndex))
       );
 
     return (
