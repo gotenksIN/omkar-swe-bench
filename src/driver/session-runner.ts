@@ -922,16 +922,14 @@ export const runSession = async ({
           (sessionActivity.get(sessionID) ?? 0) <= pendingAt
       );
 
-    if (
-      !(
-        rootIdle &&
-        generation === treeActivity &&
-        !hasUnresolvedInbox &&
-        !running &&
-        pendingReplies === 0 &&
-        unowned.size === 0
-      )
-    ) {
+    if (!(
+      rootIdle &&
+      generation === treeActivity &&
+      !hasUnresolvedInbox &&
+      !running &&
+      pendingReplies === 0 &&
+      unowned.size === 0
+    )) {
       return false;
     }
 
