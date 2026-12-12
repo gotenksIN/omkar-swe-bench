@@ -14,7 +14,10 @@ import { homedir } from "node:os";
 import nodePath from "node:path";
 
 import { buildTrialEnv, toBwrapEnvArgs } from "../../src/sandbox/env.ts";
-import { compileMountPlan } from "../../src/sandbox/mount-plan.ts";
+import {
+  compileMountPlan,
+  SANDBOX_REPO_DIR,
+} from "../../src/sandbox/mount-plan.ts";
 import type { MountPlanInput } from "../../src/sandbox/mount-plan.ts";
 import { probeSandbox } from "../../src/sandbox/process.ts";
 import {
@@ -400,6 +403,25 @@ test("binds optional caches before the minimal compiler packages and links them 
       commitGuardCacheDir: nodePath.join(workspace, "absent"),
     })
   ).toThrow();
+});
+
+test("binds virtualRepoDir to a neutral sandbox path with --chdir", () => {
+  const plan = compileMountPlan({
+    ...input,
+    virtualRepoDir: SANDBOX_REPO_DIR,
+  });
+
+  expect(
+    plan.binds.some(
+      ({ source, target, readOnly }) =>
+        source === input.repoDir &&
+        target === SANDBOX_REPO_DIR &&
+        readOnly === input.readOnlyRepo
+    )
+  ).toBe(true);
+  expect(
+    flagArgIndex(plan.bwrapArgs, "--chdir", SANDBOX_REPO_DIR)
+  ).toBeGreaterThanOrEqual(0);
 });
 
 test("rejects forbidden TypeScript destinations and aliases to forbidden sources", () => {

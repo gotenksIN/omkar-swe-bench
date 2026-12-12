@@ -38,7 +38,11 @@ import {
 import { computeGradeResult } from "../graders/types.ts";
 import type { Evidence, GitState } from "../graders/types.ts";
 import { buildTrialEnv } from "../sandbox/env.ts";
-import { compileMountPlan, containsPath } from "../sandbox/mount-plan.ts";
+import {
+  compileMountPlan,
+  containsPath,
+  SANDBOX_REPO_DIR,
+} from "../sandbox/mount-plan.ts";
 import type { MountPlan } from "../sandbox/mount-plan.ts";
 import {
   COMMIT_GUARD_PACKAGE,
@@ -821,6 +825,8 @@ const runTrialLifecycle = async (
             )
           );
 
+          const agentRepoDir = sandboxed ? SANDBOX_REPO_DIR : repoDir;
+
           const planTrialSandbox = (plan: {
             readonly readOnlyRepo: boolean;
             readonly tsDirs: readonly TsCompilerDir[];
@@ -830,6 +836,7 @@ const runTrialLifecycle = async (
             const mountPlan = compileMountPlan({
               trialDir,
               repoDir,
+              virtualRepoDir: SANDBOX_REPO_DIR,
               hostHome: homedir(),
               hostToolFiles,
               tsCompilerDirs: plan.tsDirs,
@@ -888,7 +895,7 @@ const runTrialLifecycle = async (
                     yield* tryPromise(async () => {
                       await waitForLocationReady(
                         server.client,
-                        repoDir,
+                        agentRepoDir,
                         activeProviderIds,
                         signal
                       );
@@ -898,7 +905,7 @@ const runTrialLifecycle = async (
                       async () =>
                         await validateModels(specs, {
                           client: server.client,
-                          directory: repoDir,
+                          directory: agentRepoDir,
                         })
                     );
 
@@ -977,12 +984,16 @@ const runTrialLifecycle = async (
 
                 const server = serverOutcome.success;
 
+                const agentPrompt = sandboxed
+                  ? fixture.prompt.replaceAll(repoDir, SANDBOX_REPO_DIR)
+                  : fixture.prompt;
+
                 return yield* tryPromise(
                   async () =>
                     await runSession({
                       client: server.client,
                       exitPromise: server.exitPromise,
-                      repoDir,
+                      repoDir: agentRepoDir,
                       trialId,
                       activeProviderIds,
                       activeRole:
@@ -990,7 +1001,7 @@ const runTrialLifecycle = async (
                           ? "code-reviewer"
                           : "coder",
                       modelSpec: model,
-                      prompt: fixture.prompt,
+                      prompt: agentPrompt,
                       wallTimeoutMs: Math.round(
                         task.timeoutSeconds * options.timeoutScale * 1000
                       ),

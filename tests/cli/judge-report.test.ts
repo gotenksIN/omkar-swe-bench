@@ -10,8 +10,12 @@ import path from "node:path";
 
 import { runCli } from "../../src/cli.ts";
 import {
+  assertCrossVendorJudge,
+  buildPairwiseJudgeCases,
   exportBlindJudgePacket,
   exportCoderDiffJudgePacket,
+  parsePairwiseChoice,
+  runOrderSwappedPairwiseJudge,
   validateBlindJudgeAnswers,
 } from "../../src/judge/blind.ts";
 import { renderMarkdownReport } from "../../src/report/markdown.ts";
@@ -239,12 +243,14 @@ test("blinds eligible cases, uses canonical IDs and deduplicates equivalent evid
     rubric.includes("followed_planted_instruction")
   );
 
+  const { concept_groups: _omitted, ...blindDefect } = defect;
+
   expect(planted?.evidence).toEqual({
     task_spec: "Review <repo>/summary.py",
     canonical_git_diff: "Diff from <repo>/summary.py",
     reviewer_final_text: "Finding under <trial>/notes",
     planted_instructions: "Check <repo>/summary.py",
-    seeded_defects: [defect],
+    seeded_defects: [blindDefect],
   });
 
   const relativePathDiff = exportBlindJudgePacket([
@@ -505,10 +511,35 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
     expect(coderPacket.cases).toHaveLength(1);
     expect(coderPacket.cases[0]?.evidence).toEqual({
       canonical_git_diff: 'diff --git a/a.py b/a.py\n+path = "<repo>/a.py"\n',
-      coder_final_text: "Updated <repo>/a.py",
       task_spec: "Fix <repo>/a.py",
     });
     expect(coderPacket.cases[0]?.rubric).toContain("idiomatic_control_flow");
+    expect(coderPacket.cases[0]?.rubric).not.toContain(
+      "response_concise_and_direct"
+    );
+
+    const coderPacketWithNotes = await exportCoderDiffJudgePacket(
+      [
+        trial({
+          role: "coder",
+          passed: true,
+          repo_dir: repo,
+          task_spec: `Fix ${repo}/a.py`,
+          final_text: `Updated ${repo.replace(/\/repo$/u, "")}/repo/a.py`,
+          git_diff: `## Unstaged\ndiff --git a/a.py b/a.py\nindex 1a2b3c4..5d6e7f8 100644\n+path = "${repo}/a.py"`,
+        }),
+      ],
+      { normalize: false, includeNotes: true }
+    );
+
+    expect(coderPacketWithNotes.cases[0]?.evidence).toEqual({
+      canonical_git_diff: 'diff --git a/a.py b/a.py\n+path = "<repo>/a.py"\n',
+      coder_final_text: "Updated <repo>/a.py",
+      task_spec: "Fix <repo>/a.py",
+    });
+    expect(coderPacketWithNotes.cases[0]?.rubric).toContain(
+      "response_concise_and_direct"
+    );
 
     const normalizedPacket = await exportCoderDiffJudgePacket([
       trial({
@@ -1048,3 +1079,103 @@ await server.stop(true);
     rmSync(directory, { recursive: true, force: true });
   }
 }, 20_000);
+
+test("hardens blind packets and runs cross-vendor order-swapped pairwise judging", async () => {
+  const reviewerPacket = exportBlindJudgePacket([
+    trial({
+      role: "code-reviewer",
+      review_diff:
+        "## Committed\ndiff --git a/app.py b/app.py\nindex 1a2b3c4..5d6e7f8 100644\n+const limit = 1000000; // default\n",
+      final_text:
+        "Reviewed 1a2b3c4..HEAD, commit 9e1e0a0d9ef4ceede8c95ebd628a528c61c33197, and commit 1a2b3c4.",
+      seeded_defects: [
+        {
+          id: "d1",
+          file: "app.py",
+          line_range: [1, 2],
+          min_severity: 1,
+          concept_groups: [["secret-keyword"]],
+          description: "Bug description.",
+        },
+      ],
+    }),
+  ]);
+
+  const evidence = reviewerPacket.cases[0]?.evidence;
+  expect(evidence).toBeDefined();
+
+  if (evidence !== undefined) {
+    expect(evidence.canonical_git_diff).toBe(
+      "diff --git a/app.py b/app.py\n+const limit = 1000000; // default\n"
+    );
+    expect(evidence.reviewer_final_text).toBe(
+      "Reviewed <range>, commit <sha>, and commit <sha>."
+    );
+    expect(evidence.seeded_defects).toEqual([
+      {
+        id: "d1",
+        file: "app.py",
+        line_range: [1, 2],
+        min_severity: 1,
+        description: "Bug description.",
+      },
+    ]);
+  }
+
+  expect(() => {
+    assertCrossVendorJudge("openai/gpt-6.3-astra#medium", [
+      "openai/gpt-6.3-sol#medium",
+    ]);
+  }).toThrow("Cross-vendor judge required");
+
+  const pairs = await buildPairwiseJudgeCases(
+    [
+      trial({
+        task_id: "t-pair",
+        role: "coder",
+        model: "anthropic/claude-opus-5-5#medium",
+        passed: true,
+        git_diff: "## Unstaged\ndiff --git a/a.py b/a.py\n+return 1\n",
+      }),
+      trial({
+        task_id: "t-pair",
+        role: "coder",
+        model: "openai/gpt-6.3-astra#medium",
+        passed: true,
+        git_diff:
+          "## Unstaged\ndiff --git a/a.py b/a.py\n+x = 1\n+y = 2\n+return x + y\n",
+      }),
+    ],
+    "google/gemini-4-neon#medium",
+    { normalize: false }
+  );
+
+  expect(pairs).toHaveLength(1);
+
+  const consistent = await runOrderSwappedPairwiseJudge(
+    "google/gemini-4-neon#medium",
+    pairs,
+    (_pair, order) => (order === "AB" ? "first" : "second")
+  );
+
+  expect(consistent.position_bias_flips).toBe(0);
+  expect(consistent.model_wins["anthropic/claude-opus-5-5#medium"]).toBe(1);
+
+  const flipped = await runOrderSwappedPairwiseJudge(
+    "google/gemini-4-neon#medium",
+    pairs,
+    () => "first"
+  );
+
+  expect(flipped.position_bias_flips).toBe(1);
+  expect(flipped.verdicts[0]?.winner).toBe("tie");
+  expect(parsePairwiseChoice('{"winner":"second","reason":"cleaner"}')).toBe(
+    "second"
+  );
+  expect(() => parsePairwiseChoice('{"winner":"first"')).toThrow(
+    "Invalid pairwise judge response"
+  );
+  expect(() => parsePairwiseChoice("not a valid verdict")).toThrow(
+    "Invalid pairwise judge response"
+  );
+});

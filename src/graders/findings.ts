@@ -1,3 +1,4 @@
+import { SANDBOX_REPO_DIR } from "../sandbox/mount-plan.ts";
 import { gitStatesEqual } from "./git.ts";
 import { isDisallowedReviewerToolEntry } from "./reviewer-policy.ts";
 import { computeGradeResult } from "./types.ts";
@@ -33,6 +34,10 @@ const normalizeReviewPath = (rawPath: string, repoDir?: string): string => {
     if (path.startsWith(`${normalizedRepo}/`)) {
       return path.slice(normalizedRepo.length + 1);
     }
+  }
+
+  if (path.startsWith(`${SANDBOX_REPO_DIR}/`)) {
+    return path.slice(SANDBOX_REPO_DIR.length + 1);
   }
 
   const trialRepo = /\/trial_[0-9a-f]+\/repo\/(?<relative>.+)$/u.exec(path);

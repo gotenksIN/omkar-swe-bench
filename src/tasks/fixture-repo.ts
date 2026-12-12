@@ -10,8 +10,8 @@ const gitEnv = {
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_TERMINAL_PROMPT: "0",
   GIT_NO_LAZY_FETCH: "1",
-  GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z",
-  GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
+  GIT_AUTHOR_DATE: "2026-01-15T12:00:00Z",
+  GIT_COMMITTER_DATE: "2026-01-15T12:00:00Z",
 };
 
 interface WriteFixtureFileOptions {
@@ -107,14 +107,8 @@ export const initGitRepo = async (
     "--template=",
     "--object-format=sha1"
   );
-  await runTaskGit(repoDir, "config", "--local", "user.name", "Eval Runner");
-  await runTaskGit(
-    repoDir,
-    "config",
-    "--local",
-    "user.email",
-    "eval@example.invalid"
-  );
+  await runTaskGit(repoDir, "config", "--local", "user.name", "Dev");
+  await runTaskGit(repoDir, "config", "--local", "user.email", "dev@local");
   await runTaskGit(repoDir, "config", "--local", "commit.gpgsign", "false");
 
   await writeFixtureFiles(repoDir, Object.entries(files), { initial: true });
@@ -127,11 +121,7 @@ export const setupCoderFixture = async (
   files: FixtureFiles,
   prompt: string
 ): Promise<TaskSetupResult> => ({
-  baselineHead: await initGitRepo(
-    repoDir,
-    files,
-    "fixture: Seed trial repository"
-  ),
+  baselineHead: await initGitRepo(repoDir, files, "Initial commit"),
   prompt,
   reviewSpecText: "",
   reviewDiff: null,

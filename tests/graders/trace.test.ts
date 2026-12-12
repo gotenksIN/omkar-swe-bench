@@ -908,4 +908,22 @@ test("extractOpenedPaths collects repo-relative reads from tools and shell comma
     "docs/guide.md",
     "src/app.ts",
   ]);
+
+  const sandboxTrace = extractSessionEvidence(
+    [
+      assistant([
+        tool("read", {
+          status: "completed",
+          input: { path: "/work/project/AGENTS.md" },
+          content: [{ type: "text", text: "rules" }],
+        }),
+        completedShell("cat docs/guide.md", "/work/project", 0),
+      ]),
+    ],
+    { timedOut: false }
+  );
+
+  expect(
+    extractOpenedPaths(sandboxTrace.tools, sandboxTrace.shellRuns, repoDir)
+  ).toEqual(["AGENTS.md", "docs/guide.md"]);
 });

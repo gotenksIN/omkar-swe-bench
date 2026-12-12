@@ -67,11 +67,7 @@ export const reviewerTask = (fixture: ReviewFixture): EvalTask => {
           ? fixture.initial
           : { ...PY_FILES, ...fixture.initial };
 
-      const base = await initGitRepo(
-        repoDir,
-        initial,
-        "fixture: Seed trial repository"
-      );
+      const base = await initGitRepo(repoDir, initial, "Initial commit");
 
       const head = await applyCommitsSequentially(
         repoDir,

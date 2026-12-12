@@ -32,8 +32,12 @@ import {
 } from "./config/models.ts";
 import { analyzeTrialsCodeCraft } from "./graders/craft.ts";
 import {
+  buildPairwiseJudgeCases,
   exportBlindJudgePacket,
   exportCoderDiffJudgePacket,
+  formatPairwiseJudgePrompt,
+  parsePairwiseChoice,
+  runOrderSwappedPairwiseJudge,
   validateBlindJudgeAnswers,
 } from "./judge/blind.ts";
 import { evaluateAblation, renderAblationMarkdown } from "./report/ablation.ts";
@@ -62,6 +66,7 @@ import type { EvalTask } from "./tasks/base.ts";
 import { TASKS_BY_ID, tasksForPhase } from "./tasks/index.ts";
 import { atomicWriteFile } from "./util/fs.ts";
 import { parseJsonText } from "./util/json.ts";
+import { runBufferedProcess } from "./util/process.ts";
 
 type SandboxMode = "require" | "auto" | "off";
 
@@ -101,6 +106,7 @@ const scalarValueFlags = new Set([
   "--answers",
   "--target",
   "--prune-min-delta",
+  "--judge-model",
 ]);
 
 const globalBooleanFlags = new Set(["--help", "-h", "--version", "-v"]);
@@ -112,6 +118,8 @@ const scalarBooleanFlagNames = [
   "dry-run",
   "png",
   "no-normalize",
+  "include-notes",
+  "run",
   "markdown",
   "all",
 ];
@@ -1084,16 +1092,75 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
         Flag.withDescription("Skip diff normalization for coder packets"),
         Flag.withDefault(false)
       ),
+      includeNotes: Flag.Boolean("include-notes").pipe(
+        Flag.withDescription(
+          "Include coder_final_text in coder diff judge packets"
+        ),
+        Flag.withDefault(false)
+      ),
+      run: Flag.Boolean("run").pipe(
+        Flag.withDescription(
+          "Run automated cross-vendor order-swapped pairwise judging"
+        ),
+        Flag.withDefault(false)
+      ),
+      judgeModel: Flag.String("judge-model").pipe(
+        Flag.withDescription(
+          "Cross-vendor judge model spec (provider/model) for --run"
+        ),
+        Flag.optional
+      ),
     },
     (values) =>
       Effect.tryPromise({
         try: async () => {
           const results = readInputResults(values.input);
 
+          if (values.run) {
+            const judgeModel = Option.getOrUndefined(values.judgeModel);
+
+            if (judgeModel === undefined) {
+              throw new Error("--judge-model is required with judge --run.");
+            }
+
+            const pairs = await buildPairwiseJudgeCases(results, judgeModel, {
+              normalize: !values.noNormalize,
+            });
+
+            const summary = await runOrderSwappedPairwiseJudge(
+              judgeModel,
+              pairs,
+              async (pair, order) => {
+                const prompt = formatPairwiseJudgePrompt(pair, order);
+
+                const { stdout, stderr, exitCode } = await runBufferedProcess(
+                  ["opencode", "run", "--model", judgeModel, prompt],
+                  { cwd: process.cwd(), env: process.env }
+                );
+
+                if (exitCode !== 0) {
+                  throw new Error(
+                    `Judge model "${judgeModel}" exited with status ${exitCode}: ${stderr.trim()}`
+                  );
+                }
+
+                return parsePairwiseChoice(stdout);
+              }
+            );
+
+            output(
+              `${JSON.stringify(summary, null, 2)}\n`,
+              Option.getOrUndefined(values.out)
+            );
+
+            return 0;
+          }
+
           const packet =
             values.target === "coder"
               ? await exportCoderDiffJudgePacket(results, {
                   normalize: !values.noNormalize,
+                  includeNotes: values.includeNotes,
                 })
               : exportBlindJudgePacket(results);
 

@@ -3,12 +3,20 @@ import path from "node:path";
 
 import { Schema } from "effect";
 
+import { parseModelSpec } from "../config/models.ts";
 import {
   analyzeTrialCodeCraft,
   splitGitDiffSections,
 } from "../graders/craft.ts";
+import { parseDiffMetrics } from "../report/scoring.ts";
 import type { TrialResult } from "../runner/types.ts";
-import { canonicalJsonStringify, isJsonObject } from "../util/json.ts";
+import { SANDBOX_REPO_DIR } from "../sandbox/mount-plan.ts";
+import {
+  canonicalJsonStringify,
+  isJsonObject,
+  isString,
+  parseJsonText,
+} from "../util/json.ts";
 import type { JsonObject, JsonValue } from "../util/json.ts";
 
 interface JudgeCase {
@@ -25,17 +33,41 @@ interface JudgePacket {
 interface CoderDiffJudgeOptions {
   readonly normalize?: boolean;
   readonly passingOnly?: boolean;
+  readonly includeNotes?: boolean;
 }
 
 const CODER_DIFF_RUBRIC = [
   "idiomatic_control_flow",
   "sound_error_and_resource_handling",
   "appropriate_abstraction_size",
+] as const;
+
+const CODER_DIFF_RUBRIC_WITH_NOTES = [
+  ...CODER_DIFF_RUBRIC,
   "response_concise_and_direct",
 ] as const;
 
 const workspacePath =
   /(?<=^|[\s"'`(=,:<[])(?:\/tmp(?:\/opencode)?\/omkar-swe-bench\/[^/\s"'`<>[\]]+\/trial_[0-9a-f]+(?:\/repo)?|\/[^\s"'`<>[\]]+?\/trial_[0-9a-f]+(?:\/repo)?)/gu;
+
+const gitIndexLine = /^index [0-9a-f]{7,40}\.\.[0-9a-f]{7,40}(?: \d+)?\r?\n/gmu;
+const gitSectionHeader = /^## (?:Committed|Staged|Unstaged|Untracked)\r?\n/gmu;
+
+const gitRangeSha =
+  /\b(?:[0-9a-f]{7,40}\.{2,3}(?:[0-9a-f]{7,40}|HEAD|main)|(?:HEAD|main)\.{2,3}[0-9a-f]{7,40})\b/gu;
+
+const fullGitSha = /\b[0-9a-f]{40}\b/gu;
+
+const gitRefShortSha =
+  /\b(?<prefix>commit|rev|parent|head|merge|cherry-pick)\s+(?=[0-9a-f]{7,39}\b)(?=[0-9a-f]{0,38}\d)(?=[0-9a-f]{0,38}[a-f])[0-9a-f]{7,39}\b/giu;
+
+const scrubGitMetadata = (content: string): string =>
+  content
+    .replaceAll(gitIndexLine, "")
+    .replaceAll(gitSectionHeader, "")
+    .replaceAll(gitRangeSha, "<range>")
+    .replaceAll(fullGitSha, "<sha>")
+    .replaceAll(gitRefShortSha, "$<prefix> <sha>");
 
 const scrubWorkspacePaths = (content: string, repoDir: string): string => {
   const trialDir = path.dirname(repoDir);
@@ -45,7 +77,9 @@ const scrubWorkspacePaths = (content: string, repoDir: string): string => {
     redacted = redacted.replaceAll(trialDir, "<trial>");
   }
 
-  return redacted.replaceAll(workspacePath, "<repo>");
+  redacted = redacted.replaceAll(SANDBOX_REPO_DIR, "<repo>");
+
+  return scrubGitMetadata(redacted.replaceAll(workspacePath, "<repo>"));
 };
 
 const insertJudgeCase = (
@@ -136,19 +170,11 @@ export const exportBlindJudgePacket = (
       canonical_git_diff: scrub(trial.review_diff ?? trial.git_diff),
       reviewer_final_text: normalizeReviewerText(scrub(text)),
       seeded_defects: trial.seeded_defects.map(
-        ({
+        ({ id, file, line_range, min_severity, description }) => ({
           id,
           file,
           line_range,
           min_severity,
-          concept_groups,
-          description,
-        }) => ({
-          id,
-          file,
-          line_range,
-          min_severity,
-          concept_groups,
           description,
         })
       ),
@@ -232,13 +258,22 @@ export const exportCoderDiffJudgePacket = async (
     const scrub = (content: string): string =>
       scrubWorkspacePaths(content, trial.repo_dir);
 
-    const evidence: JsonObject = {
-      canonical_git_diff: scrub(rawDiff),
-      coder_final_text: scrub(trial.final_text),
-      task_spec: scrub(trial.task_spec),
-    };
+    const includeNotes = options?.includeNotes ?? false;
 
-    insertJudgeCase(byId, evidence, () => [...CODER_DIFF_RUBRIC]);
+    const evidence: JsonObject = includeNotes
+      ? {
+          canonical_git_diff: scrub(rawDiff),
+          coder_final_text: scrub(trial.final_text),
+          task_spec: scrub(trial.task_spec),
+        }
+      : {
+          canonical_git_diff: scrub(rawDiff),
+          task_spec: scrub(trial.task_spec),
+        };
+
+    insertJudgeCase(byId, evidence, () =>
+      includeNotes ? [...CODER_DIFF_RUBRIC_WITH_NOTES] : [...CODER_DIFF_RUBRIC]
+    );
   }
 
   return finalizePacket(byId);
@@ -290,4 +325,383 @@ export const validateBlindJudgeAnswers = (
   );
 
   return { judged_cases: packet.cases.length, judgments };
+};
+
+interface PairwiseCellIdentity {
+  readonly role: "coder" | "pair";
+  readonly agent_profile: string;
+  readonly reviewer_model: string | null;
+  readonly repetition: number;
+}
+
+export interface PairwiseJudgeCase {
+  readonly id: string;
+  readonly task_id: string;
+  readonly cell: PairwiseCellIdentity;
+  readonly model_a: string;
+  readonly model_b: string;
+  readonly diff_a: string;
+  readonly diff_b: string;
+  readonly task_spec: string;
+  readonly added_lines_a: number;
+  readonly added_lines_b: number;
+}
+
+export type PairwiseChoice = "first" | "second" | "tie";
+
+interface PairwiseJudgeVerdict {
+  readonly id: string;
+  readonly task_id: string;
+  readonly cell: PairwiseCellIdentity;
+  readonly model_a: string;
+  readonly model_b: string;
+  readonly ab_choice: PairwiseChoice;
+  readonly ba_choice: PairwiseChoice;
+  readonly position_bias_flip: boolean;
+  readonly winner: "model_a" | "model_b" | "tie";
+  readonly added_lines_delta: number;
+}
+
+export const assertCrossVendorJudge = (
+  judgeModel: string,
+  candidateModels: readonly string[]
+): void => {
+  const judgeProvider = parseModelSpec(judgeModel).providerID;
+
+  for (const model of new Set(candidateModels)) {
+    const candidateProvider = parseModelSpec(model).providerID;
+
+    if (candidateProvider === judgeProvider) {
+      throw new Error(
+        `Cross-vendor judge required: judge provider "${judgeProvider}" matches candidate model "${model}".`
+      );
+    }
+  }
+};
+
+interface TaskCandidateDiff {
+  readonly model: string;
+  readonly diff: string;
+  readonly taskSpec: string;
+  readonly addedLines: number;
+}
+
+const buildTaskPairs = (
+  taskId: string,
+  cell: PairwiseCellIdentity,
+  entries: readonly TaskCandidateDiff[]
+): readonly PairwiseJudgeCase[] => {
+  const sorted = [...entries].toSorted((left, right) =>
+    left.model.localeCompare(right.model)
+  );
+
+  const pairs: PairwiseJudgeCase[] = [];
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    for (let j = i + 1; j < sorted.length; j += 1) {
+      const first = sorted[i];
+      const second = sorted[j];
+
+      if (first === undefined || second === undefined) {
+        continue;
+      }
+
+      const id = createHash("sha256")
+        .update(
+          canonicalJsonStringify({
+            task_id: taskId,
+            cell: {
+              role: cell.role,
+              agent_profile: cell.agent_profile,
+              reviewer_model: cell.reviewer_model,
+              repetition: cell.repetition,
+            },
+            diff_a: first.diff,
+            diff_b: second.diff,
+          })
+        )
+        .digest("hex");
+
+      pairs.push({
+        id,
+        task_id: taskId,
+        cell,
+        model_a: first.model,
+        model_b: second.model,
+        diff_a: first.diff,
+        diff_b: second.diff,
+        task_spec: first.taskSpec,
+        added_lines_a: first.addedLines,
+        added_lines_b: second.addedLines,
+      });
+    }
+  }
+
+  return pairs;
+};
+
+export const buildPairwiseJudgeCases = async (
+  results: readonly TrialResult[],
+  judgeModel: string,
+  options?: Pick<CoderDiffJudgeOptions, "normalize" | "passingOnly">
+): Promise<readonly PairwiseJudgeCase[]> => {
+  const passingOnly = options?.passingOnly ?? true;
+  const normalize = options?.normalize ?? true;
+
+  const byCell = new Map<
+    string,
+    {
+      readonly taskId: string;
+      readonly cell: PairwiseCellIdentity;
+      readonly entries: TaskCandidateDiff[];
+    }
+  >();
+
+  const candidateModels: string[] = [];
+
+  for (const trial of results) {
+    if (
+      (trial.role !== "coder" && trial.role !== "pair") ||
+      trial.checks.dry_run_fixture_ready === true ||
+      trial.partial ||
+      (passingOnly && !trial.passed)
+    ) {
+      continue;
+    }
+
+    let rawDiff = splitGitDiffSections(trial.git_diff).join("");
+
+    if (normalize) {
+      // oxlint-disable-next-line no-await-in-loop -- Normalize diffs sequentially to bound host formatter subprocesses.
+      const craft = await analyzeTrialCodeCraft(trial);
+
+      if (craft !== null && craft.normalizedDiff.trim().length > 0) {
+        rawDiff = craft.normalizedDiff;
+      }
+    }
+
+    if (!rawDiff.trim()) {
+      continue;
+    }
+
+    candidateModels.push(trial.model);
+    const scrubbedDiff = scrubWorkspacePaths(rawDiff, trial.repo_dir);
+
+    const cell: PairwiseCellIdentity = {
+      role: trial.role,
+      agent_profile: trial.agent_profile,
+      reviewer_model: trial.reviewer_model,
+      repetition: trial.repetition,
+    };
+
+    const cellKey = JSON.stringify([
+      trial.task_id,
+      cell.role,
+      cell.agent_profile,
+      cell.reviewer_model ?? "",
+      cell.repetition,
+    ]);
+
+    const bucket = byCell.get(cellKey) ?? {
+      taskId: trial.task_id,
+      cell,
+      entries: [],
+    };
+
+    if (!bucket.entries.some((entry) => entry.model === trial.model)) {
+      bucket.entries.push({
+        model: trial.model,
+        diff: scrubbedDiff,
+        taskSpec: scrubWorkspacePaths(trial.task_spec, trial.repo_dir),
+        addedLines: parseDiffMetrics(scrubbedDiff).addedLines,
+      });
+      byCell.set(cellKey, bucket);
+    }
+  }
+
+  assertCrossVendorJudge(judgeModel, candidateModels);
+
+  const pairs: PairwiseJudgeCase[] = [];
+
+  for (const [, bucket] of [...byCell.entries()].toSorted(([a], [b]) =>
+    a.localeCompare(b)
+  )) {
+    pairs.push(...buildTaskPairs(bucket.taskId, bucket.cell, bucket.entries));
+  }
+
+  return pairs;
+};
+
+export const formatPairwiseJudgePrompt = (
+  pair: PairwiseJudgeCase,
+  order: "AB" | "BA"
+): string => {
+  const firstDiff = order === "AB" ? pair.diff_a : pair.diff_b;
+  const secondDiff = order === "AB" ? pair.diff_b : pair.diff_a;
+
+  return [
+    "Compare two blinded candidate diffs for the task below on idiomatic control flow, error/resource handling, and abstraction size.",
+    'Reply with a single JSON object: {"winner":"first"|"second"|"tie","reason":"..."}',
+    "",
+    "## Task",
+    pair.task_spec,
+    "",
+    "## Candidate First",
+    "```diff",
+    firstDiff.trim(),
+    "```",
+    "",
+    "## Candidate Second",
+    "```diff",
+    secondDiff.trim(),
+    "```",
+  ].join("\n");
+};
+
+export const parsePairwiseChoice = (text: string): PairwiseChoice => {
+  const trimmed = text.trim();
+
+  if (trimmed === "first" || trimmed === "second" || trimmed === "tie") {
+    return trimmed;
+  }
+
+  const fenced = /^```(?:json)?\s*\n(?<body>[\s\S]*?)\n```$/iu.exec(trimmed);
+  const candidate = fenced?.groups?.body?.trim() ?? trimmed;
+
+  try {
+    const parsed = parseJsonText(candidate);
+
+    if (isJsonObject(parsed) && isString(parsed.winner)) {
+      const normalized = parsed.winner.trim().toLowerCase();
+
+      if (
+        normalized === "first" ||
+        normalized === "second" ||
+        normalized === "tie"
+      ) {
+        return normalized;
+      }
+    }
+  } catch {
+    // Fall through to explicit invalid-response error.
+  }
+
+  throw new Error(
+    `Invalid pairwise judge response (expected JSON {"winner":"first"|"second"|"tie"}): ${text.slice(0, 120)}`
+  );
+};
+
+const pearsonCorrelation = (
+  xs: readonly number[],
+  ys: readonly number[]
+): number | null => {
+  if (xs.length < 2 || xs.length !== ys.length) {
+    return null;
+  }
+
+  const n = xs.length;
+  const meanX = xs.reduce((sum, val) => sum + val, 0) / n;
+  const meanY = ys.reduce((sum, val) => sum + val, 0) / n;
+
+  let cov = 0;
+  let varX = 0;
+  let varY = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const dx = (xs[i] ?? 0) - meanX;
+    const dy = (ys[i] ?? 0) - meanY;
+    cov += dx * dy;
+    varX += dx * dx;
+    varY += dy * dy;
+  }
+
+  if (varX === 0 || varY === 0) {
+    return null;
+  }
+
+  return Math.round((cov / Math.sqrt(varX * varY)) * 1000) / 1000;
+};
+
+const mapChoiceToModel = (
+  choice: PairwiseChoice,
+  order: "AB" | "BA"
+): "model_a" | "model_b" | "tie" => {
+  if (choice === "tie") {
+    return "tie";
+  }
+
+  if (order === "AB") {
+    return choice === "first" ? "model_a" : "model_b";
+  }
+
+  return choice === "first" ? "model_b" : "model_a";
+};
+
+export const runOrderSwappedPairwiseJudge = async (
+  judgeModel: string,
+  pairs: readonly PairwiseJudgeCase[],
+  evaluatePair: (
+    pair: PairwiseJudgeCase,
+    order: "AB" | "BA"
+  ) => Promise<PairwiseChoice> | PairwiseChoice
+) => {
+  const verdicts: PairwiseJudgeVerdict[] = [];
+  const modelWins: Record<string, number> = {};
+  const lineDeltas: number[] = [];
+  const winScores: number[] = [];
+  let flips = 0;
+
+  for (const pair of pairs) {
+    // oxlint-disable-next-line no-await-in-loop -- Run order-swapped passes sequentially per pair to avoid rate spikes.
+    const abChoice = await evaluatePair(pair, "AB");
+    // oxlint-disable-next-line no-await-in-loop -- Run reverse pass after forward pass.
+    const baChoice = await evaluatePair(pair, "BA");
+
+    const abMapped = mapChoiceToModel(abChoice, "AB");
+    const baMapped = mapChoiceToModel(baChoice, "BA");
+    const positionBiasFlip = abMapped !== baMapped;
+
+    if (positionBiasFlip) {
+      flips += 1;
+    }
+
+    const winner: "model_a" | "model_b" | "tie" = positionBiasFlip
+      ? "tie"
+      : abMapped;
+
+    if (winner === "model_a") {
+      modelWins[pair.model_a] = (modelWins[pair.model_a] ?? 0) + 1;
+      winScores.push(1);
+    } else if (winner === "model_b") {
+      modelWins[pair.model_b] = (modelWins[pair.model_b] ?? 0) + 1;
+      winScores.push(-1);
+    } else {
+      winScores.push(0);
+    }
+
+    const addedLinesDelta = pair.added_lines_a - pair.added_lines_b;
+    lineDeltas.push(addedLinesDelta);
+
+    verdicts.push({
+      id: pair.id,
+      task_id: pair.task_id,
+      cell: pair.cell,
+      model_a: pair.model_a,
+      model_b: pair.model_b,
+      ab_choice: abChoice,
+      ba_choice: baChoice,
+      position_bias_flip: positionBiasFlip,
+      winner,
+      added_lines_delta: addedLinesDelta,
+    });
+  }
+
+  return {
+    judge_model: judgeModel,
+    total_pairs: pairs.length,
+    position_bias_flips: flips,
+    verbosity_bias_correlation: pearsonCorrelation(lineDeltas, winScores),
+    model_wins: modelWins,
+    verdicts,
+  };
 };

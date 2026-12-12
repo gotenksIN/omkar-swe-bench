@@ -17,9 +17,12 @@ interface SymlinkMount {
   readonly path: string;
 }
 
+export const SANDBOX_REPO_DIR = "/work/project";
+
 export interface MountPlanInput {
   readonly trialDir: string;
   readonly repoDir: string;
+  readonly virtualRepoDir?: string;
   readonly hostHome: string;
   readonly readOnlyRepo: boolean;
   readonly commitGuardCacheDir: string | null;
@@ -179,6 +182,12 @@ const addCacheAndTsMounts = (
   }
 
   if (input.tsCompilerDirs.length > 0) {
+    const virtualModulesRoot =
+      input.virtualRepoDir !== undefined &&
+      input.virtualRepoDir !== input.repoDir
+        ? nodePath.join(nodePath.dirname(input.virtualRepoDir), "node_modules")
+        : null;
+
     for (const entry of input.tsCompilerDirs) {
       const source = resolveTsCompilerDir(entry);
 
@@ -190,6 +199,16 @@ const addCacheAndTsMounts = (
 
       ensureParent(target);
       bind({ source, target, readOnly: true, isFile: false });
+
+      if (virtualModulesRoot !== null) {
+        const virtualTarget = nodePath.join(
+          virtualModulesRoot,
+          entry.packageSubpath
+        );
+
+        ensureParent(virtualTarget);
+        bind({ source, target: virtualTarget, readOnly: true, isFile: false });
+      }
     }
 
     const tsBin = nodePath.join(trialDir, "ts-bin");
@@ -256,6 +275,17 @@ export const compileMountPlan = (input: MountPlanInput): MountPlan => {
 
   if (input.readOnlyRepo) {
     bind({ source: repoDir, target: repoDir, readOnly: true, isFile: false });
+  }
+
+  if (input.virtualRepoDir !== undefined && input.virtualRepoDir !== repoDir) {
+    ensureParent(input.virtualRepoDir);
+    bind({
+      source: repoDir,
+      target: input.virtualRepoDir,
+      readOnly: input.readOnlyRepo,
+      isFile: false,
+    });
+    bwrapArgs.push("--chdir", input.virtualRepoDir);
   }
 
   const config = nodePath.join(trialDir, "config");
