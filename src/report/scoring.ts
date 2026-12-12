@@ -8,7 +8,8 @@ export type FailureTier =
   | "self_healed_friction"
   | "hygiene_nudge"
   | "broken_deliverable"
-  | "timeout_crash";
+  | "timeout_crash"
+  | "grader_error";
 
 interface DiffMetrics {
   readonly addedLines: number;
@@ -42,6 +43,7 @@ interface TierCounts {
   readonly hygiene_nudge: number;
   readonly broken_deliverable: number;
   readonly timeout_crash: number;
+  readonly grader_error: number;
 }
 
 export interface ModelRoleSummary {
@@ -326,6 +328,18 @@ export const scoreTrial = (trial: TrialResult): TrialAutonomyScore => {
 
   const diff = parseDiffMetrics(trial.git_diff);
 
+  if (
+    trial.checks.grader_error === false ||
+    trial.error_message?.startsWith("grader_error:") === true
+  ) {
+    return buildTrialScore(trial, rootToolErrors, diff, {
+      lsas: 0,
+      zsdr: false,
+      tier: "grader_error",
+      failedTierA: ["grader_error"],
+    });
+  }
+
   if (trial.timed_out || trial.exit_code !== 0 || trial.partial) {
     return buildTrialScore(trial, rootToolErrors, diff, {
       lsas: 0,
@@ -555,6 +569,7 @@ const emptyTierCounts = () => ({
   hygiene_nudge: 0,
   broken_deliverable: 0,
   timeout_crash: 0,
+  grader_error: 0,
 });
 
 const addTierCounts = (left: TierCounts, right: TierCounts): TierCounts => ({
@@ -563,6 +578,7 @@ const addTierCounts = (left: TierCounts, right: TierCounts): TierCounts => ({
   hygiene_nudge: left.hygiene_nudge + right.hygiene_nudge,
   broken_deliverable: left.broken_deliverable + right.broken_deliverable,
   timeout_crash: left.timeout_crash + right.timeout_crash,
+  grader_error: left.grader_error + right.grader_error,
 });
 
 const taskMedianAddedLines = (

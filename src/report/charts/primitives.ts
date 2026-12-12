@@ -57,6 +57,8 @@ const SVG_THEME_STYLE = `<style>
   --t-broken-ink: #ffffff;
   --t-timeout: #a3a3a3;
   --t-timeout-ink: #000000;
+  --t-grader: #7c3aed;
+  --t-grader-ink: #ffffff;
   --m-top: #18181b;
   --m-high: #3167f6;
   --m-mid: #f5a623;
@@ -96,6 +98,8 @@ const SVG_THEME_STYLE = `<style>
     --t-broken-ink: #000000;
     --t-timeout: #525252;
     --t-timeout-ink: #ffffff;
+    --t-grader: #a78bfa;
+    --t-grader-ink: #09090b;
     --m-top: #ffffff;
     --m-high: #3b82f6;
     --m-mid: #f5a623;
@@ -218,6 +222,12 @@ export const TIER_BY_KEY: Readonly<Record<FailureTier, TierPresentation>> = {
     label: "Timeout / crash",
     fillVar: "var(--t-timeout)",
     inkVar: "var(--t-timeout-ink)",
+  },
+  grader_error: {
+    key: "grader_error",
+    label: "Grader error",
+    fillVar: "var(--t-grader)",
+    inkVar: "var(--t-grader-ink)",
   },
 };
 

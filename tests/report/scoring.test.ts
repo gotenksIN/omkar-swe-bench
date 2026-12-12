@@ -312,6 +312,29 @@ test("summarizes combined coder ACI, all reviewer tasks, and pair matrix", () =>
   expect(summary.pairMatrix).toHaveLength(2);
 });
 
+test("classifies grader_error distinctly from timeout_crash", () => {
+  const fromCheck = scoreTrial(
+    makeTrial({
+      exit_code: 0,
+      timed_out: false,
+      partial: false,
+      passed: false,
+      score: 0,
+      checks: { grader_error: false },
+      error_message: "grader_error: git show exited 128",
+    })
+  );
+
+  expect(fromCheck.tier).toBe("grader_error");
+  expect(fromCheck.lsas).toBe(0);
+  expect(fromCheck.zsdr).toBe(false);
+  expect(fromCheck.failedTierA).toEqual(["grader_error"]);
+
+  const summary = summarizeBenchmark([fromCheck.trial]);
+  expect(summary.coderRows[0]?.tierCounts.grader_error).toBe(1);
+  expect(summary.coderRows[0]?.tierCounts.timeout_crash).toBe(0);
+});
+
 test("excludes dry-run fixture rows from benchmark summaries", () => {
   const summary = summarizeBenchmark([
     makeTrial({ passed: false, score: 0, checks: { unit_tests_pass: false } }),

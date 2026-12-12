@@ -33,7 +33,7 @@ import { computeTelemetry } from "../driver/telemetry.ts";
 import { captureGitState } from "../graders/git.ts";
 import { extractSessionEvidence } from "../graders/trace.ts";
 import { computeGradeResult } from "../graders/types.ts";
-import type { GitState } from "../graders/types.ts";
+import type { Evidence, GitState } from "../graders/types.ts";
 import { buildTrialEnv } from "../sandbox/env.ts";
 import { compileMountPlan, containsPath } from "../sandbox/mount-plan.ts";
 import type { MountPlan } from "../sandbox/mount-plan.ts";
@@ -505,6 +505,57 @@ const runTrialLifecycle = async (
     ...computeTelemetry(run, outerRetries, spentRetryUsd),
   });
 
+  const gradeTrialSafely = async (
+    evidence: Evidence,
+    fixture: TaskSetupResult,
+    gradeOptions: {
+      readonly dryRun: boolean;
+      readonly fixtureReady: boolean;
+      readonly runExitCode: number;
+      readonly runInterrupted: boolean;
+    }
+  ): Promise<{
+    readonly rawGrade: ReturnType<typeof computeGradeResult>;
+    readonly graderError: string | null;
+  }> => {
+    if (gradeOptions.dryRun || signal.aborted) {
+      return {
+        rawGrade: computeGradeResult(
+          gradeOptions.fixtureReady ? { dry_run_fixture_ready: true } : {},
+          {
+            timedOut: false,
+            reviewDiff: fixture.reviewDiff,
+          }
+        ),
+        graderError: null,
+      };
+    }
+
+    try {
+      return {
+        rawGrade: await task.grade(evidence, fixture),
+        graderError: null,
+      };
+    } catch (error) {
+      const graderError = formatUnexpectedError(error, signal.aborted);
+      const isPartial = signal.aborted || gradeOptions.runInterrupted;
+
+      return {
+        rawGrade: computeGradeResult(
+          { grader_error: false },
+          {
+            notes: [`grader_error: ${graderError}`],
+            timedOut: evidence.timedOut,
+            exitCode: isPartial ? 130 : gradeOptions.runExitCode,
+            partial: isPartial,
+            reviewDiff: fixture.reviewDiff,
+          }
+        ),
+        graderError,
+      };
+    }
+  };
+
   const buildFinalTrialResult = async (
     fixture: TaskSetupResult,
     beforeGit: GitState
@@ -553,39 +604,36 @@ const runTrialLifecycle = async (
 
     const reviewerModels = actualReviewerModels(handoffs);
 
-    const rawGrade =
-      dryRun || signal.aborted
-        ? computeGradeResult(
-            fixtureReady ? { dry_run_fixture_ready: true } : {},
-            {
-              timedOut: false,
-              reviewDiff: fixture.reviewDiff,
-            }
-          )
-        : await task.grade(
-            {
-              ...root,
-              repoDir,
-              trialDir,
-              tools,
-              shellRuns,
-              beforeGit,
-              afterGit,
-              baselineHead: fixture.baselineHead,
-              reviewerText,
-              reviewHandoffs: handoffs,
-              actualReviewerModels: reviewerModels,
-              timedOut: run.timedOut,
-              questionFormCount: run.questionFormCount,
-            },
-            fixture
-          );
+    const { rawGrade, graderError } = await gradeTrialSafely(
+      {
+        ...root,
+        repoDir,
+        trialDir,
+        tools,
+        shellRuns,
+        beforeGit,
+        afterGit,
+        baselineHead: fixture.baselineHead,
+        reviewerText,
+        reviewHandoffs: handoffs,
+        actualReviewerModels: reviewerModels,
+        timedOut: run.timedOut,
+        questionFormCount: run.questionFormCount,
+      },
+      fixture,
+      {
+        dryRun,
+        fixtureReady,
+        runExitCode: run.exitCode,
+        runInterrupted: run.interrupted,
+      }
+    );
 
     const partial = signal.aborted || run.interrupted;
     const exitCode = partial ? 130 : run.exitCode;
 
     const checks =
-      !dryRun && task.role === "pair"
+      !dryRun && task.role === "pair" && graderError === null
         ? {
             ...rawGrade.checks,
             reviewer_model_matched:
@@ -601,7 +649,11 @@ const runTrialLifecycle = async (
       partial,
     });
 
-    const error = formatRunError(partial, run.errorDiagnostic);
+    const runError = formatRunError(partial, run.errorDiagnostic);
+
+    const error =
+      runError ??
+      (graderError === null ? null : `grader_error: ${graderError}`);
 
     const finalResult: TrialResult = {
       ...resultIdentity(),
@@ -610,7 +662,7 @@ const runTrialLifecycle = async (
       passed: grade.passed,
       score: grade.score,
       checks,
-      notes: error === null ? grade.notes : [...grade.notes, error],
+      notes: runError === null ? grade.notes : [...grade.notes, runError],
       pedantry_flags: grade.pedantryFlags,
       false_positive_p0_p2: grade.falsePositiveP0P2,
       nitpick_p3: grade.nitpickP3,

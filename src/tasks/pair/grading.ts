@@ -237,7 +237,8 @@ const separateCommits = async (
     `${baseline}..${head}`
   );
 
-  const commits = rawCommits.trim().split("\n");
+  const trimmed = rawCommits.trim();
+  const commits = trimmed.length === 0 ? [] : trimmed.split("\n");
 
   if (commits.length !== pathsByCommit.length) {
     return false;

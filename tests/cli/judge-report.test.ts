@@ -1033,9 +1033,10 @@ await server.stop(true);
     expect(results[1]).toMatchObject({
       passed: false,
       score: 0,
-      exit_code: 1,
+      exit_code: 0,
       partial: false,
-      error_message: "Error: Synthetic host grader crash.",
+      checks: { grader_error: false },
+      error_message: "grader_error: Error: Synthetic host grader crash.",
     });
   } finally {
     if (previousPath === undefined) {

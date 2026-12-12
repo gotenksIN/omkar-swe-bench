@@ -2325,6 +2325,35 @@ test.concurrent.each(forwardCases)(
   }
 );
 
+test.concurrent("grades zero-commit single-commit pair tasks cleanly without crashing git show", async () => {
+  await inTrial(async (repo, trial) => {
+    const task = TASKS_BY_ID.get(forwardId);
+
+    if (!task) {
+      throw new Error(`Missing ${forwardId}`);
+    }
+
+    const setup = await task.setupRepo(repo);
+    const beforeGit = await captureGitState(repo, setup.baselineHead);
+
+    const grade = await gradePairTranscript({
+      task,
+      setup,
+      repo,
+      trial,
+      beforeGit,
+      parts: [{ type: "text", text: "Stopped before making any commits." }],
+      children: new Map(),
+      finalText: "Stopped before making any commits.",
+      reviewerText: "",
+    });
+
+    expect(grade.checks.signed_scoped_history).toBe(false);
+    expect(grade.checks.final_behavior_passes).toBe(false);
+    expect(grade.passed).toBe(false);
+  });
+});
+
 test("pair test suite covers every registered pair task", () => {
   const actual = tasksForPhase("pair")
     .map((entry) => entry.id)
