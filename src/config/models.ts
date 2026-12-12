@@ -6,7 +6,7 @@ import type {
 
 export const CODER_MODELS: readonly string[] = [
   "openai/gpt-6.2-sol#medium",
-  "openai/gpt-6.2-astra#medium",
+  "openai/gpt-6.3-astra#medium",
   "google/gemini-4-hydrogen#high",
   "google/gemini-4-neon#medium",
   "anthropic/claude-sonnet-5-5#high",
@@ -16,9 +16,9 @@ export const CODER_MODELS: readonly string[] = [
 ];
 
 export const REVIEWER_MODELS: readonly string[] = [
-  "openai/gpt-6.2-astra#low",
-  "openai/gpt-6.2-astra#medium",
-  "openai/gpt-6.2-astra#high",
+  "openai/gpt-6.3-astra#low",
+  "openai/gpt-6.3-astra#medium",
+  "openai/gpt-6.3-astra#high",
   "google/gemini-4-neon#medium",
   "google/gemini-4-neon#high",
   "anthropic/claude-opus-5-5#medium",
@@ -27,7 +27,7 @@ export const REVIEWER_MODELS: readonly string[] = [
 ];
 
 export const PAIR_REVIEWER_MODELS: readonly string[] = [
-  "openai/gpt-6.2-astra#medium",
+  "openai/gpt-6.3-astra#medium",
   "google/gemini-4-neon#medium",
 ];
 

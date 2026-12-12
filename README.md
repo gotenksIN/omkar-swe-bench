@@ -162,9 +162,9 @@ Repeat `--coder-model` or `--reviewer-model` on the CLI to override either list.
 
 | Default `coder` models (8)         | Default `code-reviewer` models (8) |
 | ---------------------------------- | ---------------------------------- |
-| `openai/gpt-6.2-sol#medium`        | `openai/gpt-6.2-astra#low`         |
-| `openai/gpt-6.2-astra#medium`      | `openai/gpt-6.2-astra#medium`      |
-| `google/gemini-4-hydrogen#high`    | `openai/gpt-6.2-astra#high`        |
+| `openai/gpt-6.2-sol#medium`        | `openai/gpt-6.3-astra#low`         |
+| `openai/gpt-6.3-astra#medium`      | `openai/gpt-6.3-astra#medium`      |
+| `google/gemini-4-hydrogen#high`    | `openai/gpt-6.3-astra#high`        |
 | `google/gemini-4-neon#medium`      | `google/gemini-4-neon#medium`      |
 | `anthropic/claude-sonnet-5-5#high` | `google/gemini-4-neon#high`        |
 | `anthropic/claude-opus-5-5#medium` | `anthropic/claude-opus-5-5#medium` |
@@ -275,7 +275,7 @@ The package exposes `omkar-swe-bench` (or invoke `bun ./src/cli.ts` directly in 
 | `--phase <all\|coder\|reviewer\|pair>`        | `all`; select a stage or run all stages                                                                                                         |
 | `--task <id>`                                 | All tasks in the selected phase; repeat to filter specific task IDs                                                                             |
 | `--coder-model <provider/model[#variant]>`    | The 8 coder specs in [`src/config/models.ts`](src/config/models.ts); repeat to replace the list                                                 |
-| `--reviewer-model <provider/model[#variant]>` | All 8 reviewer specs for solo review, and `openai/gpt-6.2-astra#medium` + `google/gemini-4-neon#medium` for pairs; repeat to replace both lists |
+| `--reviewer-model <provider/model[#variant]>` | All 8 reviewer specs for solo review, and `openai/gpt-6.3-astra#medium` + `google/gemini-4-neon#medium` for pairs; repeat to replace both lists |
 | `--all-pairs`                                 | Off; pair each selected coder model with all default reviewer models unless you pass `--reviewer-model`                                         |
 | `--trials-per-cell <n>`                       | `1`; positive integer repetitions per task and model or model pair                                                                              |
 | `--workers <n>`                               | `4`; positive integer maximum concurrent trials (capped at 2 concurrent trials per provider by default)                                         |
