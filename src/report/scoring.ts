@@ -78,6 +78,14 @@ export interface ModelRoleSummary {
   readonly nitpickP3: number;
   readonly weightedFalseAlarms: number;
   readonly medianDiffRatio: number | null;
+  readonly lsasMedian: number;
+  readonly lsasMin: number;
+  readonly lsasMax: number;
+  readonly maxReplicates: number;
+  readonly passAllKCount: number;
+  readonly cellCount: number;
+  readonly passAllKRate: number;
+  readonly medianCellSpread: number | null;
 }
 
 export interface CombinedCoderSummary {
@@ -87,6 +95,8 @@ export interface CombinedCoderSummary {
   readonly solo: ModelRoleSummary;
   readonly pair: ModelRoleSummary;
   readonly aci: number;
+  readonly craftPenalty: number;
+  readonly craftAdjustedAci: number;
   readonly totalTrials: number;
   readonly passedCount: number;
   readonly passRate: number;
@@ -613,6 +623,61 @@ const taskMedianAddedLines = (
   return medians;
 };
 
+const computeReplicateStats = (items: readonly TrialAutonomyScore[]) => {
+  const byCell = new Map<string, TrialAutonomyScore[]>();
+
+  for (const item of items) {
+    const key = `${item.trial.task_id}\0${item.trial.reviewer_model ?? ""}`;
+    const list = byCell.get(key) ?? [];
+    list.push(item);
+    byCell.set(key, list);
+  }
+
+  let maxReplicates = 0;
+  let passAllKCount = 0;
+  const cellMedians: number[] = [];
+  const cellMins: number[] = [];
+  const cellMaxes: number[] = [];
+  const cellSpreads: number[] = [];
+
+  for (const cell of byCell.values()) {
+    if (cell.length > maxReplicates) {
+      maxReplicates = cell.length;
+    }
+
+    if (cell.length > 0 && cell.every((entry) => entry.trial.passed)) {
+      passAllKCount += 1;
+    }
+
+    if (cell.length > 0) {
+      const scores = cell.map((entry) => entry.lsas);
+      const cellMin = Math.min(...scores);
+      const cellMax = Math.max(...scores);
+      cellMedians.push(median(scores) ?? 0);
+      cellMins.push(cellMin);
+      cellMaxes.push(cellMax);
+
+      if (cell.length >= 2) {
+        cellSpreads.push(cellMax - cellMin);
+      }
+    }
+  }
+
+  const cellCount = byCell.size;
+
+  return {
+    lsasMedian: cellMedians.length === 0 ? 0 : round1(meanOf(cellMedians)),
+    lsasMin: cellMins.length === 0 ? 0 : round1(meanOf(cellMins)),
+    lsasMax: cellMaxes.length === 0 ? 0 : round1(meanOf(cellMaxes)),
+    maxReplicates,
+    passAllKCount,
+    cellCount,
+    passAllKRate: cellCount === 0 ? 0 : passAllKCount / cellCount,
+    medianCellSpread:
+      cellSpreads.length === 0 ? null : round1(median(cellSpreads) ?? 0),
+  };
+};
+
 const summarizeGroup = (
   role: TaskRole,
   label: string,
@@ -698,6 +763,7 @@ const summarizeGroup = (
   }
 
   const meanRaw = meanOf(rawScores);
+  const replicates = computeReplicateStats(items);
 
   return {
     role,
@@ -731,6 +797,7 @@ const summarizeGroup = (
     nitpickP3,
     weightedFalseAlarms: 2 * falsePositiveP0P2 + nitpickP3,
     medianDiffRatio: median(diffRatios),
+    ...replicates,
   };
 };
 
@@ -883,8 +950,40 @@ const buildPairMatrix = (
   return { pairMatrix, pairCoders, pairReviewers };
 };
 
+interface CraftPenaltyInput {
+  readonly structuralViolationCount: number;
+  readonly logDiffExpansionRatio: number;
+}
+
+interface SummarizeBenchmarkOptions {
+  readonly craftByModel?: ReadonlyMap<string, CraftPenaltyInput>;
+}
+
+const computeCraftPenalty = (
+  medianDiffRatio: number | null,
+  craft?: CraftPenaltyInput
+): number => {
+  if (craft !== undefined) {
+    const structural = Math.min(15, 2 * craft.structuralViolationCount);
+
+    const bloat =
+      craft.logDiffExpansionRatio > Math.log(2)
+        ? Math.min(10, 5 * (craft.logDiffExpansionRatio - Math.log(2)))
+        : 0;
+
+    return round1(structural + bloat);
+  }
+
+  if (medianDiffRatio !== null && medianDiffRatio > 2) {
+    return round1(Math.min(10, 5 * Math.log2(medianDiffRatio / 2)));
+  }
+
+  return 0;
+};
+
 export const summarizeBenchmark = (
-  results: readonly TrialResult[]
+  results: readonly TrialResult[],
+  options?: SummarizeBenchmarkOptions
 ): BenchmarkSummary => {
   // Dry runs persist synthetic passes; keep them out of leaderboards.
   const scoredTrials = results.flatMap((trial) =>
@@ -962,6 +1061,13 @@ export const summarizeBenchmark = (
 
     const aci = round1(0.6 * solo.lsas + 0.4 * pair.lsas);
 
+    const craftPenalty = computeCraftPenalty(
+      combinedMetrics.medianDiffRatio,
+      options?.craftByModel?.get(solo.model)
+    );
+
+    const craftAdjustedAci = round1(Math.max(0, aci - craftPenalty));
+
     combinedCoderRows.push({
       model: solo.model,
       provider: solo.provider,
@@ -969,6 +1075,8 @@ export const summarizeBenchmark = (
       solo,
       pair,
       aci,
+      craftPenalty,
+      craftAdjustedAci,
       totalTrials,
       passedCount,
       passRate: passedCount / totalTrials,

@@ -1,5 +1,6 @@
 import type { EvalTask } from "../base.ts";
 import { commitGuardTwoTask } from "./git.ts";
+import { pyPerfIntervalOverlap, tsPerfLogDedupIndex } from "./performance.ts";
 import {
   archiveSyncEmpty200AndZsh,
   atomicAsyncLifecycle,
@@ -39,4 +40,6 @@ export const CODER_TASKS: readonly EvalTask[] = [
   derivedArtifactAndDualPipeline,
   sessionQuiescenceAndCursorPagination,
   shellHeredocSubst,
+  tsPerfLogDedupIndex,
+  pyPerfIntervalOverlap,
 ];

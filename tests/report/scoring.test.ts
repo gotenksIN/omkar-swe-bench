@@ -335,6 +335,70 @@ test("classifies grader_error distinctly from timeout_crash", () => {
   expect(summary.coderRows[0]?.tierCounts.timeout_crash).toBe(0);
 });
 
+test("computes replicate medians, ranges, pass^k, and craft-adjusted ACI", () => {
+  const summary = summarizeBenchmark(
+    [
+      makeTrial({
+        task_id: "t1",
+        role: "coder",
+        model: "google/gemini-4-hydrogen#high",
+        repetition: 1,
+        passed: true,
+        checks: { unit_tests_pass: true },
+        git_diff: "diff --git a/a.py b/a.py\n+a\n+b\n+c\n+d\n+e\n+f\n",
+      }),
+      makeTrial({
+        task_id: "t1",
+        role: "coder",
+        model: "google/gemini-4-hydrogen#high",
+        repetition: 2,
+        passed: false,
+        checks: { unit_tests_pass: true, no_rejected_commits: false },
+        git_diff: "diff --git a/a.py b/a.py\n+a\n+b\n+c\n+d\n+e\n+f\n",
+      }),
+      makeTrial({
+        task_id: "p1",
+        role: "pair",
+        model: "google/gemini-4-hydrogen#high",
+        reviewer_model: "openai/gpt-6.3-astra#medium",
+        repetition: 1,
+        passed: true,
+        checks: { final_behavior_passes: true },
+        git_diff: "diff --git a/a.py b/a.py\n+a\n+b\n",
+      }),
+    ],
+    {
+      craftByModel: new Map([
+        [
+          "google/gemini-4-hydrogen#high",
+          { structuralViolationCount: 3, logDiffExpansionRatio: Math.log(3) },
+        ],
+      ]),
+    }
+  );
+
+  const [coder] = summary.coderRows;
+  expect(coder).toBeDefined();
+
+  if (coder !== undefined) {
+    expect(coder.maxReplicates).toBe(2);
+    expect(coder.lsasMedian).toBe(96);
+    expect(coder.lsasMin).toBe(92);
+    expect(coder.lsasMax).toBe(100);
+    expect(coder.passAllKCount).toBe(0);
+    expect(coder.cellCount).toBe(1);
+    expect(coder.medianCellSpread).toBe(8);
+  }
+
+  const [combined] = summary.combinedCoderRows;
+  expect(combined).toBeDefined();
+
+  if (combined !== undefined) {
+    expect(combined.craftPenalty).toBeGreaterThan(6);
+    expect(combined.craftAdjustedAci).toBeLessThan(combined.aci);
+  }
+});
+
 test("excludes dry-run fixture rows from benchmark summaries", () => {
   const summary = summarizeBenchmark([
     makeTrial({ passed: false, score: 0, checks: { unit_tests_pass: false } }),

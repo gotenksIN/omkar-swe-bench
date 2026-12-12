@@ -140,6 +140,15 @@ export const renderMarkdownReport = (
   results: readonly TrialResult[]
 ): string => {
   const lines = ["# OmkarSWE bench", ""];
+  const summary = summarizeBenchmark(results);
+
+  const summaryRowsByRole: Readonly<
+    Record<(typeof roles)[number], readonly ModelRoleSummary[]>
+  > = {
+    "code-reviewer": summary.reviewerRows,
+    coder: summary.coderRows,
+    pair: summary.pairRows,
+  };
 
   for (const role of roles) {
     const groups = Map.groupBy(
@@ -179,7 +188,7 @@ export const renderMarkdownReport = (
       lines.push(row);
     }
 
-    lines.push("");
+    lines.push(...replicateAndTieNotes(summaryRowsByRole[role]), "");
   }
 
   lines.push(
@@ -217,6 +226,57 @@ export const renderMarkdownReport = (
   return `${lines.join("\n")}\n`;
 };
 
+const replicateAndTieNotes = (rows: readonly ModelRoleSummary[]): string[] => {
+  const notes: string[] = [];
+  const hasReplicates = rows.some((row) => row.maxReplicates >= 2);
+
+  if (hasReplicates) {
+    const summary = rows
+      .map(
+        (row) =>
+          `${displayModelLabel(row.label)}: med ${row.lsasMedian.toFixed(1)} (${row.lsasMin.toFixed(1)}–${row.lsasMax.toFixed(1)}), pass^k ${row.passAllKCount}/${row.cellCount}`
+      )
+      .join("; ");
+
+    notes.push("", `Replicate spread: ${summary}.`);
+  }
+
+  const spreadValues = rows.flatMap((row) =>
+    row.medianCellSpread === null ? [] : [row.medianCellSpread]
+  );
+
+  const tieBand = Math.max(
+    1,
+    spreadValues.length === 0 ? 0 : Math.max(...spreadValues)
+  );
+
+  const ties: string[] = [];
+
+  for (let i = 0; i + 1 < rows.length; i += 1) {
+    const upper = rows[i];
+    const lower = rows[i + 1];
+
+    if (
+      upper !== undefined &&
+      lower !== undefined &&
+      upper.lsas - lower.lsas <= tieBand
+    ) {
+      ties.push(
+        `${displayModelLabel(upper.label)} vs ${displayModelLabel(lower.label)} (Δ ${(upper.lsas - lower.lsas).toFixed(1)})`
+      );
+    }
+  }
+
+  if (ties.length > 0) {
+    notes.push(
+      "",
+      `Close-score ties (within ${tieBand.toFixed(1)} LSAS): ${ties.join("; ")}.`
+    );
+  }
+
+  return notes;
+};
+
 const compactRoleTableLines = (
   rows: readonly ModelRoleSummary[],
   isReviewer: boolean
@@ -247,6 +307,8 @@ const compactRoleTableLines = (
       );
     }
 
+    lines.push(...replicateAndTieNotes(rows));
+
     return lines;
   }
 
@@ -268,6 +330,8 @@ const compactRoleTableLines = (
       ])
     );
   }
+
+  lines.push(...replicateAndTieNotes(rows));
 
   return lines;
 };

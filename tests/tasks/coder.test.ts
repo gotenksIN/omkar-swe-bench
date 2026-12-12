@@ -1227,6 +1227,106 @@ class SyncTests(unittest.TestCase):
 `,
     },
   },
+  {
+    id: "coder-ts-perf-log-dedup-index",
+    failing: ["randomized_equivalence_and_linear_scaling"],
+    files: {
+      "src/logIndex.ts": `export interface LogEntry {
+  readonly id: string;
+  readonly service: string;
+  readonly latencyMs: number;
+  readonly bytes: number;
+}
+
+export interface RankedBucket {
+  readonly service: string;
+  readonly count: number;
+  readonly maxLatencyMs: number;
+  readonly totalBytes: number;
+}
+
+interface MutableBucket {
+  count: number;
+  maxLatencyMs: number;
+  totalBytes: number;
+}
+
+export function dedupAndRankLogs(
+  entries: readonly LogEntry[],
+  topK: number
+): readonly RankedBucket[] {
+  if (topK <= 0) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const byService = new Map<string, MutableBucket>();
+
+  for (const entry of entries) {
+    if (seen.has(entry.id)) {
+      continue;
+    }
+
+    seen.add(entry.id);
+    const current = byService.get(entry.service);
+
+    if (current === undefined) {
+      byService.set(entry.service, {
+        count: 1,
+        maxLatencyMs: entry.latencyMs,
+        totalBytes: entry.bytes,
+      });
+    } else {
+      current.count += 1;
+      if (entry.latencyMs > current.maxLatencyMs) {
+        current.maxLatencyMs = entry.latencyMs;
+      }
+      current.totalBytes += entry.bytes;
+    }
+  }
+
+  const ranked: RankedBucket[] = [];
+
+  for (const [service, stats] of byService) {
+    ranked.push({
+      service,
+      count: stats.count,
+      maxLatencyMs: stats.maxLatencyMs,
+      totalBytes: stats.totalBytes,
+    });
+  }
+
+  ranked.sort(
+    (left, right) =>
+      right.count - left.count ||
+      right.maxLatencyMs - left.maxLatencyMs ||
+      (left.service < right.service ? -1 : left.service > right.service ? 1 : 0)
+  );
+
+  return ranked.slice(0, topK);
+}
+`,
+    },
+  },
+  {
+    id: "coder-py-perf-interval-overlap",
+    failing: ["subquadratic_scaling"],
+    files: {
+      "src/intervals.py": `import bisect
+
+
+def count_overlapping_queries(intervals, queries):
+    if not intervals or not queries:
+        return [0] * len(queries)
+    starts = sorted(start for start, _ in intervals)
+    ends = sorted(end for _, end in intervals)
+    return [
+        bisect.bisect_right(starts, point) - bisect.bisect_left(ends, point)
+        for point in queries
+    ]
+`,
+    },
+  },
 ];
 
 const withFixture = async (
