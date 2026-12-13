@@ -215,9 +215,15 @@ test("round-trips results JSON, exports and validates judge CLI packets, and ren
     expect(readFileSync(path.join(bundleDir, "summary.md"), "utf-8")).toContain(
       "Combined Autonomous Coder Index"
     );
+    expect(readFileSync(path.join(bundleDir, "index.html"), "utf-8")).toContain(
+      "<!doctype html>"
+    );
     expect(
-      readFileSync(path.join(bundleDir, "report.html"), "utf-8")
+      readFileSync(path.join(bundleDir, "coders", "index.html"), "utf-8")
     ).toContain("<!doctype html>");
+    expect(readFileSync(path.join(bundleDir, "styles.css"), "utf-8")).toContain(
+      "--accent:"
+    );
     expect(
       readFileSync(
         path.join(bundleDir, "charts", "coder-cost-pareto.svg"),

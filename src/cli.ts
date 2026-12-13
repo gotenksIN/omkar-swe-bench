@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import nodePath from "node:path";
 
 import {
@@ -44,7 +44,7 @@ import {
 import { evaluateAblation, renderAblationMarkdown } from "./report/ablation.ts";
 import { renderBenchmarkCharts } from "./report/charts.ts";
 import { analyzeTrialsCodeCraft, renderCraftMarkdown } from "./report/craft.ts";
-import { renderHtmlReport } from "./report/html.ts";
+import { REPORT_OPTIONAL_PAGES, renderReportPages } from "./report/html.ts";
 import {
   renderDetailedReport,
   renderMarkdownReport,
@@ -631,12 +631,26 @@ const reportCommand = Command.make(
             nodePath.join(outDir, "summary.md"),
             `${renderDetailedReport(summary, charts, "charts")}${ablationSection}`
           );
-          atomicWriteFile(
-            nodePath.join(outDir, "report.html"),
-            renderHtmlReport(summary, charts)
-          );
+
+          const pages = renderReportPages(summary, charts, { ablation });
+
+          for (const relPath of REPORT_OPTIONAL_PAGES) {
+            if (!pages.has(relPath)) {
+              rmSync(nodePath.join(outDir, relPath), { force: true });
+            }
+          }
+
+          for (const [relPath, content] of pages) {
+            const targetPath = nodePath.join(outDir, relPath);
+            mkdirSync(nodePath.dirname(targetPath), {
+              recursive: true,
+              mode: 0o700,
+            });
+            atomicWriteFile(targetPath, content);
+          }
+
           progress(
-            `Wrote ${charts.length} chart(s), summary.md, and report.html -> ${outDir}`
+            `Wrote ${charts.length} chart(s), summary.md, and ${pages.size} site file(s) -> ${outDir}`
           );
         }
       },

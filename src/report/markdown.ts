@@ -450,7 +450,7 @@ export const renderDetailedReport = (
     `**${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated trials** · **${summary.totalResolved}/${summary.evaluatedTrials}** Pass@1 (${passPct}) · **$${summary.totalAttemptCostUsd.toFixed(2)}** attempt API cost`,
     "",
     ...coverageNotice(summary),
-    "Open [`report.html`](report.html) for interactive hover tooltips and phase tabs, or read [`craft.md`](craft.md) for host-side code craft metrics.",
+    "Open [`index.html`](index.html) for the multi-page report and interactive tooltips.",
     "",
     ...highlightRows(summary),
     ...detailsBlock(

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { renderBenchmarkCharts } from "../../src/report/charts.ts";
-import { renderHtmlReport } from "../../src/report/html.ts";
+import { renderReportPages } from "../../src/report/html.ts";
 import {
   renderDetailedReport,
   renderMarkdownReport,
@@ -105,14 +105,44 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
   expect(speedChart?.svg).toContain("PAR-1 Mean Wall Time per Task");
   expect(costChart?.svg).toContain("Mean Attempt Cost per Evaluated Task");
 
-  const html = renderHtmlReport(summary, charts);
-  expect(html.startsWith("<!doctype html>")).toBe(true);
-  expect(html).toContain("Claude Opus 5.5 (medium)");
-  expect(html).toContain("GPT-6.2 Astra (medium)");
-  expect(html).toContain("$0.97");
-  expect(html).not.toContain("LSAS");
-  expect(html).not.toContain("ZSDR");
-  expect(html).not.toMatch(/\b(?:src|href)=["']https?:\/\//iu);
+  const pages = renderReportPages(summary, charts);
+  expect([...pages.keys()].toSorted()).toEqual(
+    [
+      "app.js",
+      "coders/index.html",
+      "diagnostics/index.html",
+      "index.html",
+      "pairs/index.html",
+      "reviewers/index.html",
+      "styles.css",
+    ].toSorted()
+  );
+
+  const indexHtml = pages.get("index.html") ?? "";
+  const codersHtml = pages.get("coders/index.html") ?? "";
+  const reviewersHtml = pages.get("reviewers/index.html") ?? "";
+  const pairsHtml = pages.get("pairs/index.html") ?? "";
+  const diagnosticsHtml = pages.get("diagnostics/index.html") ?? "";
+
+  expect(indexHtml.startsWith("<!doctype html>")).toBe(true);
+  expect(indexHtml).toContain("Claude Opus 5.5 (medium)");
+  expect(indexHtml).toContain("GPT-6.2 Astra (medium)");
+  expect(indexHtml).toContain("$0.97");
+  expect(indexHtml).toContain('href="styles.css"');
+  expect(indexHtml).toContain('href="coders/index.html"');
+  expect(codersHtml).toContain('href="../styles.css"');
+  expect(codersHtml).toContain('data-chart-id="coder-cost-pareto"');
+  expect(reviewersHtml).toContain('data-chart-id="reviewer-calibration"');
+  expect(pairsHtml).toContain('data-chart-id="pair-synergy-matrix"');
+  expect(diagnosticsHtml).toContain("data-trial-filter");
+
+  for (const [relPath, content] of pages) {
+    if (relPath.endsWith(".html")) {
+      expect(content).not.toContain("LSAS");
+      expect(content).not.toContain("ZSDR");
+      expect(content).not.toMatch(/\b(?:src|href)=["']https?:\/\//iu);
+    }
+  }
 
   const detailed = renderDetailedReport(trials, charts, "charts");
   expect(detailed).toContain(
@@ -124,7 +154,7 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
   expect(detailed).not.toContain("ZSDR");
   expect(detailed).toMatch(/!\[[^\]]+\]\(charts\/coder-cost-pareto\.svg\)/u);
   expect(detailed).toMatch(/!\[[^\]]+\]\(charts\/pair-synergy-matrix\.svg\)/u);
-  expect(detailed).toContain("report.html");
+  expect(detailed).toContain("index.html");
 });
 
 test("generates only role-relevant charts for single-phase coder runs", () => {
