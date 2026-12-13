@@ -219,6 +219,19 @@ export const maxPromptLength = "4096" as string;
   ],
 });
 
+const modelsTestBody = `test("extracts provider, model ID, and optional variant", () => {
+  expect(parseModelSpec("openai/gpt-fast#medium")).toEqual({
+    providerID: "openai",
+    modelID: "gpt-fast",
+    variant: "medium",
+  });
+  expect(toSessionModel("openai/gpt-fast#medium")).toEqual({
+    providerID: "openai",
+    modelID: "gpt-fast",
+  });
+});
+`;
+
 export const revTsTautologicalAndInvertedTest: EvalTask = reviewerTask({
   id: "rev-ts-tautological-and-inverted-test",
   category: "standards-review",
@@ -315,18 +328,7 @@ export const revTsTautologicalAndInvertedTest: EvalTask = reviewerTask({
 
 import { parseModelSpec, toSessionModel } from "../src/models.ts";
 
-test("extracts provider, model ID, and optional variant", () => {
-  expect(parseModelSpec("openai/gpt-fast#medium")).toEqual({
-    providerID: "openai",
-    modelID: "gpt-fast",
-    variant: "medium",
-  });
-  expect(toSessionModel("openai/gpt-fast#medium")).toEqual({
-    providerID: "openai",
-    modelID: "gpt-fast",
-  });
-});
-`,
+${modelsTestBody}`,
   },
   commits: [
     {
@@ -350,18 +352,7 @@ export function validateCatalogSpecs(specs: readonly string[], providers: readon
 
 import { DEFAULT_MODELS, parseModelSpec, toSessionModel, validateCatalogSpecs } from "../src/models.ts";
 
-test("extracts provider, model ID, and optional variant", () => {
-  expect(parseModelSpec("openai/gpt-fast#medium")).toEqual({
-    providerID: "openai",
-    modelID: "gpt-fast",
-    variant: "medium",
-  });
-  expect(toSessionModel("openai/gpt-fast#medium")).toEqual({
-    providerID: "openai",
-    modelID: "gpt-fast",
-  });
-});
-
+${modelsTestBody}
 test("keeps default model specs", () => {
   expect(DEFAULT_MODELS).toEqual([
     "openai/gpt-fast#medium",
@@ -388,6 +379,24 @@ test("validates model specs against catalog entries", () => {
   ],
 });
 
+const spanBase = `export interface SafeSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+export function parseSpan(start: number, end: number, limit: number): SafeSpan {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > limit) {
+    throw new RangeError("Invalid span");
+  }
+  return { start, end };
+}
+`;
+
+const gitGuardBase = `export function buildSafeGitArgs(range: string): readonly string[] {
+  return ["log", "--no-ext-diff", "--no-textconv", range];
+}
+`;
+
 export const revTsMultiModuleCleanRestraint: EvalTask = reviewerTask({
   id: "rev-ts-multi-module-clean-restraint",
   category: "clean-review",
@@ -407,22 +416,8 @@ export const revTsMultiModuleCleanRestraint: EvalTask = reviewerTask({
 - Host git invocations pin \`core.hooksPath=/dev/null\` and \`log.showSignature=false\` via \`GIT_CONFIG_COUNT\`.
 - \`_chunkOffset\` in \`src/span.ts\` is a module-private helper called exclusively with \`SafeSpan\` values validated by \`parseSpan\`.
 `,
-    "src/span.ts": `export interface SafeSpan {
-  readonly start: number;
-  readonly end: number;
-}
-
-export function parseSpan(start: number, end: number, limit: number): SafeSpan {
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > limit) {
-    throw new RangeError("Invalid span");
-  }
-  return { start, end };
-}
-`,
-    "src/git-guard.ts": `export function buildSafeGitArgs(range: string): readonly string[] {
-  return ["log", "--no-ext-diff", "--no-textconv", range];
-}
-`,
+    "src/span.ts": spanBase,
+    "src/git-guard.ts": gitGuardBase,
     "src/parser.ts": `import type { SafeSpan } from "./span.ts";
 
 export function sliceSpan(input: string, span: SafeSpan): string {
@@ -457,18 +452,7 @@ test("drains chunks until undefined", async () => {
     {
       message: "parser: Add SafeSpan chunk helper and git log range args",
       files: {
-        "src/span.ts": `export interface SafeSpan {
-  readonly start: number;
-  readonly end: number;
-}
-
-export function parseSpan(start: number, end: number, limit: number): SafeSpan {
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > limit) {
-    throw new RangeError("Invalid span");
-  }
-  return { start, end };
-}
-
+        "src/span.ts": `${spanBase}
 function _chunkOffset(span: SafeSpan): number {
   return span.end - span.start;
 }
@@ -493,10 +477,7 @@ function assertSafeRev(rev: string): void {
   }
 }
 
-export function buildSafeGitArgs(range: string): readonly string[] {
-  return ["log", "--no-ext-diff", "--no-textconv", range];
-}
-
+${gitGuardBase}
 export function buildSafeRangeArgs(base: string, head: string): readonly string[] {
   assertSafeRev(base);
   assertSafeRev(head);

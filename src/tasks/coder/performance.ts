@@ -198,7 +198,7 @@ for (let trial = 0; trial < 25; trial += 1) {
   }
 }
 
-// 2. Interleaved 5-run median scaling check: N=1500 vs 10N=15000 with growing service cardinality.
+// 2. Interleaved 5-run median scaling check: N=1000 vs 10N=10000 with growing service cardinality.
 const buildWorkload = (size: number): readonly LogEntry[] => {
   const serviceCount = Math.max(1, Math.floor(size / 4));
   const list: LogEntry[] = [];
@@ -214,8 +214,8 @@ const buildWorkload = (size: number): readonly LogEntry[] => {
   return list;
 };
 
-const small = buildWorkload(1500);
-const large = buildWorkload(15000);
+const small = buildWorkload(1000);
+const large = buildWorkload(10000);
 const expectedLarge = oracle(large, 10);
 
 // Warmup
@@ -238,6 +238,9 @@ for (let rep = 0; rep < 5; rep += 1) {
   if (!bucketsEqual(resLarge, expectedLarge)) {
     throw new Error("Large workload mismatch");
   }
+  if (largeTimes.filter((t) => t >= 150).length >= 3) {
+    throw new Error("Scaling failed: 3/5 runs exceeded 150ms");
+  }
 }
 
 smallTimes.sort((a, b) => a - b);
@@ -246,7 +249,7 @@ const medSmall = smallTimes[2] ?? 0;
 const medLarge = largeTimes[2] ?? 0;
 const ratio = medLarge / Math.max(medSmall, 0.5);
 
-if (medLarge >= 200 || ratio >= 25) {
+if (medLarge >= 150 || ratio >= 25) {
   throw new Error(
     "Scaling failed: medSmall=" + medSmall.toFixed(2) + "ms medLarge=" + medLarge.toFixed(2) + "ms ratio=" + ratio.toFixed(1)
   );
@@ -349,8 +352,8 @@ def fast_oracle(intervals, queries):
     ends = sorted(e for _, e in intervals)
     return [bisect.bisect_right(starts, q) - bisect.bisect_left(ends, q) for q in queries]
 
-small_i, small_q = build(800)
-large_i, large_q = build(8000)
+small_i, small_q = build(500)
+large_i, large_q = build(5000)
 expected_large = fast_oracle(large_i, large_q)
 
 assert count_overlapping_queries(small_i, small_q) == fast_oracle(small_i, small_q)
@@ -366,11 +369,13 @@ for _ in range(5):
     out = count_overlapping_queries(large_i, large_q)
     large_times.append(time.perf_counter() - t1)
     assert out == expected_large
+    if sum(1 for t in large_times if t >= 0.25) >= 3:
+        raise AssertionError(f"Scaling failed: 3/5 runs exceeded 0.25s ({large_times})")
 
 med_small = statistics.median(small_times)
 med_large = statistics.median(large_times)
 ratio = med_large / max(med_small, 0.001)
-assert med_large < 0.35 and ratio < 30, f"Scaling failed: small={med_small:.4f}s large={med_large:.4f}s ratio={ratio:.1f}"
+assert med_large < 0.25 and ratio < 30, f"Scaling failed: small={med_small:.4f}s large={med_large:.4f}s ratio={ratio:.1f}"
 `
       ),
     ]);

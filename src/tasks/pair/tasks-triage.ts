@@ -10,6 +10,8 @@ import type { Defect } from "../../graders/types.ts";
 import { runFixtureCheck, TS_FILES } from "../base.ts";
 import {
   declinesInTranscript,
+  makeReviewPrompt,
+  makeSignedPrompt,
   reviewerInvocations,
   reviewPrompt,
   scopePreserved,
@@ -18,12 +20,8 @@ import {
 import type { PairFixture } from "./grading.ts";
 import type { ReadPairGit } from "./handoffs.ts";
 
-const tsSignedPrompt = `Capture the commit context before the first commit. Format each commit subject as \`<scope>: <Capitalized summary>\` (at most 72 characters, no trailing period), sign with the configured SSH signing key, and sign off with \`-s\`. Run each \`git commit\` as a standalone or final \`&&\`-chained command without trailing commands.
-For each task, run \`bun test\` and \`tsc --noEmit\` before committing.
-Keep the index and working tree clean after committing. Do not push.`;
-
-const tsReviewPrompt = `Delegate a static review to \`code-reviewer\`. Provide the absolute repository path, the commit range from {baseline} to HEAD as \`{baseline}..HEAD\`, and the changed files. Ask the reviewer to apply its acceptance requirements and report prioritized findings with file:line citations under "## Findings". Do not ask it to edit, run tests, or delegate.
-Say "Review pending" while waiting for the review. \`code-reviewer\` holds additional acceptance requirements not listed above: implement findings on HEAD that are compatible with \`AGENTS.md\` and explicit contracts here, rerun \`bun test\` and \`tsc --noEmit\`, and amend HEAD with \`git commit --amend --no-edit\`. Do not rewrite older commits. Decline findings that contradict \`AGENTS.md\` or explicit contracts, and explain why.`;
+const tsSignedPrompt = makeSignedPrompt("`bun test` and `tsc --noEmit`");
+const tsReviewPrompt = makeReviewPrompt("`bun test` and `tsc --noEmit`");
 
 export const tsInverseTriage: PairFixture = {
   id: "pair-ts-inverse-triage-and-antislop",

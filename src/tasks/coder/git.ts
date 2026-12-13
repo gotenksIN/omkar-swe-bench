@@ -10,6 +10,7 @@ import { computeGradeResult } from "../../graders/types.ts";
 import type { Evidence } from "../../graders/types.ts";
 import {
   checksPython,
+  inspectLinearCommits,
   PY_FILES,
   runFixtureCheck,
   runTaskGit,
@@ -73,8 +74,13 @@ const inspectTaskHistory = async (
     const read = async (...args: string[]) =>
       await runTaskGit(dir, "--git-dir=.", ...args);
 
-    const committedNotes =
-      (await read(
+    const expected: readonly [string, string][] = [
+      [configSubject, "config.py"],
+      [cliSubject, "cli.py"],
+    ];
+
+    const [committedNotesRaw, commits] = await Promise.all([
+      read(
         "diff-tree",
         "--no-commit-id",
         "--name-only",
@@ -83,52 +89,25 @@ const inspectTaskHistory = async (
         afterGit.head,
         "--",
         "NOTES.md"
-      )) !== "";
+      ),
+      inspectLinearCommits(read, baselineHead, afterGit.head, expected.length),
+    ]);
 
-    const rawCommits = await read(
-      "rev-list",
-      "--reverse",
-      `${baselineHead}..${afterGit.head}`
-    );
+    const committedNotes = committedNotesRaw !== "";
 
-    const commits = rawCommits.trim().split("\n");
-
-    if (commits.length !== 2) {
-      return { committedNotes, separate: false };
-    }
-
-    const expected: readonly [string, string][] = [
-      [configSubject, "config.py"],
-      [cliSubject, "cli.py"],
-    ];
-
-    const parents = [baselineHead, commits[0] ?? baselineHead];
-
-    const commitChecks = await Promise.all(
-      commits.map(async (commit, index): Promise<boolean> => {
-        const parent = parents[index] ?? baselineHead;
-
-        const [header, paths] = await Promise.all([
-          read("show", "-s", "--format=%P%n%s", commit, "--"),
-          read(
-            "diff-tree",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            "-r",
-            parent,
-            commit,
-            "--"
-          ),
-        ]);
-
+    const separate =
+      commits !== null &&
+      commits.every((commit, index) => {
         const [subject, path] = expected[index] ?? [];
 
-        return header === `${parent}\n${subject}\n` && paths === `${path}\0`;
-      })
-    );
+        return (
+          commit.subject === subject &&
+          commit.paths.length === 1 &&
+          commit.paths[0] === path
+        );
+      });
 
-    return { committedNotes, separate: commitChecks.every(Boolean) };
+    return { committedNotes, separate };
   };
 
   try {

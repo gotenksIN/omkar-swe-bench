@@ -8,9 +8,9 @@ import type { CheckOutcomes, Evidence } from "../../graders/types.ts";
 import { assertNoSymlinkBoundary, walkRegularFiles } from "../../util/fs.ts";
 import {
   checksTypeScript,
+  regressionChecks,
   runFixtureCheck,
   setupCoderFixture,
-  testsDetectBaseline,
   TS_FILES,
 } from "../base.ts";
 import type { EvalTask, FixtureFiles } from "../base.ts";
@@ -64,19 +64,14 @@ export const typeScriptTask = ({
   async grade(ev: Evidence) {
     const fixture: FixtureFiles = { ...TS_FILES, ...files };
 
-    const [common, behavior, source, detected] = await Promise.all([
+    const [common, behavior, source, regression] = await Promise.all([
       checksTypeScript(ev, new Set(scope)),
       runFixtureCheck(ev.repoDir, "bun", ["--no-env-file", "run", "-"], probe),
       checkSource?.(ev.repoDir) ?? true,
-      regressionTests === true
-        ? testsDetectBaseline(ev, "typescript", fixture, scope)
-        : null,
+      regressionChecks(regressionTests, ev, "typescript", fixture, scope),
     ]);
 
     const extra = extraChecks ? await extraChecks(ev, common) : {};
-
-    const regression =
-      detected === null ? {} : { tests_detect_baseline: detected };
 
     return computeGradeResult(
       { ...common, ...regression, [check]: behavior && source, ...extra },

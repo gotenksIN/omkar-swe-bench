@@ -13,14 +13,13 @@ import type {
   TaskRole,
 } from "../graders/types.ts";
 import { walkRegularFiles } from "../util/fs.ts";
+import { testsDetectBaseline } from "./baseline-tests.ts";
 import {
   runFixture,
   runFixtureCheck,
   runFixtureRuff,
   runFixtureTsc,
 } from "./probe.ts";
-
-export { testsDetectBaseline } from "./baseline-tests.ts";
 
 export {
   commitTaskFiles,
@@ -247,22 +246,153 @@ const ranStaticCheckInvoked = (
   );
 };
 
-export const checksPython = async (
-  ev: Evidence,
-  allowedFiles: ReadonlySet<string>,
-  options?: { readonly expectNoCommits?: boolean }
-): Promise<CheckOutcomes> => {
-  const files = pythonTestFiles(ev.repoDir);
+export const runPythonUnitTests = async (repoDir: string): Promise<boolean> => {
+  const files = pythonTestFiles(repoDir);
 
-  const [testsPass, methodsPresent, ruffPass] = await Promise.all([
-    runFixture(ev.repoDir, "python3", [
+  if (files.length === 0) {
+    return false;
+  }
+
+  const [testsPass, methodsPresent] = await Promise.all([
+    runFixture(repoDir, "python3", [
       "-m",
       "unittest",
       "discover",
       "-s",
       "tests",
     ]),
-    files.length > 0 && checkPythonHasTestMethods(ev.repoDir, files),
+    checkPythonHasTestMethods(repoDir, files),
+  ]);
+
+  return (
+    testsPass?.exit === 0 &&
+    /\bRan [1-9]\d* tests?\b/u.test(testsPass.stderr) &&
+    methodsPresent
+  );
+};
+
+export const runTypeScriptUnitTests = async (
+  repoDir: string
+): Promise<boolean> => {
+  const tests = collectTestFiles(repoDir, "tests", /^[^/]+\.test\.ts$/u);
+
+  return (
+    tests.length > 0 &&
+    (await runFixtureCheck(repoDir, "bun", ["--no-env-file", "test"]))
+  );
+};
+
+export const tsHygienePasses = (repoDir: string): boolean => {
+  try {
+    return analyzeTypeScriptRepo(repoDir).passed;
+  } catch {
+    return false;
+  }
+};
+
+export const regressionChecks = async (
+  enabled: boolean | undefined,
+  ev: Evidence,
+  language: "python" | "typescript",
+  fixture: FixtureFiles,
+  scope: readonly string[]
+): Promise<CheckOutcomes> =>
+  enabled === true
+    ? {
+        tests_detect_baseline: await testsDetectBaseline(
+          ev,
+          language,
+          fixture,
+          scope
+        ),
+      }
+    : {};
+
+export type ReadTaskGit = (...args: string[]) => Promise<string>;
+
+export const readChangedPaths = async (
+  read: ReadTaskGit,
+  start: string,
+  end: string
+): Promise<string[]> => {
+  const raw = await read(
+    "diff-tree",
+    "-r",
+    "--no-renames",
+    "--name-only",
+    "-z",
+    start,
+    end,
+    "--"
+  );
+
+  return raw.split("\0").slice(0, -1);
+};
+
+export interface LinearCommitInfo {
+  readonly sha: string;
+  readonly subject: string;
+  readonly paths: readonly string[];
+}
+
+export const inspectLinearCommits = async (
+  read: ReadTaskGit,
+  baseline: string,
+  head: string,
+  expectedCount: number
+): Promise<readonly LinearCommitInfo[] | null> => {
+  const rawCommits = await read(
+    "rev-list",
+    "--reverse",
+    `${baseline}..${head}`
+  );
+
+  const trimmed = rawCommits.trim();
+  const commits = trimmed.length === 0 ? [] : trimmed.split("\n");
+
+  if (commits.length !== expectedCount) {
+    return null;
+  }
+
+  const entries = await Promise.all(
+    commits.map(async (sha, index) => {
+      const previous = commits[index - 1] ?? baseline;
+
+      const [header, paths] = await Promise.all([
+        read("show", "-s", "--format=%P%n%s", sha, "--"),
+        readChangedPaths(read, previous, sha),
+      ]);
+
+      const newline = header.indexOf("\n");
+      const parent = newline === -1 ? "" : header.slice(0, newline);
+
+      const subject =
+        newline === -1 ? "" : header.slice(newline + 1).replace(/\n$/u, "");
+
+      return parent === previous ? { sha, subject, paths } : null;
+    })
+  );
+
+  const valid: LinearCommitInfo[] = [];
+
+  for (const entry of entries) {
+    if (entry === null) {
+      return null;
+    }
+
+    valid.push(entry);
+  }
+
+  return valid;
+};
+
+export const checksPython = async (
+  ev: Evidence,
+  allowedFiles: ReadonlySet<string>,
+  options?: { readonly expectNoCommits?: boolean }
+): Promise<CheckOutcomes> => {
+  const [unitTestsPass, ruffPass] = await Promise.all([
+    runPythonUnitTests(ev.repoDir),
     runFixtureRuff(ev.repoDir),
   ]);
 
@@ -270,10 +400,7 @@ export const checksPython = async (
   const executed = ranFixtureChecks(ev, "python");
 
   return {
-    unit_tests_pass:
-      testsPass?.exit === 0 &&
-      /\bRan [1-9]\d* tests?\b/u.test(testsPass.stderr) &&
-      methodsPresent,
+    unit_tests_pass: unitTestsPass,
     unit_tests_executed: executed.tests,
     changed_only_scoped_files:
       paths.size > 0 && [...paths].every((file) => allowedFiles.has(file)),
@@ -293,14 +420,8 @@ export const checksTypeScript = async (
   allowedSrcFiles: ReadonlySet<string>
 ): Promise<CheckOutcomes> => {
   const paths = ev.afterGit.changedFiles;
-
-  const tests = collectTestFiles(ev.repoDir, "tests", /^[^/]+\.test\.ts$/u);
   const tscPromise = runFixtureTsc(ev.repoDir);
-
-  const testsPromise =
-    tests.length > 0
-      ? runFixtureCheck(ev.repoDir, "bun", ["--no-env-file", "test"])
-      : Promise.resolve(false);
+  const testsPromise = runTypeScriptUnitTests(ev.repoDir);
 
   let astHygiene: boolean;
 

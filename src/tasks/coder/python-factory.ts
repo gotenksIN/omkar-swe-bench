@@ -5,9 +5,9 @@ import {
   checksPython,
   PY_FILES,
   pythonTestFiles,
+  regressionChecks,
   runFixtureCheck,
   setupCoderFixture,
-  testsDetectBaseline,
 } from "../base.ts";
 import type { EvalTask, FixtureFiles } from "../base.ts";
 
@@ -47,21 +47,17 @@ export const pythonTask = ({
         "Run `python3 -m unittest discover -s tests` and `ruff check .` after your edits."
     ),
   async grade(ev) {
-    const [common, details, detected] = await Promise.all([
+    const [common, details, regression] = await Promise.all([
       checksPython(ev, new Set(scope)),
       probe(ev),
-      regressionTests === true
-        ? testsDetectBaseline(
-            ev,
-            "python",
-            { ...PY_FILES, ...files },
-            scope.filter((path) => !path.startsWith("tests/"))
-          )
-        : null,
+      regressionChecks(
+        regressionTests,
+        ev,
+        "python",
+        { ...PY_FILES, ...files },
+        scope.filter((path) => !path.startsWith("tests/"))
+      ),
     ]);
-
-    const regression =
-      detected === null ? {} : { tests_detect_baseline: detected };
 
     return computeGradeResult(
       { ...common, ...regression, ...details },

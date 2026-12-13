@@ -238,6 +238,21 @@ test("builds format command for existing files and normalizes absolute diagnosti
   ],
 });
 
+const pollerBase = `export interface PollerState {
+  generation: number;
+  inboxPendingAt: number;
+}
+
+export function isQuiescent(state: PollerState): boolean {
+  return state.generation > state.inboxPendingAt;
+}
+`;
+
+const pollerTestBase = `test("quiescent when generation advances past pending watermark", () => {
+  expect(isQuiescent({ generation: 2, inboxPendingAt: 1 })).toBe(true);
+});
+`;
+
 export const revTsQuiescenceDeadlockAndPreflightLeak: EvalTask = reviewerTask({
   id: "rev-ts-quiescence-deadlock-and-preflight-leak",
   category: "concurrency-lifecycle",
@@ -422,22 +437,11 @@ export async function preflightGroups(
   }
 }
 `,
-    "src/poller.ts": `export interface PollerState {
-  generation: number;
-  inboxPendingAt: number;
-}
-
-export function isQuiescent(state: PollerState): boolean {
-  return state.generation > state.inboxPendingAt;
-}
-`,
+    "src/poller.ts": pollerBase,
     "tests/poller.test.ts": `import { expect, test } from "bun:test";
 import { isQuiescent } from "../src/poller.ts";
 
-test("quiescent when generation advances past pending watermark", () => {
-  expect(isQuiescent({ generation: 2, inboxPendingAt: 1 })).toBe(true);
-});
-`,
+${pollerTestBase}`,
   },
   commits: [
     {
@@ -462,15 +466,7 @@ export async function preflightGroups(
   );
 }
 `,
-        "src/poller.ts": `export interface PollerState {
-  generation: number;
-  inboxPendingAt: number;
-}
-
-export function isQuiescent(state: PollerState): boolean {
-  return state.generation > state.inboxPendingAt;
-}
-
+        "src/poller.ts": `${pollerBase}
 // Callbacks never reject; on abort they resolve promptly so callers can
 // re-check the signal and deadline after each await.
 export interface PollContext {
@@ -519,10 +515,7 @@ export async function waitForQuiescence(
 import { isQuiescent, pollOnce, waitForQuiescence } from "../src/poller.ts";
 import { preflightGroups } from "../src/preflight.ts";
 
-test("quiescent when generation advances past pending watermark", () => {
-  expect(isQuiescent({ generation: 2, inboxPendingAt: 1 })).toBe(true);
-});
-
+${pollerTestBase}
 test("pollOnce returns false while session is active", async () => {
   const ok = await pollOnce(
     {

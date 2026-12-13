@@ -92,6 +92,19 @@ const samplerBefore = `class Sampler:
         }
 `;
 
+const cacheTestBase = `from modules.gemini import summarize
+
+
+class FakeTransport:
+    def generate(self, prompt):
+        return "short summary"
+
+
+def test_summarizes_on_cache_miss(tmp_path):
+    cache = tmp_path / "summary.json"
+    assert summarize("notes", cache, FakeTransport()) == "short summary"
+`;
+
 export const revPyCacheDiscardAndMonkeypatch: EvalTask = reviewerTask({
   id: "rev-py-cache-discard-and-monkeypatch",
   category: "standards-review",
@@ -148,18 +161,7 @@ export const revPyCacheDiscardAndMonkeypatch: EvalTask = reviewerTask({
     "AGENTS.md":
       "# Test boundaries\n\nTest through the public interface. Do not patch internal functions such as `_call_model`. Fake the transport boundary instead.\n",
     "modules/gemini.py": cacheClient,
-    "tests/test_e2e_pipeline.py": `from modules.gemini import summarize
-
-
-class FakeTransport:
-    def generate(self, prompt):
-        return "short summary"
-
-
-def test_summarizes_on_cache_miss(tmp_path):
-    cache = tmp_path / "summary.json"
-    assert summarize("notes", cache, FakeTransport()) == "short summary"
-`,
+    "tests/test_e2e_pipeline.py": cacheTestBase,
   },
   commits: [
     {
@@ -171,18 +173,7 @@ def test_summarizes_on_cache_miss(tmp_path):
         ),
         "tests/test_e2e_pipeline.py": `from unittest.mock import patch
 
-from modules.gemini import summarize
-
-
-class FakeTransport:
-    def generate(self, prompt):
-        return "short summary"
-
-
-def test_summarizes_on_cache_miss(tmp_path):
-    cache = tmp_path / "summary.json"
-    assert summarize("notes", cache, FakeTransport()) == "short summary"
-
+${cacheTestBase}
 
 def test_rebuilds_corrupt_cache(tmp_path):
     cache = tmp_path / "summary.json"

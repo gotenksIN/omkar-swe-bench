@@ -3,11 +3,13 @@ import nodePath from "node:path";
 
 import { parseSync } from "oxc-parser";
 
-import { checkPythonHasTestMethods } from "../../ast/python.ts";
-import { analyzeTypeScriptRepo } from "../../ast/typescript.ts";
 import type { Evidence } from "../../graders/types.ts";
 import { withTempDir } from "../../util/fs.ts";
-import { pythonTestFiles, runFixtureCheck } from "../base.ts";
+import {
+  runFixtureCheck,
+  runPythonUnitTests,
+  runTypeScriptUnitTests,
+} from "../base.ts";
 import type { ReadPairGit } from "./handoffs.ts";
 
 export const withCommitSnapshot = async <T>(
@@ -41,17 +43,6 @@ export const withCommitSnapshot = async <T>(
       return await check(nodePath.join(dir, "repo"));
     }
   );
-
-const tsUnitTests = async (dir: string): Promise<boolean> =>
-  await runFixtureCheck(dir, "bun", ["--no-env-file", "test"]);
-
-export const tsHygienePasses = (dir: string): boolean => {
-  try {
-    return analyzeTypeScriptRepo(dir).passed;
-  } catch {
-    return false;
-  }
-};
 
 const splitProbeImports = (script: string) => {
   const { program } = parseSync("probe.ts", script, { lang: "ts" });
@@ -109,30 +100,10 @@ if (${expectEdge ? "failed" : "!failed"}) {
 export const unitTests = async (
   dir: string,
   language: "python" | "typescript" = "python"
-): Promise<boolean> => {
-  if (language === "typescript") {
-    return await tsUnitTests(dir);
-  }
-
-  const files = pythonTestFiles(dir);
-
-  return (
-    files.length > 0 &&
-    (await checkPythonHasTestMethods(dir, files)) &&
-    (await runFixtureCheck(
-      dir,
-      "python3",
-      ["-"],
-      `
-import unittest
-
-suite = unittest.defaultTestLoader.discover("tests")
-result = unittest.TextTestRunner().run(suite)
-raise SystemExit(not (result.testsRun > 0 and result.wasSuccessful()))
-`
-    ))
-  );
-};
+): Promise<boolean> =>
+  language === "typescript"
+    ? await runTypeScriptUnitTests(dir)
+    : await runPythonUnitTests(dir);
 
 export const probe = async (
   dir: string,

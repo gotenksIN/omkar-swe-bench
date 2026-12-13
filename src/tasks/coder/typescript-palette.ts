@@ -152,20 +152,10 @@ Follow AGENTS.md and add tests for parsePalette and both pipelines.
   probe: String.raw`
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { contrastRatio } from "./src/contrast.ts";
 import { loadPalette, parsePalette } from "./src/palette.ts";
 import { resolveV1 } from "./src/resolve-v1.ts";
 import { resolveV2 } from "./src/resolve-v2.ts";
-
-const linear = (hex: string, offset: number): number => {
-  const value = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
-  return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-};
-const luminance = (hex: string): number =>
-  0.2126 * linear(hex, 1) + 0.7152 * linear(hex, 3) + 0.0722 * linear(hex, 5);
-const ratio = (a: string, b: string): number => {
-  const [x, y] = [luminance(a), luminance(b)];
-  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
-};
 
 const source = JSON.parse(readFileSync("palette/source.json", "utf-8"));
 const palette = parsePalette(readFileSync("palette/source.json", "utf-8"));
@@ -190,7 +180,8 @@ for (const [label, resolved] of [["v1", resolveV1(palette)], ["v2", resolveV2(pa
   assert.deepEqual(Object.keys(resolved).toSorted(), names);
   assert.deepEqual(resolved, expected[label]);
   for (const [name, pair] of Object.entries(resolved)) {
-    assert.ok(ratio(pair.fg, pair.bg) >= 4.5, label + " " + name + " " + ratio(pair.fg, pair.bg));
+    const contrast = contrastRatio(pair.fg, pair.bg);
+    assert.ok(contrast >= 4.5, label + " " + name + " " + contrast);
   }
 }
 
