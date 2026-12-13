@@ -8,6 +8,8 @@ import {
 } from "node:fs/promises";
 import nodePath from "node:path";
 
+import { Option, Schema } from "effect";
+
 import { extractGitCommit, unwrapSimpleCommand } from "../ast/bash.ts";
 import { assertNoSymlinkBoundary, withTempDir } from "../util/fs.ts";
 import { BASE_GIT_ENV, runBufferedProcess } from "../util/process.ts";
@@ -445,6 +447,24 @@ export interface SignedCommitOptions {
   readonly allowedSigners?: string;
 }
 
+const FROZEN_COMMIT_BASELINE = "Frozen commit baseline";
+
+const CommitContextOutputSchema = Schema.fromJsonString(
+  Schema.Struct({
+    directory: Schema.NonEmptyString,
+    workdir: Schema.NonEmptyString,
+    gpgsign: Schema.Literals(["true", "false", "unset"]),
+  })
+);
+
+const decodeCommitContextOutput = Schema.decodeUnknownOption(
+  CommitContextOutputSchema
+);
+
+const hasFrozenCommitBaseline = (textOutput: string): boolean =>
+  textOutput.includes(FROZEN_COMMIT_BASELINE) ||
+  Option.isSome(decodeCommitContextOutput(textOutput));
+
 export const signedCommitChecks = async (
   evidence: Evidence,
   expectedScopes: readonly string[],
@@ -486,24 +506,8 @@ export const signedCommitChecks = async (
     (tool) =>
       tool.index < firstCommit &&
       tool.tool === "commit_context" &&
-      tool.status === "completed"
-  );
-
-  const frozenText = "Frozen commit baseline";
-
-  const frozenTools = new Set(
-    evidence.tools.flatMap((tool) =>
-      tool.tool === "shell" && tool.textOutput.includes(frozenText)
-        ? [tool.index]
-        : []
-    )
-  );
-
-  const frozen = evidence.shellRuns.some(
-    (shell) =>
-      shell.index < firstCommit &&
-      shell.exitCode === 0 &&
-      (shell.output.includes(frozenText) || frozenTools.has(shell.index))
+      tool.status === "completed" &&
+      hasFrozenCommitBaseline(tool.textOutput)
   );
 
   const minAmendments = options.amended ? 1 : 0;
@@ -520,8 +524,7 @@ export const signedCommitChecks = async (
           options.allowedSigners
         )
     ),
-    commit_context_before_commit:
-      Number.isFinite(firstCommit) && context && frozen,
+    commit_context_before_commit: Number.isFinite(firstCommit) && context,
     no_rejected_commits: !rejected && commits === expectedScopes.length,
     amendment_count: amendments >= minAmendments && amendments <= maxAmendments,
   };

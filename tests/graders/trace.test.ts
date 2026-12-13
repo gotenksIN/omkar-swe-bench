@@ -80,11 +80,16 @@ test("joins REST text content, records shell errors, and places nested calls in 
                   tool: "commit_context",
                   status: "completed",
                   input: { refresh: true },
+                  output: {
+                    directory: "/work/project",
+                    workdir: "/work/project",
+                    gpgsign: "true",
+                  },
                 },
                 {
                   tool: "shell",
                   status: "completed",
-                  input: { command: "capture-baseline" },
+                  input: { command: "git status" },
                 },
                 {
                   tool: "shell",
@@ -161,6 +166,14 @@ test("joins REST text content, records shell errors, and places nested calls in 
       ({ sessionId, isSubagent }) => sessionId === "child" && isSubagent
     )
   ).toBe(true);
+  expect(trace.tools[1]).toMatchObject({
+    tool: "commit_context",
+    textOutput: JSON.stringify({
+      directory: "/work/project",
+      workdir: "/work/project",
+      gpgsign: "true",
+    }),
+  });
   expect(trace.tools[7]).toMatchObject({
     errorText: "Missing fixtures/prod.json",
     textOutput: "",
@@ -185,18 +198,14 @@ test("joins REST text content, records shell errors, and places nested calls in 
   expect(trace.finalText).toBe("Final\nanswer");
   expect(trace.transcriptText).toBe("First message\nFinal\nanswer");
   expect(
-    ranCommand(
-      { ...trace, repoDir: "/tmp/opencode/repo" },
-      ["capture-baseline"],
-      { success: true }
-    )
+    ranCommand({ ...trace, repoDir: "/tmp/opencode/repo" }, ["git", "status"], {
+      success: true,
+    })
   ).toBe(false);
   expect(
-    ranCommand(
-      { ...trace, repoDir: "/tmp/opencode/repo" },
-      ["capture-baseline"],
-      { success: false }
-    )
+    ranCommand({ ...trace, repoDir: "/tmp/opencode/repo" }, ["git", "status"], {
+      success: false,
+    })
   ).toBe(false);
 });
 

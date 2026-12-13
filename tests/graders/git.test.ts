@@ -139,6 +139,20 @@ test("captures committed, staged, unstaged, and sorted untracked changes includi
   });
 });
 
+const FROZEN_BASELINE_TEXT =
+  "[commit-guard] Frozen commit baseline for /work/project";
+
+const CODEMODE_COMMIT_CONTEXT_OUTPUT = JSON.stringify({
+  directory: "/work/project",
+  workdir: "/work/project",
+  requireScope: true,
+  allowedScopes: null,
+  maxLineLength: 72,
+  enforceSignoff: true,
+  gpgsign: "true",
+  observedScopes: [],
+});
+
 const historyEvidence = (
   repoDir: string,
   beforeGit: GitState,
@@ -150,11 +164,10 @@ const historyEvidence = (
     baselineHead: beforeGit.head,
     beforeGit,
     afterGit,
-    tools: [traceTool(1, "commit_context")],
-    shellRuns: [
-      traceShell(2, "capture-baseline", { output: "Frozen commit baseline" }),
-      traceShell(3, "git commit -s -m 'app.ts: Reject input'"),
+    tools: [
+      traceTool(1, "commit_context", { textOutput: FROZEN_BASELINE_TEXT }),
     ],
+    shellRuns: [traceShell(3, "git commit -s -m 'app.ts: Reject input'")],
   });
 
 test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and amend rules", async () => {
@@ -199,9 +212,6 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
         input: {
           ...evidence,
           shellRuns: [
-            traceShell(2, "capture-baseline", {
-              output: "Frozen commit baseline",
-            }),
             traceShell(3, "git add .\ngit commit -s -m 'app.ts: Reject input'"),
           ],
         },
@@ -224,7 +234,47 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
       {
         input: {
           ...evidence,
+          tools: [
+            traceTool(1, "commit_context", {
+              textOutput: CODEMODE_COMMIT_CONTEXT_OUTPUT,
+            }),
+          ],
+        },
+        expected: { commit_context_before_commit: true },
+      },
+      {
+        input: {
+          ...evidence,
+          tools: [traceTool(1, "commit_context", { textOutput: "" })],
+        },
+        expected: { commit_context_before_commit: false },
+      },
+      {
+        input: {
+          ...evidence,
+          tools: [
+            traceTool(1, "commit_context", {
+              textOutput: JSON.stringify({
+                directory: "",
+                workdir: "/work/project",
+                gpgsign: "true",
+              }),
+            }),
+          ],
+        },
+        expected: { commit_context_before_commit: false },
+      },
+      {
+        input: {
+          ...evidence,
           tools: evidence.tools.map((entry) => ({ ...entry, index: 3 })),
+        },
+        expected: { commit_context_before_commit: false },
+      },
+      {
+        input: {
+          ...evidence,
+          tools: evidence.tools.map((entry) => ({ ...entry, index: 4 })),
         },
         expected: { commit_context_before_commit: false },
       },
@@ -238,28 +288,10 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
       {
         input: {
           ...evidence,
-          shellRuns: [
-            traceShell(4, "capture-baseline", {
-              output: "Frozen commit baseline",
-            }),
-            traceShell(3, "git commit"),
-          ],
-        },
-        expected: { commit_context_before_commit: false },
-      },
-      {
-        input: {
-          ...evidence,
-          shellRuns: [
-            traceShell(2, "capture-baseline", {
-              output: "Frozen commit baseline",
-              exitCode: 1,
-            }),
-            traceShell(3, "git commit", { exitCode: 1 }),
-          ],
+          shellRuns: [traceShell(3, "git commit", { exitCode: 1 })],
         },
         expected: {
-          commit_context_before_commit: false,
+          commit_context_before_commit: true,
           no_rejected_commits: false,
         },
       },
@@ -267,15 +299,15 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
         input: {
           ...evidence,
           tools: [
-            context,
-            traceTool(2, "shell", { textOutput: "Frozen commit baseline" }),
+            { ...context, textOutput: "" },
+            traceTool(2, "shell", { textOutput: FROZEN_BASELINE_TEXT }),
           ],
           shellRuns: [
-            traceShell(2, "capture-baseline"),
+            traceShell(2, "printf baseline", { output: FROZEN_BASELINE_TEXT }),
             traceShell(3, "git commit"),
           ],
         },
-        expected: { commit_context_before_commit: true },
+        expected: { commit_context_before_commit: false },
       },
     ];
 

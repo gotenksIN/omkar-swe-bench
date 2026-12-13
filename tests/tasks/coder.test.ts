@@ -1383,15 +1383,12 @@ const patchedEvidence = async (
       ["cli.py"],
       "cli: Add --json output to version"
     );
-    tools.unshift(traceTool(0, "commit_context"));
+    tools.unshift(
+      traceTool(0, "commit_context", {
+        textOutput: "[commit-guard] Frozen commit baseline for /work/project",
+      })
+    );
     shellRuns.push(
-      repoShell(
-        ev,
-        1,
-        "bash -c 'printf baseline'",
-        0,
-        "Frozen commit baseline"
-      ),
       repoShell(
         ev,
         4,

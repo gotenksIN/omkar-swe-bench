@@ -619,12 +619,11 @@ const createPairTrial = async (taskId: string, repo: string, trial: string) => {
   const beforeGit = await captureGitState(repo, baselineHead);
 
   const parts: ToolPart[] = [
-    completedTool("commit_context", {}),
     completedTool(
-      "shell",
-      { command: "bash -c 'capture-baseline'", workdir: repo },
-      { exit: 0 },
-      "Frozen commit baseline"
+      "commit_context",
+      {},
+      undefined,
+      "[commit-guard] Frozen commit baseline for /work/project"
     ),
   ];
 

@@ -100,11 +100,21 @@ const nestedTool = (rawCall: Schema.Json): ToolDetails | null => {
   const input = Option.getOrElse(decodeJsonObject(call.input), () => ({}));
   const metadata = Option.getOrNull(decodeJsonObject(call.metadata));
 
+  const textOutput =
+    stringValue(call.textOutput) ??
+    stringValue(call.output) ??
+    Option.getOrElse(
+      Option.map(decodeJsonObject(call.output), (output) =>
+        JSON.stringify(output)
+      ),
+      () => ""
+    );
+
   return {
     tool: call.tool,
     status: call.status,
     input,
-    textOutput: stringValue(call.textOutput) ?? stringValue(call.output) ?? "",
+    textOutput,
     errorText: stringValue(call.errorText) ?? stringValue(call.error),
     metadata,
   };
