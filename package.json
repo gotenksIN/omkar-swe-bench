@@ -11,7 +11,8 @@
     "lint": "oxlint .",
     "format": "oxfmt --write .",
     "check": "oxlint . && oxfmt --check . && knip",
-    "test": "bun test --parallel"
+    "test": "bun test --parallel",
+    "pages:build": "node src/report/build-pages.ts --in results --out _site"
   },
   "dependencies": {
     "@opencode/client": "latest",

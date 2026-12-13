@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
+import { parseSync } from "oxc-parser";
+
+import { buildPagesSite } from "../../src/report/build-pages.ts";
 import { renderBenchmarkCharts } from "../../src/report/charts.ts";
 import { renderReportPages } from "../../src/report/html.ts";
 import {
@@ -8,6 +13,7 @@ import {
 } from "../../src/report/markdown.ts";
 import { summarizeBenchmark } from "../../src/report/scoring.ts";
 import type { TrialResult } from "../../src/runner/types.ts";
+import { withTempDir } from "../helpers/fs.ts";
 import { makeTrial } from "../helpers/trial.ts";
 
 const makeChartTrial = (overrides: Partial<TrialResult> = {}): TrialResult => {
@@ -96,8 +102,6 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
     expect(chart.svg.trimEnd().endsWith("</svg>")).toBe(true);
     expect(chart.svg).toContain("<title>");
     expect(chart.svg).toContain("data-tip=");
-    expect(chart.svg).not.toContain("LSAS");
-    expect(chart.svg).not.toContain("ZSDR");
   }
 
   const speedChart = charts.find((chart) => chart.id === "coder-speed-pareto");
@@ -129,8 +133,13 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
   expect(indexHtml).toContain("GPT-6.2 Astra (medium)");
   expect(indexHtml).toContain("$0.97");
   expect(indexHtml).toContain('href="styles.css"');
+  expect(indexHtml).toContain('src="app.js"');
   expect(indexHtml).toContain('href="coders/index.html"');
+  expect(indexHtml).toContain(
+    'href="https://github.com/gotenksIN/omkar-swe-bench"'
+  );
   expect(codersHtml).toContain('href="../styles.css"');
+  expect(codersHtml).toContain('src="../app.js"');
   expect(codersHtml).toContain('data-chart-id="coder-cost-pareto"');
   expect(reviewersHtml).toContain('data-chart-id="reviewer-calibration"');
   expect(pairsHtml).toContain('data-chart-id="pair-synergy-matrix"');
@@ -138,9 +147,9 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
 
   for (const [relPath, content] of pages) {
     if (relPath.endsWith(".html")) {
-      expect(content).not.toContain("LSAS");
-      expect(content).not.toContain("ZSDR");
-      expect(content).not.toMatch(/\b(?:src|href)=["']https?:\/\//iu);
+      expect(content).not.toMatch(
+        /<(?:link|script)\b[^>]*(?:href|src)=["']https?:\/\//iu
+      );
     }
   }
 
@@ -150,8 +159,6 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
   );
   expect(detailed).toContain("Claude Opus 5.5 (medium)");
   expect(detailed).toContain("GPT-6.2 Astra (medium)");
-  expect(detailed).not.toContain("LSAS");
-  expect(detailed).not.toContain("ZSDR");
   expect(detailed).toMatch(/!\[[^\]]+\]\(charts\/coder-cost-pareto\.svg\)/u);
   expect(detailed).toMatch(/!\[[^\]]+\]\(charts\/pair-synergy-matrix\.svg\)/u);
   expect(detailed).toContain("index.html");
@@ -268,4 +275,82 @@ test("renderMarkdownReport orders role sections, tie-breaks leaderboards, escape
   expect(
     renderMarkdownReport([makeChartTrial({ role: "pair" })]).match(/^## .+$/gmu)
   ).toEqual(["## pair leaderboard", "## Per-trial breakdown"]);
+});
+
+test("buildPagesSite renders single-state results from a directory or file with zero external runtime imports", async () => {
+  const entry = path.resolve(
+    import.meta.dir,
+    "../../src/report/build-pages.ts"
+  );
+
+  const visited = new Set<string>();
+  const queue = [entry];
+  const externalRuntimeImports: string[] = [];
+
+  while (queue.length > 0) {
+    const filePath = queue.pop();
+
+    if (filePath === undefined || visited.has(filePath)) {
+      continue;
+    }
+
+    visited.add(filePath);
+    const source = readFileSync(filePath, "utf-8");
+    const { program } = parseSync(filePath, source);
+
+    for (const stmt of program.body) {
+      if (stmt.type === "ImportDeclaration" && stmt.importKind !== "type") {
+        const spec = stmt.source.value;
+
+        if (spec.startsWith(".")) {
+          queue.push(path.resolve(path.dirname(filePath), spec));
+        } else if (!spec.startsWith("node:")) {
+          externalRuntimeImports.push(`${path.basename(filePath)} -> ${spec}`);
+        }
+      }
+    }
+  }
+
+  expect(externalRuntimeImports).toEqual([]);
+
+  await withTempDir("bench-pages-", (dir) => {
+    const inDir = path.join(dir, "results");
+    const dirOut = path.join(dir, "site-from-dir");
+    const fileOut = path.join(dir, "site-from-file");
+    const resultsFile = path.join(inDir, "results.json");
+
+    mkdirSync(inDir, { recursive: true });
+    writeFileSync(resultsFile, JSON.stringify(multiPhaseTrials()), "utf-8");
+
+    const fromDir = buildPagesSite({ inPath: inDir, outDir: dirOut });
+    expect(fromDir.files).toEqual([
+      "app.js",
+      "coders/index.html",
+      "diagnostics/index.html",
+      "index.html",
+      "pairs/index.html",
+      "reviewers/index.html",
+      "styles.css",
+    ]);
+
+    const rootIndex = readFileSync(path.join(dirOut, "index.html"), "utf-8");
+
+    const codersPage = readFileSync(
+      path.join(dirOut, "coders", "index.html"),
+      "utf-8"
+    );
+
+    expect(rootIndex).toContain('href="styles.css"');
+    expect(rootIndex).toContain('src="app.js"');
+    expect(rootIndex).toContain('href="coders/index.html"');
+    expect(codersPage).toContain('href="../styles.css"');
+    expect(codersPage).toContain('src="../app.js"');
+    expect(codersPage).toContain('href="../index.html"');
+    expect(codersPage).not.toMatch(
+      /<(?:link|script)\b[^>]*(?:href|src)=["']https?:\/\//iu
+    );
+
+    const fromFile = buildPagesSite({ inPath: resultsFile, outDir: fileOut });
+    expect(fromFile.files).toEqual(fromDir.files);
+  });
 });

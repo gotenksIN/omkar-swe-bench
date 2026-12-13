@@ -14,17 +14,10 @@ By default, each trial runs inside an isolated `bwrap` sandbox and grades output
 
 Current harness scoring ranks models by **Banded Quality Score (`Q`, 0–100)**, **Code Reviewer `Q_rev`**, **Task-Proportional `ACI`** (combining solo `Q` and pair `CoderCollabQ`), and **Resolved** (`Pass@1`), while reporting replicate reliability as `Pass@k` and `Pass^k`.
 Mean attempt cost and `PAR-1` timeout-penalized wall time stay on separate Pareto axes.
-The v0.1 baseline snapshot below records **295/392** strict Pass@1 (**75.3%**) across the initial 42-task suite (`neutral` profile, `--sandbox require`, **$64.24** API spend).
+The current [`results/results.json`](results/results.json) dataset records **392 trials** (`neutral` profile, `--sandbox require`, **$64.24** API spend).
 
-| Category           | Top model                                         |    Score | Pass@1 / Recall |   Cost · Time |
-| ------------------ | ------------------------------------------------- | -------: | --------------: | ------------: |
-| **Overall coder**  | Gemini 4 Hydrogen (high)                          | ACI 96.7 |     29/30 (97%) | $7.29 · 76.2m |
-| **Value coder**    | GPT-6.2 Sol (medium)                              | ACI 94.1 |     25/30 (83%) | $3.08 · 38.0m |
-| **Code reviewer**  | Gemini 4 Neon (high)                              |     95.7 |     100% (2 FP) |   $3.22 · 81s |
-| **Pair workflows** | Claude Opus 5.5 (medium) → Gemini 4 Neon (medium) |      100 |      7/7 (100%) |   $1.78 · 79s |
-
-View full leaderboards and per-trial breakdowns in [`results/report.html`](results/report.html), [`results/summary.md`](results/summary.md), and [`results/craft.md`](results/craft.md).
-Charts: [coder cost Pareto](results/charts/coder-cost-pareto.svg) · [coder speed Pareto](results/charts/coder-speed-pareto.svg) · [reviewer calibration](results/charts/reviewer-calibration.svg) · [pair synergy](results/charts/pair-synergy-matrix.svg) · [failure taxonomy](results/charts/failure-taxonomy.svg).
+Browse the interactive multi-page report, Pareto charts, and per-trial diagnostics at [gotenksin.github.io/omkar-swe-bench](https://gotenksin.github.io/omkar-swe-bench/).
+Build the site locally from [`results/results.json`](results/results.json) with `node src/report/build-pages.ts --in results --out _site`, or render a standalone report bundle with `bun ./src/cli.ts report --input results/results.json --out-dir _site`.
 
 ## Host setup
 
@@ -58,13 +51,13 @@ bun ./src/cli.ts list [--phase <all|coder|reviewer|pair>] [--json]
 bun ./src/cli.ts <list|run|report|judge|craft> --help
 ```
 
-| Command  | Purpose                                                                                                                                      |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list`   | Print task metadata as a table or `--json`                                                                                                   |
-| `run`    | Run trials (`--sandbox require`, `4` workers, max `2` per provider), checkpoint `results.json`, and write `summary.md`                       |
-| `report` | Render Markdown (`--out <md>`) or a full HTML/Markdown/SVG bundle (`--out-dir <dir> [--png] [--prune-min-delta <n>]`) from `results.json`    |
-| `judge`  | Export/validate blind packets (`--target <reviewer\|coder> [--no-normalize] [--include-notes] [--answers <f>]`) or `--run --judge-model <m>` |
-| `craft`  | Grade coder and pair diffs on the host with Ruff, Oxfmt, and Oxlint anti-slop checks (`--input <f> [--markdown] [--all]`)                    |
+| Command  | Purpose                                                                                                                                         |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list`   | Print task metadata as a table or `--json`                                                                                                      |
+| `run`    | Run trials (`--sandbox require`, `4` workers, max `2` per provider), checkpoint `results.json`, and write `summary.md`                          |
+| `report` | Render Markdown (`--out <md>`) or a multi-page HTML/Markdown/SVG bundle (`--out-dir <dir> [--png] [--prune-min-delta <n>]`) from `results.json` |
+| `judge`  | Export/validate blind packets (`--target <reviewer\|coder> [--no-normalize] [--include-notes] [--answers <f>]`) or `--run --judge-model <m>`    |
+| `craft`  | Grade coder and pair diffs on the host with Ruff, Oxfmt, and Oxlint anti-slop checks (`--input <f> [--markdown] [--all]`)                       |
 
 ### Run evaluations
 

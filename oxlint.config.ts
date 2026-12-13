@@ -33,6 +33,7 @@ export default defineConfig({
     ".windsurf/**",
     "artifacts/**",
     "results/**",
+    "_site/**",
   ],
   rules: {
     "repo/no-unknown-property-types": "error",
