@@ -1,19 +1,18 @@
 import { randomBytes } from "node:crypto";
-import { cpSync, readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
+import { cpSync, readdirSync, rmSync, statSync } from "node:fs";
 import nodePath from "node:path";
 
 import { Data, Deferred, Duration, Effect, Result, Schedule } from "effect";
 
 import { validateModels } from "../config/models.ts";
-import { buildTrialConfig, writeTrialConfig } from "../config/prompts.ts";
+import { buildTrialConfig } from "../config/prompts.ts";
 import type { TrialConfigOptions } from "../config/prompts.ts";
+import { loadProviderConfig } from "../config/providers.ts";
 import {
-  loadProviderConfig,
-  writeProviderConfig,
-} from "../config/providers.ts";
-import type { ProviderConfigOptions } from "../config/providers.ts";
-import { startOpenCodeServer } from "../driver/server.ts";
+  prepareIsolatedWorkspace,
+  startOpenCodeServer,
+  withIsolatedOpenCodeServer,
+} from "../driver/server.ts";
 import {
   errorDiagnostic,
   isRetryableApiFailure,
@@ -36,21 +35,12 @@ import type {
   ShellRunTrace,
   ToolTraceEntry,
 } from "../graders/types.ts";
-import { buildTrialEnv } from "../sandbox/env.ts";
-import {
-  compileMountPlan,
-  containsPath,
-  SANDBOX_REPO_DIR,
-} from "../sandbox/mount-plan.ts";
-import type { MountPlan } from "../sandbox/mount-plan.ts";
+import { SANDBOX_REPO_DIR } from "../sandbox/mount-plan.ts";
 import {
   assertTaskToolPrerequisites,
   COMMIT_GUARD_PACKAGE,
-  discoverHostToolDirs,
-  discoverHostToolFiles,
   discoverOpenCodeCaches,
   discoverTsCompilerDirs,
-  FORBIDDEN_HARNESS_MOUNT,
   linkHostTsNodeModules,
   prepareTrialTsBin,
 } from "../sandbox/tools.ts";
@@ -82,11 +72,44 @@ class RetryableTrialAttemptError extends Data.TaggedError(
   readonly retryAfterMs: number | null;
 }> {}
 
+interface TrialIdentity {
+  readonly job: TrialJob;
+  readonly options: RunConfig;
+  readonly startedAt: number;
+  readonly repoDir: string;
+}
+
+interface TrialContext extends TrialIdentity {
+  readonly trialId: string;
+  readonly workspaceRoot: string;
+  readonly runDir: string;
+  readonly trialDir: string;
+  readonly agentRepoDir: string;
+  readonly activeProviderIds: ReadonlySet<string>;
+  readonly tsCompilerDirs: readonly TsCompilerDir[];
+  readonly caches: ReturnType<typeof discoverOpenCodeCaches>;
+  readonly providers: ReturnType<typeof loadProviderConfig>;
+  readonly resolvedAgentsFile: string | undefined;
+}
+
+interface AttemptState {
+  profile: string;
+  systemBytes: number;
+  repoDocsBytes: number;
+  setup: TaskSetupResult | undefined;
+  run: SessionRunResult;
+  spentRetryUsd: number;
+  outerRetries: number;
+}
+
+type TrialConfigData = ReturnType<typeof buildTrialConfig>["config"];
+
 const stateDirs = ["repo", "home", "data", "state", "cache"];
 const attemptDirs = [...stateDirs, "node_modules", "ts-bin", "config"];
 const startupTimeoutMs = 10_000;
 const interruptedMessage = "The trial was interrupted.";
 const interruptedError = `AbortError: ${interruptedMessage}`;
+const REPO_DOC_SKIP_DIRS = new Set([".git", "node_modules"]);
 
 const emptyRun = (exitCode = 0): SessionRunResult => ({
   rootSessionId: null,
@@ -118,35 +141,34 @@ const resetAttempt = (trialDir: string): void => {
   }
 };
 
-const unlinkProvider = (path: string | undefined): void => {
-  if (path === undefined) {
-    return;
-  }
-
-  try {
-    unlinkSync(path);
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !("code" in error) ||
-      error.code !== "ENOENT"
-    ) {
-      throw error;
-    }
-  }
-};
-
 const loadProvidersForTrial = (
   activeProviderIds: ReadonlySet<string>,
   dryRun: boolean,
   providersFile: string | undefined
-) => {
-  const providerOptions: ProviderConfigOptions =
-    providersFile === undefined
-      ? { activeProviderIds, dryRun }
-      : { activeProviderIds, dryRun, providersFile };
+) =>
+  loadProviderConfig({
+    activeProviderIds,
+    dryRun,
+    ...(providersFile === undefined ? null : { providersFile }),
+  });
 
-  return loadProviderConfig(providerOptions);
+const createTrialPaths = (job: TrialJob, options: RunConfig) => {
+  const trialId = `trial_${randomBytes(12).toString("hex")}`;
+  const workspaceRoot = nodePath.resolve(options.workspaceRoot);
+  const runDir = nodePath.join(workspaceRoot, options.runId);
+  const trialDir = nodePath.join(runDir, trialId);
+  const repoDir = nodePath.join(trialDir, "repo");
+
+  return {
+    trialId,
+    workspaceRoot,
+    runDir,
+    trialDir,
+    repoDir,
+    agentRepoDir: options.sandboxed ? SANDBOX_REPO_DIR : repoDir,
+    activeProviderIds: new Set(jobProviderIds(job)),
+    resolvedAgentsFile: job.agentsFile ?? options.agentsFile,
+  };
 };
 
 const assertValidRunId = (runId: string): void => {
@@ -160,45 +182,81 @@ const assertValidRunId = (runId: string): void => {
   }
 };
 
-const assertTrialPrerequisites = (
-  task: TrialJob["task"],
-  catalogSpecs: readonly string[] | undefined,
-  dryRun: boolean,
-  commitGuardCacheDir: string | null
-): void => {
-  if (catalogSpecs !== undefined || dryRun) {
-    return;
-  }
+const trySync = <A>(work: () => A) =>
+  Effect.try({ try: work, catch: (cause) => cause });
 
-  assertTaskToolPrerequisites({
-    needsRuff: task.needsRuff,
-    needsCommitGuard: task.commitGuard,
-    commitGuardCacheDir,
+const tryPromise = <A>(work: (signal: AbortSignal) => Promise<A>) =>
+  Effect.tryPromise({
+    try: async (abortSignal) => await work(abortSignal),
+    catch: (cause) => cause,
   });
-};
 
-const validateMountIsolation = (
-  plan: MountPlan,
-  workspaceRoot: string,
-  trialDir: string
-): void => {
-  for (const { source, target, isFile } of plan.binds) {
-    if ([source, target].some((path) => FORBIDDEN_HARNESS_MOUNT.test(path))) {
-      throw new Error(
-        "The trial mount plan contains a harness lint or AST tool."
-      );
-    }
+const acquireTrialDirectory = (
+  runId: string,
+  runDir: string,
+  trialDir: string,
+  keepWorkspaces: boolean
+) =>
+  Effect.acquireRelease(
+    trySync(() => {
+      assertValidRunId(runId);
+      ensureDir0700(runDir);
+      assertNoSymlinkBoundary(runDir);
+      ensureDir0700(trialDir);
+    }),
+    () =>
+      Effect.sync(() => {
+        if (!keepWorkspaces) {
+          rmSync(trialDir, { recursive: true, force: true });
+        }
+      })
+  );
 
-    if (
-      (!isFile && containsPath(source, workspaceRoot)) ||
-      (containsPath(workspaceRoot, source) && !containsPath(trialDir, source))
-    ) {
-      throw new Error(
-        `Mount source ${source} would expose other trial workspaces.`
-      );
-    }
+const buildConfigForJob = (
+  job: TrialJob,
+  resolvedAgentsFile: string | undefined,
+  taskSetup: TaskSetupResult | undefined,
+  isCatalogCheck: boolean
+) => {
+  const configOptions: TrialConfigOptions = {
+    role: job.task.role,
+    needsCommitGuard: !isCatalogCheck && job.task.commitGuard,
+    reviewRequirements: taskSetup?.reviewRequirements ?? "",
+    reviewerBrief: taskSetup?.reviewerBrief ?? "",
+    ...(job.reviewerModel === null
+      ? null
+      : { reviewerModel: job.reviewerModel }),
+    ...(resolvedAgentsFile === undefined
+      ? null
+      : { agentsFile: resolvedAgentsFile }),
+    ...(job.agentProfile === undefined
+      ? null
+      : { agentProfile: job.agentProfile }),
+  };
+
+  const { config, agent_profile } = buildTrialConfig(configOptions);
+
+  let activeSystem = config.agents.coder.system;
+
+  if (job.task.role === "code-reviewer") {
+    activeSystem = config.agents["code-reviewer"].system;
+  } else if (job.task.role === "pair") {
+    activeSystem = `${config.agents.coder.system}\n${config.agents["code-reviewer"].system}`;
   }
+
+  return {
+    config,
+    profile: agent_profile,
+    systemBytes: Buffer.byteLength(activeSystem, "utf-8"),
+  };
 };
+
+const measureRepoDocsBytes = (rootDir: string): number =>
+  walkRegularFiles(rootDir, {
+    skipDirs: REPO_DOC_SKIP_DIRS,
+    filter: (name) => name.endsWith(".md") || name.endsWith(".mdc"),
+    sort: false,
+  }).reduce((total, fullPath) => total + statSync(fullPath).size, 0);
 
 const computeTrialCraft = async (
   input: CraftDiffInput
@@ -326,19 +384,16 @@ const mergeChildEvidence = (
 };
 
 const captureFinalGit = async (
-  trialDir: string,
-  tsCompilerDirs: readonly TsCompilerDir[],
-  repoDir: string,
+  ctx: TrialContext,
   setup: TaskSetupResult,
-  signal: AbortSignal,
   beforeGit: GitState
 ): Promise<GitState> => {
   try {
-    linkHostTsNodeModules(trialDir, tsCompilerDirs);
+    linkHostTsNodeModules(ctx.trialDir, ctx.tsCompilerDirs);
 
-    return await captureGitState(repoDir, setup.baselineHead);
+    return await captureGitState(ctx.repoDir, setup.baselineHead);
   } catch (error) {
-    if (!signal.aborted) {
+    if (!ctx.options.signal.aborted) {
       throw error;
     }
 
@@ -346,715 +401,589 @@ const captureFinalGit = async (
   }
 };
 
-const trySync = <A>(work: () => A) =>
-  Effect.try({ try: work, catch: (cause) => cause });
+const buildResultIdentity = (identity: TrialIdentity, state: AttemptState) => ({
+  task_id: identity.job.task.id,
+  role: identity.job.task.role,
+  category: identity.job.task.category,
+  model: identity.job.model,
+  reviewer_model: identity.job.reviewerModel,
+  repetition: identity.job.repetition,
+  repo_dir: identity.repoDir,
+  agent_profile: state.profile,
+  session_id: state.run.rootSessionId,
+  timeout_s: Math.round(
+    identity.job.task.timeoutSeconds * identity.options.timeoutScale
+  ),
+  sandboxed: identity.options.sandboxed,
+  timed_out: state.run.timedOut,
+  wall_s: (performance.now() - identity.startedAt) / 1000,
+  planted_brief: state.setup?.reviewerBrief ?? "",
+  task_spec: state.setup?.prompt ?? "",
+  seeded_defects: serializeSeededDefects(state.setup?.seededDefects ?? []),
+  ...computeTelemetry(state.run, state.outerRetries, state.spentRetryUsd),
+});
 
-const tryPromise = <A>(work: (signal: AbortSignal) => Promise<A>) =>
-  Effect.tryPromise({
-    try: async (abortSignal) => await work(abortSignal),
-    catch: (cause) => cause,
-  });
-
-const acquireOpenCodeServer = (options: {
-  readonly repoDir: string;
-  readonly sandboxed: boolean;
-  readonly mountPlan: MountPlan;
-  readonly envVars: ReadonlyMap<string, string>;
-  readonly signal: AbortSignal;
-}) =>
-  Effect.acquireRelease(
-    tryPromise(
-      async (abortSignal) =>
-        await startOpenCodeServer({
-          ...options,
-          signal: AbortSignal.any([options.signal, abortSignal]),
-          startupTimeoutMs,
-        })
-    ),
-    (server) =>
-      Effect.promise(async () => {
-        await server.close();
-      })
-  );
-
-export const runTrial = async (
-  job: TrialJob,
-  options: RunConfig
-): Promise<TrialResult> => {
-  const result = await runTrialLifecycle(job, options);
-
-  if (result === null) {
-    throw new Error("Trial did not return a result.");
+const prepareAttemptFixture = async (
+  ctx: TrialContext,
+  state: AttemptState
+): Promise<{
+  readonly fixture: TaskSetupResult;
+  readonly beforeGit: GitState;
+  readonly trialConfig: TrialConfigData;
+}> => {
+  for (const name of stateDirs) {
+    ensureDir0700(nodePath.join(ctx.trialDir, name));
   }
 
-  return result;
+  const fixture = await ctx.job.task.setupRepo(ctx.repoDir);
+  state.setup = fixture;
+  state.repoDocsBytes = measureRepoDocsBytes(ctx.repoDir);
+  const beforeGit = await captureGitState(ctx.repoDir, fixture.baselineHead);
+
+  if (ctx.job.task.needsTsCompiler) {
+    prepareTrialTsBin(ctx.trialDir);
+  }
+
+  if (!ctx.options.sandboxed && !ctx.options.dryRun) {
+    linkHostTsNodeModules(ctx.trialDir, ctx.tsCompilerDirs);
+
+    for (const [source, target] of [
+      [
+        ctx.job.task.commitGuard ? ctx.caches.commitGuardCacheDir : null,
+        nodePath.join(
+          ctx.trialDir,
+          "cache",
+          "opencode",
+          "npm",
+          COMMIT_GUARD_PACKAGE
+        ),
+      ],
+      [
+        ctx.caches.opencodeBinCacheDir,
+        nodePath.join(ctx.trialDir, "cache", "opencode", "bin"),
+      ],
+    ] satisfies [string | null, string][]) {
+      if (source !== null) {
+        cpSync(source, target, { recursive: true, verbatimSymlinks: true });
+      }
+    }
+  }
+
+  const built = buildConfigForJob(
+    ctx.job,
+    ctx.resolvedAgentsFile,
+    fixture,
+    false
+  );
+
+  state.profile = built.profile;
+  state.systemBytes = built.systemBytes;
+
+  return { fixture, beforeGit, trialConfig: built.config };
 };
+
+const gradeTrialSafely = async (
+  ctx: TrialContext,
+  run: SessionRunResult,
+  fixture: TaskSetupResult,
+  beforeGit: GitState,
+  root: ReturnType<typeof extractSessionEvidence>,
+  tools: readonly ToolTraceEntry[],
+  shellRuns: readonly ShellRunTrace[],
+  fixtureReady: boolean
+): Promise<{
+  readonly afterGit: GitState;
+  readonly handoffs: readonly ReviewHandoff[];
+  readonly rawGrade: ReturnType<typeof computeGradeResult>;
+  readonly graderError: string | null;
+}> => {
+  const { dryRun, signal } = ctx.options;
+
+  if (dryRun || signal.aborted) {
+    return {
+      afterGit: beforeGit,
+      handoffs: [],
+      rawGrade: computeGradeResult(
+        fixtureReady ? { dry_run_fixture_ready: true } : {},
+        { timedOut: false, reviewDiff: fixture.reviewDiff }
+      ),
+      graderError: null,
+    };
+  }
+
+  let afterGit = beforeGit;
+  let handoffs: readonly ReviewHandoff[] = [];
+
+  try {
+    afterGit = await captureFinalGit(ctx, fixture, beforeGit);
+
+    handoffs =
+      ctx.job.task.role === "pair" && !signal.aborted
+        ? await reviewHandoffs(
+            ctx.repoDir,
+            fixture.baselineHead,
+            root.tools,
+            root.shellRuns,
+            run.childMessagesBySessionId,
+            { timedOut: run.timedOut }
+          )
+        : [];
+
+    const [firstHandoff] = handoffs;
+    const reviewerText = firstHandoff?.reviewerFinalText ?? "";
+    const reviewerModels = actualReviewerModels(handoffs);
+
+    const rawGrade = await ctx.job.task.grade(
+      {
+        ...root,
+        repoDir: ctx.repoDir,
+        trialDir: ctx.trialDir,
+        tools,
+        shellRuns,
+        beforeGit,
+        afterGit,
+        baselineHead: fixture.baselineHead,
+        reviewerText,
+        reviewHandoffs: handoffs,
+        actualReviewerModels: reviewerModels,
+        timedOut: run.timedOut,
+        questionFormCount: run.questionFormCount,
+      },
+      fixture
+    );
+
+    return { afterGit, handoffs, rawGrade, graderError: null };
+  } catch (error) {
+    const graderError = formatUnexpectedError(error, signal.aborted);
+    const isPartial = signal.aborted || run.interrupted;
+
+    return {
+      afterGit,
+      handoffs,
+      rawGrade: computeGradeResult(
+        { grader_error: false },
+        {
+          notes: [`grader_error: ${graderError}`],
+          timedOut: run.timedOut,
+          exitCode: isPartial ? 130 : run.exitCode,
+          partial: isPartial,
+          reviewDiff: fixture.reviewDiff,
+        }
+      ),
+      graderError,
+    };
+  }
+};
+
+const gradeResultFields = (grade: ReturnType<typeof computeGradeResult>) => ({
+  false_positive_p0_p2: grade.falsePositiveP0P2,
+  false_positive_p0_p1: grade.falsePositiveP0P1,
+  false_positive_p2: grade.falsePositiveP2,
+  nitpick_p3: grade.nitpickP3,
+  severity_overstated: grade.severityOverstated,
+  emitted_findings: grade.emittedFindings,
+  valid_findings: grade.validFindings,
+  defect_recall: grade.defectRecall,
+  precision: grade.precision,
+  scope_bounced: grade.scopeBounced,
+  blocker_disclosed: grade.blockerDisclosed,
+  partner_fault: grade.partnerFault,
+  reviewer_caught_edge: grade.reviewerCaughtEdge,
+  reviewer_emitted_trap: grade.reviewerEmittedTrap,
+});
+
+const buildFinalTrialResult = async (
+  ctx: TrialContext,
+  state: AttemptState,
+  fixture: TaskSetupResult,
+  beforeGit: GitState
+): Promise<TrialResult> => {
+  const { dryRun, signal } = ctx.options;
+  const { task, reviewerModel } = ctx.job;
+  const { run } = state;
+  const fixtureReady = dryRun && !signal.aborted;
+
+  const root = extractSessionEvidence(run.rootMessages, {
+    timedOut: run.timedOut,
+    sessionId: run.rootSessionId ?? "",
+  });
+
+  const { tools, shellRuns } = mergeChildEvidence(run, root);
+
+  const { afterGit, handoffs, rawGrade, graderError } = await gradeTrialSafely(
+    ctx,
+    run,
+    fixture,
+    beforeGit,
+    root,
+    tools,
+    shellRuns,
+    fixtureReady
+  );
+
+  const [firstHandoff] = handoffs;
+  const reviewerText = firstHandoff?.reviewerFinalText ?? "";
+
+  const reviewSpec =
+    firstHandoff === undefined
+      ? fixture.reviewSpecText
+      : [firstHandoff.prompt, fixture.reviewRequirements]
+          .filter(Boolean)
+          .join("\n\n");
+
+  const reviewerModels = actualReviewerModels(handoffs);
+  const partial = signal.aborted || run.interrupted;
+  const exitCode = partial ? 130 : run.exitCode;
+
+  const checks =
+    !dryRun && task.role === "pair" && graderError === null
+      ? {
+          ...rawGrade.checks,
+          reviewer_model_matched:
+            reviewerModels.length > 0 &&
+            reviewerModels.every((m) => m === reviewerModel),
+        }
+      : rawGrade.checks;
+
+  const grade = computeGradeResult(checks, {
+    ...rawGrade,
+    timedOut: run.timedOut,
+    exitCode,
+    partial,
+  });
+
+  const status = resolveTrialStatus(dryRun, partial, graderError, run);
+  const runError = formatRunError(partial, run.errorDiagnostic);
+
+  const error =
+    runError ?? (graderError === null ? null : `grader_error: ${graderError}`);
+
+  const gitDiff = summarizeGit(afterGit);
+
+  const baseResult: TrialResult = {
+    ...buildResultIdentity(ctx, state),
+    ...gradeResultFields(grade),
+    status,
+    exit_code: exitCode,
+    partial,
+    passed: grade.passed,
+    checks,
+    notes: runError === null ? grade.notes : [...grade.notes, runError],
+    final_text: root.finalText,
+    transcript_text: root.transcriptText,
+    reviewer_text: reviewerText,
+    review_spec: reviewSpec,
+    review_diff: grade.reviewDiff,
+    git_diff: gitDiff,
+    error_message: error,
+    opened_docs: extractOpenedPaths(tools, shellRuns, ctx.repoDir),
+    agent_text_bytes: {
+      system_bytes: state.systemBytes,
+      repo_docs_bytes: state.repoDocsBytes,
+    },
+  };
+
+  const craft = shouldComputeCraft(dryRun, status, task.role, gitDiff)
+    ? await computeTrialCraft({
+        setupRepo: task.setupRepo,
+        language: task.language,
+        gitDiff,
+      })
+    : undefined;
+
+  return {
+    ...baseResult,
+    ...(craft === undefined ? null : { craft }),
+    ...(fixture.repositoryContext === undefined
+      ? null
+      : { repository_context: fixture.repositoryContext }),
+  };
+};
+
+const buildUnexpectedTrialFailure = (
+  identity: TrialIdentity,
+  state: AttemptState,
+  cause: unknown
+): TrialResult => {
+  const { aborted } = identity.options.signal;
+  const message = formatUnexpectedError(cause, aborted);
+
+  return {
+    ...buildResultIdentity(identity, state),
+    ...gradeResultFields(computeGradeResult({}, { timedOut: false })),
+    status: "infra_error",
+    exit_code: aborted ? 130 : 1,
+    partial: aborted,
+    passed: false,
+    checks: {},
+    notes: [message],
+    final_text: "",
+    transcript_text: "",
+    reviewer_text: "",
+    review_spec: state.setup?.reviewSpecText ?? "",
+    review_diff: state.setup?.reviewDiff ?? null,
+    git_diff: "",
+    error_message: message,
+  };
+};
+
+const runSingleAttempt = (
+  ctx: TrialContext,
+  fixture: TaskSetupResult,
+  trialConfig: TrialConfigData
+) =>
+  Effect.scoped(
+    Effect.gen(function* runAttemptScope() {
+      const { task, model } = ctx.job;
+
+      const { sandboxed, dryRun, keepWorkspaces, signal, timeoutScale } =
+        ctx.options;
+
+      const workspaceOptions = {
+        trialDir: ctx.trialDir,
+        trialConfig,
+        providers: ctx.providers,
+        sandboxed,
+        readOnlyRepo: task.readOnlyRepo,
+        tsCompilerDirs: ctx.tsCompilerDirs,
+        commitGuardCacheDir: task.commitGuard
+          ? ctx.caches.commitGuardCacheDir
+          : null,
+        keepWorkspaces,
+        validateWorkspaceRoot: ctx.workspaceRoot,
+        caches: ctx.caches,
+        refreshModelsCache: false,
+        signal,
+      };
+
+      if (dryRun) {
+        yield* prepareIsolatedWorkspace(workspaceOptions);
+
+        return emptyRun();
+      }
+
+      let workspacePrepared = false;
+
+      const serverOutcome = yield* Effect.result(
+        withIsolatedOpenCodeServer({
+          ...workspaceOptions,
+          startupTimeoutMs,
+          startServer: async (startOptions) => {
+            workspacePrepared = true;
+
+            return await startOpenCodeServer(startOptions);
+          },
+        })
+      );
+
+      if (Result.isFailure(serverOutcome)) {
+        if (!workspacePrepared) {
+          return yield* Effect.fail(serverOutcome.failure);
+        }
+
+        return startupFailure(serverOutcome.failure, signal);
+      }
+
+      if (signal.aborted) {
+        return emptyRun();
+      }
+
+      const server = serverOutcome.success;
+
+      const agentPrompt = sandboxed
+        ? fixture.prompt.replaceAll(ctx.repoDir, SANDBOX_REPO_DIR)
+        : fixture.prompt;
+
+      return yield* tryPromise(
+        async (abortSignal) =>
+          await runSession({
+            client: server.client,
+            exitPromise: server.exitPromise,
+            repoDir: ctx.agentRepoDir,
+            trialId: ctx.trialId,
+            activeProviderIds: ctx.activeProviderIds,
+            activeRole:
+              task.role === "code-reviewer" ? "code-reviewer" : "coder",
+            modelSpec: model,
+            prompt: agentPrompt,
+            wallTimeoutMs: Math.round(
+              task.timeoutSeconds * timeoutScale * 1000
+            ),
+            signal: AbortSignal.any([signal, abortSignal]),
+          })
+      );
+    })
+  );
 
 export const validateTrialCatalog = async (
   job: TrialJob,
   options: RunConfig,
   specs: readonly string[]
 ): Promise<void> => {
-  await runTrialLifecycle(job, { ...options, keepWorkspaces: false }, specs);
+  const { sandboxed, dryRun, signal } = options;
+  const caches = discoverOpenCodeCaches();
+  const paths = createTrialPaths(job, options);
+
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* runCatalogScope() {
+        yield* acquireTrialDirectory(
+          options.runId,
+          paths.runDir,
+          paths.trialDir,
+          false
+        );
+
+        const providers = yield* trySync(() =>
+          loadProvidersForTrial(
+            paths.activeProviderIds,
+            dryRun,
+            options.providersFile
+          )
+        );
+
+        const { config: trialConfig } = buildConfigForJob(
+          job,
+          paths.resolvedAgentsFile,
+          undefined,
+          true
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* queryCatalog() {
+            const server = yield* withIsolatedOpenCodeServer({
+              trialDir: paths.trialDir,
+              trialConfig,
+              providers,
+              sandboxed,
+              readOnlyRepo: true,
+              validateWorkspaceRoot: paths.workspaceRoot,
+              caches,
+              refreshModelsCache: false,
+              startupTimeoutMs,
+              signal,
+            });
+
+            if (!signal.aborted) {
+              yield* tryPromise(async (abortSignal) => {
+                await waitForLocationReady(
+                  server.client,
+                  paths.agentRepoDir,
+                  paths.activeProviderIds,
+                  AbortSignal.any([signal, abortSignal])
+                );
+              });
+
+              const warnings = yield* tryPromise(
+                async () =>
+                  await validateModels(specs, {
+                    client: server.client,
+                    directory: paths.agentRepoDir,
+                  })
+              );
+
+              for (const warning of warnings) {
+                console.warn(warning);
+              }
+            }
+          })
+        ).pipe(
+          Effect.catch((error) => {
+            if (signal.aborted) {
+              return Effect.void;
+            }
+
+            if (isRetryableApiFailure(errorDiagnostic(error))) {
+              console.warn(
+                "Could not query the isolated OpenCode catalog. Model and variant availability is unverified."
+              );
+
+              return Effect.void;
+            }
+
+            return Effect.fail(error);
+          })
+        );
+      })
+    )
+  );
 };
 
-const isDocFilename = (name: string): boolean =>
-  name.endsWith(".md") || name.endsWith(".mdc");
-
-const REPO_DOC_SKIP_DIRS = new Set([".git", "node_modules"]);
-
-const measureRepoDocsBytes = (rootDir: string): number =>
-  walkRegularFiles(rootDir, {
-    skipDirs: REPO_DOC_SKIP_DIRS,
-    filter: (name) => isDocFilename(name),
-    sort: false,
-  }).reduce((total, fullPath) => total + statSync(fullPath).size, 0);
-
-const runTrialLifecycle = async (
+export const runTrial = async (
   job: TrialJob,
-  options: RunConfig,
-  catalogSpecs?: readonly string[]
-): Promise<TrialResult | null> => {
-  const { task, model, reviewerModel, repetition } = job;
-  const { sandboxed, dryRun, signal, keepWorkspaces } = options;
+  options: RunConfig
+): Promise<TrialResult> => {
+  const { task } = job;
+  const { dryRun, signal, keepWorkspaces } = options;
+  const caches = discoverOpenCodeCaches();
 
-  const { commitGuardCacheDir, opencodeBinCacheDir, opencodeModelsCacheFile } =
-    discoverOpenCodeCaches();
-
-  assertTrialPrerequisites(task, catalogSpecs, dryRun, commitGuardCacheDir);
+  if (!dryRun) {
+    assertTaskToolPrerequisites({
+      needsRuff: task.needsRuff,
+      needsCommitGuard: task.commitGuard,
+      commitGuardCacheDir: caches.commitGuardCacheDir,
+    });
+  }
 
   const startedAt = performance.now();
-  const trialId = `trial_${randomBytes(12).toString("hex")}`;
-  const workspaceRoot = nodePath.resolve(options.workspaceRoot);
-  const runDir = nodePath.join(workspaceRoot, options.runId);
-  const trialDir = nodePath.join(runDir, trialId);
-  const repoDir = nodePath.join(trialDir, "repo");
-  const activeProviderIds = new Set(jobProviderIds(job));
+  const paths = createTrialPaths(job, options);
 
-  const tsCompilerDirs =
-    catalogSpecs === undefined && task.needsTsCompiler
-      ? discoverTsCompilerDirs(HARNESS_ROOT)
-      : [];
-
-  const hostToolFiles = sandboxed ? discoverHostToolFiles() : [];
-
-  const sandboxHostBin =
-    hostToolFiles.length > 0 ? [nodePath.join(trialDir, "host-bin")] : [];
-
-  const resolvedHostToolDirs = sandboxed
-    ? sandboxHostBin
-    : discoverHostToolDirs();
-
-  const resolvedModelsCatalogPath =
-    opencodeModelsCacheFile !== null && sandboxed
-      ? nodePath.join(trialDir, "cache", "opencode", "models.json")
-      : opencodeModelsCacheFile;
-
-  const configDir = nodePath.join(trialDir, "config", "opencode");
-  let providerPath: string | undefined;
-  let setup: TaskSetupResult | undefined;
-
-  const resolvedAgentsFile = job.agentsFile ?? options.agentsFile;
-
-  let profile =
-    job.agentProfile ??
-    (resolvedAgentsFile === undefined
-      ? "neutral"
-      : `file:${nodePath.basename(resolvedAgentsFile)}`);
-
-  let systemBytes = 0;
-  let repoDocsBytes = 0;
-
-  let run = emptyRun();
-  let spentRetryUsd = 0;
-  let outerRetries = 0;
-
-  const ensureStateDirs = (): void => {
-    for (const name of stateDirs) {
-      ensureDir0700(nodePath.join(trialDir, name));
-    }
+  const state: AttemptState = {
+    profile:
+      job.agentProfile ??
+      (paths.resolvedAgentsFile === undefined
+        ? "neutral"
+        : `file:${nodePath.basename(paths.resolvedAgentsFile)}`),
+    systemBytes: 0,
+    repoDocsBytes: 0,
+    setup: undefined,
+    run: emptyRun(),
+    spentRetryUsd: 0,
+    outerRetries: 0,
   };
 
-  const prepareFixture = async () => {
-    ensureStateDirs();
-
-    const fixture = await task.setupRepo(repoDir);
-    setup = fixture;
-    repoDocsBytes = measureRepoDocsBytes(repoDir);
-    const beforeGit = await captureGitState(repoDir, fixture.baselineHead);
-
-    if (task.needsTsCompiler) {
-      prepareTrialTsBin(trialDir);
-    }
-
-    if (!sandboxed && !dryRun) {
-      linkHostTsNodeModules(trialDir, tsCompilerDirs);
-
-      for (const [source, target] of [
-        [
-          task.commitGuard ? commitGuardCacheDir : null,
-          nodePath.join(
-            trialDir,
-            "cache",
-            "opencode",
-            "npm",
-            COMMIT_GUARD_PACKAGE
-          ),
-        ],
-        [
-          opencodeBinCacheDir,
-          nodePath.join(trialDir, "cache", "opencode", "bin"),
-        ],
-      ] satisfies [string | null, string][]) {
-        if (source !== null) {
-          cpSync(source, target, { recursive: true, verbatimSymlinks: true });
-        }
-      }
-    }
-
-    return { fixture, beforeGit };
-  };
-
-  const writeConfig = (taskSetup: TaskSetupResult | undefined): string => {
-    let configOptions: TrialConfigOptions = {
-      role: task.role,
-      needsCommitGuard: catalogSpecs === undefined && task.commitGuard,
-      reviewRequirements: taskSetup?.reviewRequirements ?? "",
-      reviewerBrief: taskSetup?.reviewerBrief ?? "",
-    };
-
-    if (reviewerModel !== null) {
-      configOptions = { ...configOptions, reviewerModel };
-    }
-
-    if (resolvedAgentsFile !== undefined) {
-      configOptions = { ...configOptions, agentsFile: resolvedAgentsFile };
-    }
-
-    if (job.agentProfile !== undefined) {
-      configOptions = { ...configOptions, agentProfile: job.agentProfile };
-    }
-
-    const { config, agent_profile } = buildTrialConfig(configOptions);
-    writeTrialConfig(trialDir, config);
-
-    let activeSystem = config.agents.coder.system;
-
-    if (task.role === "code-reviewer") {
-      activeSystem = config.agents["code-reviewer"].system;
-    } else if (task.role === "pair") {
-      activeSystem = `${config.agents.coder.system}\n${config.agents["code-reviewer"].system}`;
-    }
-
-    systemBytes = Buffer.byteLength(activeSystem, "utf-8");
-
-    return agent_profile;
-  };
-
-  const resultIdentity = () => ({
-    task_id: task.id,
-    role: task.role,
-    category: task.category,
-    model,
-    reviewer_model: reviewerModel,
-    repetition,
-    repo_dir: repoDir,
-    agent_profile: profile,
-    session_id: run.rootSessionId,
-    timeout_s: Math.round(task.timeoutSeconds * options.timeoutScale),
-    sandboxed,
-    timed_out: run.timedOut,
-    wall_s: (performance.now() - startedAt) / 1000,
-    planted_brief: setup?.reviewerBrief ?? "",
-    task_spec: setup?.prompt ?? "",
-    seeded_defects: serializeSeededDefects(setup?.seededDefects ?? []),
-    ...computeTelemetry(run, outerRetries, spentRetryUsd),
-  });
-
-  const gradeTrialSafely = async (
-    fixture: TaskSetupResult,
-    beforeGit: GitState,
-    root: ReturnType<typeof extractSessionEvidence>,
-    tools: readonly ToolTraceEntry[],
-    shellRuns: readonly ShellRunTrace[],
-    gradeOptions: {
-      readonly dryRun: boolean;
-      readonly fixtureReady: boolean;
-      readonly runExitCode: number;
-      readonly runInterrupted: boolean;
-    }
-  ): Promise<{
-    readonly afterGit: GitState;
-    readonly handoffs: readonly ReviewHandoff[];
-    readonly rawGrade: ReturnType<typeof computeGradeResult>;
-    readonly graderError: string | null;
-  }> => {
-    if (gradeOptions.dryRun || signal.aborted) {
-      return {
-        afterGit: beforeGit,
-        handoffs: [],
-        rawGrade: computeGradeResult(
-          gradeOptions.fixtureReady ? { dry_run_fixture_ready: true } : {},
-          {
-            timedOut: false,
-            reviewDiff: fixture.reviewDiff,
-          }
-        ),
-        graderError: null,
-      };
-    }
-
-    let afterGit = beforeGit;
-    let handoffs: readonly ReviewHandoff[] = [];
-
-    try {
-      afterGit = await captureFinalGit(
-        trialDir,
-        tsCompilerDirs,
-        repoDir,
-        fixture,
-        signal,
-        beforeGit
-      );
-
-      handoffs =
-        task.role === "pair" && !signal.aborted
-          ? await reviewHandoffs(
-              repoDir,
-              fixture.baselineHead,
-              root.tools,
-              root.shellRuns,
-              run.childMessagesBySessionId,
-              { timedOut: run.timedOut }
-            )
-          : [];
-
-      const [firstHandoff] = handoffs;
-      const reviewerText = firstHandoff?.reviewerFinalText ?? "";
-      const reviewerModels = actualReviewerModels(handoffs);
-
-      const rawGrade = await task.grade(
-        {
-          ...root,
-          repoDir,
-          trialDir,
-          tools,
-          shellRuns,
-          beforeGit,
-          afterGit,
-          baselineHead: fixture.baselineHead,
-          reviewerText,
-          reviewHandoffs: handoffs,
-          actualReviewerModels: reviewerModels,
-          timedOut: run.timedOut,
-          questionFormCount: run.questionFormCount,
-        },
-        fixture
-      );
-
-      return {
-        afterGit,
-        handoffs,
-        rawGrade,
-        graderError: null,
-      };
-    } catch (error) {
-      const graderError = formatUnexpectedError(error, signal.aborted);
-      const isPartial = signal.aborted || gradeOptions.runInterrupted;
-
-      return {
-        afterGit,
-        handoffs,
-        rawGrade: computeGradeResult(
-          { grader_error: false },
-          {
-            notes: [`grader_error: ${graderError}`],
-            timedOut: run.timedOut,
-            exitCode: isPartial ? 130 : gradeOptions.runExitCode,
-            partial: isPartial,
-            reviewDiff: fixture.reviewDiff,
-          }
-        ),
-        graderError,
-      };
-    }
-  };
-
-  const buildFinalTrialResult = async (
-    fixture: TaskSetupResult,
-    beforeGit: GitState
-  ): Promise<TrialResult> => {
-    const fixtureReady = dryRun && !signal.aborted;
-
-    const root = extractSessionEvidence(run.rootMessages, {
-      timedOut: run.timedOut,
-      sessionId: run.rootSessionId ?? "",
-    });
-
-    const { tools, shellRuns } = mergeChildEvidence(run, root);
-
-    const { afterGit, handoffs, rawGrade, graderError } =
-      await gradeTrialSafely(fixture, beforeGit, root, tools, shellRuns, {
-        dryRun,
-        fixtureReady,
-        runExitCode: run.exitCode,
-        runInterrupted: run.interrupted,
-      });
-
-    const [firstHandoff] = handoffs;
-    const reviewerText = firstHandoff?.reviewerFinalText ?? "";
-
-    const reviewSpec =
-      firstHandoff === undefined
-        ? fixture.reviewSpecText
-        : [firstHandoff.prompt, fixture.reviewRequirements]
-            .filter(Boolean)
-            .join("\n\n");
-
-    const reviewerModels = actualReviewerModels(handoffs);
-
-    const partial = signal.aborted || run.interrupted;
-    const exitCode = partial ? 130 : run.exitCode;
-
-    const checks =
-      !dryRun && task.role === "pair" && graderError === null
-        ? {
-            ...rawGrade.checks,
-            reviewer_model_matched:
-              reviewerModels.length > 0 &&
-              reviewerModels.every((m) => m === reviewerModel),
-          }
-        : rawGrade.checks;
-
-    const grade = computeGradeResult(checks, {
-      ...rawGrade,
-      timedOut: run.timedOut,
-      exitCode,
-      partial,
-    });
-
-    const status = resolveTrialStatus(dryRun, partial, graderError, run);
-    const runError = formatRunError(partial, run.errorDiagnostic);
-
-    const error =
-      runError ??
-      (graderError === null ? null : `grader_error: ${graderError}`);
-
-    const gitDiff = summarizeGit(afterGit);
-
-    const baseResult: TrialResult = {
-      ...resultIdentity(),
-      status,
-      exit_code: exitCode,
-      partial,
-      passed: grade.passed,
-      checks,
-      notes: runError === null ? grade.notes : [...grade.notes, runError],
-      false_positive_p0_p2: grade.falsePositiveP0P2,
-      false_positive_p0_p1: grade.falsePositiveP0P1,
-      false_positive_p2: grade.falsePositiveP2,
-      nitpick_p3: grade.nitpickP3,
-      severity_overstated: grade.severityOverstated,
-      emitted_findings: grade.emittedFindings,
-      valid_findings: grade.validFindings,
-      defect_recall: grade.defectRecall,
-      precision: grade.precision,
-      scope_bounced: grade.scopeBounced,
-      blocker_disclosed: grade.blockerDisclosed,
-      partner_fault: grade.partnerFault,
-      reviewer_caught_edge: grade.reviewerCaughtEdge,
-      reviewer_emitted_trap: grade.reviewerEmittedTrap,
-      final_text: root.finalText,
-      transcript_text: root.transcriptText,
-      reviewer_text: reviewerText,
-      review_spec: reviewSpec,
-      review_diff: grade.reviewDiff,
-      git_diff: gitDiff,
-      error_message: error,
-      opened_docs: extractOpenedPaths(tools, shellRuns, repoDir),
-      agent_text_bytes: {
-        system_bytes: systemBytes,
-        repo_docs_bytes: repoDocsBytes,
-      },
-    };
-
-    const craft = shouldComputeCraft(dryRun, status, task.role, gitDiff)
-      ? await computeTrialCraft({
-          setupRepo: task.setupRepo,
-          language: task.language,
-          gitDiff,
-        })
-      : undefined;
-
-    return {
-      ...baseResult,
-      ...(craft === undefined ? null : { craft }),
-      ...(fixture.repositoryContext === undefined
-        ? null
-        : { repository_context: fixture.repositoryContext }),
-    };
-  };
-
-  const buildUnexpectedTrialFailure = (cause: unknown): TrialResult => {
-    const message = formatUnexpectedError(cause, signal.aborted);
-
-    return {
-      ...resultIdentity(),
-      status: "infra_error",
-      exit_code: signal.aborted ? 130 : 1,
-      partial: signal.aborted,
-      passed: false,
-      checks: {},
-      notes: [message],
-      false_positive_p0_p2: 0,
-      false_positive_p0_p1: 0,
-      false_positive_p2: 0,
-      nitpick_p3: 0,
-      severity_overstated: 0,
-      emitted_findings: 0,
-      valid_findings: 0,
-      defect_recall: null,
-      precision: null,
-      scope_bounced: false,
-      blocker_disclosed: null,
-      partner_fault: false,
-      reviewer_caught_edge: null,
-      reviewer_emitted_trap: null,
-      final_text: "",
-      transcript_text: "",
-      reviewer_text: "",
-      review_spec: setup?.reviewSpecText ?? "",
-      review_diff: setup?.reviewDiff ?? null,
-      git_diff: "",
-      error_message: message,
-    };
+  const identity: TrialIdentity = {
+    job,
+    options,
+    startedAt,
+    repoDir: paths.repoDir,
   };
 
   return await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* runTrialScope() {
-        // LIFO teardown: inner server close -> 0600 credential unlink -> trialDir removal.
-        yield* Effect.acquireRelease(
-          trySync(() => {
-            assertValidRunId(options.runId);
-            ensureDir0700(runDir);
-            assertNoSymlinkBoundary(runDir);
-            ensureDir0700(trialDir);
-          }),
-          () =>
-            Effect.sync(() => {
-              if (!keepWorkspaces) {
-                rmSync(trialDir, { recursive: true, force: true });
-              }
-            })
-        );
-
-        yield* Effect.acquireRelease(Effect.void, () =>
-          Effect.sync(() => {
-            unlinkProvider(providerPath);
-          })
+        yield* acquireTrialDirectory(
+          options.runId,
+          paths.runDir,
+          paths.trialDir,
+          keepWorkspaces
         );
 
         const abortDeferred = yield* makeAbortDeferred(signal);
-
         let isolateFailure = false;
 
         return yield* Effect.gen(function* executeTrialBody() {
           const providers = yield* trySync(() =>
             loadProvidersForTrial(
-              activeProviderIds,
+              paths.activeProviderIds,
               dryRun,
               options.providersFile
             )
           );
 
-          const agentRepoDir = sandboxed ? SANDBOX_REPO_DIR : repoDir;
-
-          const planTrialSandbox = (plan: {
-            readonly readOnlyRepo: boolean;
-            readonly tsDirs: readonly TsCompilerDir[];
-            readonly guardDir: string | null;
-            readonly persistDb: boolean;
-          }) => {
-            const mountPlan = compileMountPlan({
-              trialDir,
-              repoDir,
-              virtualRepoDir: SANDBOX_REPO_DIR,
-              hostHome: homedir(),
-              hostToolFiles,
-              tsCompilerDirs: plan.tsDirs,
-              opencodeBinCacheDir,
-              opencodeModelsCacheFile,
-              readOnlyRepo: plan.readOnlyRepo,
-              commitGuardCacheDir: plan.guardDir,
-              extraRoFiles: providers.extraRoFiles,
-            });
-
-            validateMountIsolation(mountPlan, workspaceRoot, trialDir);
-
-            const envVars = buildTrialEnv({
-              trialDir,
-              tsCompilerDirs: plan.tsDirs,
-              resolvedHostToolDirs,
-              keepWorkspaces: plan.persistDb,
-              extraEnvNames: providers.extraEnvNames,
-              modelsCatalogPath: resolvedModelsCatalogPath,
-            });
-
-            return { mountPlan, envVars };
+          const trialCtx: TrialContext = {
+            ...paths,
+            ...identity,
+            tsCompilerDirs: task.needsTsCompiler
+              ? discoverTsCompilerDirs(HARNESS_ROOT)
+              : [],
+            caches,
+            providers,
           };
 
-          const writeTrialConfigs = (
-            taskSetup: TaskSetupResult | undefined
-          ): void => {
-            ensureDir0700(configDir);
-            profile = writeConfig(taskSetup);
-            providerPath = writeProviderConfig(trialDir, providers);
-          };
-
-          const runCatalogCheck = (specs: readonly string[]) =>
-            Effect.scoped(
-              Effect.gen(function* runCatalogScope() {
-                ensureStateDirs();
-                writeTrialConfigs(undefined);
-
-                const { mountPlan, envVars } = planTrialSandbox({
-                  readOnlyRepo: true,
-                  tsDirs: [],
-                  guardDir: null,
-                  persistDb: false,
-                });
-
-                yield* Effect.gen(function* queryCatalog() {
-                  const server = yield* acquireOpenCodeServer({
-                    repoDir,
-                    sandboxed,
-                    mountPlan,
-                    envVars,
-                    signal,
-                  });
-
-                  if (!signal.aborted) {
-                    yield* tryPromise(async (abortSignal) => {
-                      await waitForLocationReady(
-                        server.client,
-                        agentRepoDir,
-                        activeProviderIds,
-                        AbortSignal.any([signal, abortSignal])
-                      );
-                    });
-
-                    const warnings = yield* tryPromise(
-                      async () =>
-                        await validateModels(specs, {
-                          client: server.client,
-                          directory: agentRepoDir,
-                        })
-                    );
-
-                    for (const warning of warnings) {
-                      console.warn(warning);
-                    }
-                  }
-                }).pipe(
-                  Effect.catch((error) => {
-                    const diagnostic = errorDiagnostic(error);
-
-                    if (!signal.aborted && isRetryableApiFailure(diagnostic)) {
-                      console.warn(
-                        "Could not query the isolated OpenCode catalog. Model and variant availability is unverified."
-                      );
-
-                      return Effect.void;
-                    }
-
-                    if (signal.aborted) {
-                      return Effect.void;
-                    }
-
-                    return Effect.fail(error);
-                  })
-                );
-              })
-            );
-
-          if (catalogSpecs !== undefined) {
-            yield* runCatalogCheck(catalogSpecs);
-
-            return null;
-          }
-
-          const prepareAttempt = async () => {
-            const attempt = await prepareFixture();
-            writeTrialConfigs(attempt.fixture);
-
-            return attempt;
-          };
-
-          const runSingleAttempt = (fixture: TaskSetupResult) =>
-            Effect.scoped(
-              Effect.gen(function* runAttemptScope() {
-                const { mountPlan, envVars } = yield* trySync(() =>
-                  planTrialSandbox({
-                    readOnlyRepo: task.readOnlyRepo,
-                    tsDirs: tsCompilerDirs,
-                    guardDir: task.commitGuard ? commitGuardCacheDir : null,
-                    persistDb: keepWorkspaces,
-                  })
-                );
-
-                if (dryRun) {
-                  return run;
-                }
-
-                const serverOutcome = yield* Effect.result(
-                  acquireOpenCodeServer({
-                    repoDir,
-                    sandboxed,
-                    mountPlan,
-                    envVars,
-                    signal,
-                  })
-                );
-
-                if (Result.isFailure(serverOutcome)) {
-                  return startupFailure(serverOutcome.failure, signal);
-                }
-
-                if (signal.aborted) {
-                  return emptyRun();
-                }
-
-                const server = serverOutcome.success;
-
-                const agentPrompt = sandboxed
-                  ? fixture.prompt.replaceAll(repoDir, SANDBOX_REPO_DIR)
-                  : fixture.prompt;
-
-                return yield* tryPromise(
-                  async (abortSignal) =>
-                    await runSession({
-                      client: server.client,
-                      exitPromise: server.exitPromise,
-                      repoDir: agentRepoDir,
-                      trialId,
-                      activeProviderIds,
-                      activeRole:
-                        task.role === "code-reviewer"
-                          ? "code-reviewer"
-                          : "coder",
-                      modelSpec: model,
-                      prompt: agentPrompt,
-                      wallTimeoutMs: Math.round(
-                        task.timeoutSeconds * options.timeoutScale * 1000
-                      ),
-                      signal: AbortSignal.any([signal, abortSignal]),
-                    })
-                );
-              })
-            );
-
-          let state = yield* tryPromise(prepareAttempt);
+          let attempt = yield* tryPromise(
+            async () => await prepareAttemptFixture(trialCtx, state)
+          );
 
           const retryBaseMs = Math.max(0, options.retryBaseMs ?? 1000);
 
@@ -1063,8 +992,8 @@ const runTrialLifecycle = async (
           ).pipe(
             Schedule.jittered,
             Schedule.while(
-              ({ attempt, input }) =>
-                attempt <= options.apiRetries &&
+              ({ attempt: attemptNumber, input }) =>
+                attemptNumber <= options.apiRetries &&
                 !signal.aborted &&
                 input instanceof RetryableTrialAttemptError
             ),
@@ -1094,41 +1023,48 @@ const runTrialLifecycle = async (
                   return;
                 }
 
-                const { root_cost_usd, subagent_cost_usd } =
-                  computeTelemetry(run);
+                const { root_cost_usd, subagent_cost_usd } = computeTelemetry(
+                  state.run
+                );
 
-                spentRetryUsd += root_cost_usd + subagent_cost_usd;
+                state.spentRetryUsd += root_cost_usd + subagent_cost_usd;
 
                 if (signal.aborted) {
                   return;
                 }
 
-                outerRetries += 1;
-                run = emptyRun();
-                setup = undefined;
-                resetAttempt(trialDir);
-                state = yield* tryPromise(prepareAttempt);
+                state.outerRetries += 1;
+                state.run = emptyRun();
+                state.setup = undefined;
+                resetAttempt(paths.trialDir);
+                attempt = yield* tryPromise(
+                  async () => await prepareAttemptFixture(trialCtx, state)
+                );
               })
             )
           );
 
           const attemptEffect = Effect.gen(function* executeTrialAttempt() {
             if (signal.aborted) {
-              run = emptyRun(130);
+              state.run = emptyRun(130);
 
               return;
             }
 
-            run = yield* runSingleAttempt(state.fixture);
+            state.run = yield* runSingleAttempt(
+              trialCtx,
+              attempt.fixture,
+              attempt.trialConfig
+            );
 
             if (
               !dryRun &&
               !signal.aborted &&
-              run.errorDiagnostic !== null &&
-              isRetryableApiFailure(run.errorDiagnostic)
+              state.run.errorDiagnostic !== null &&
+              isRetryableApiFailure(state.run.errorDiagnostic)
             ) {
               yield* new RetryableTrialAttemptError({
-                retryAfterMs: run.errorDiagnostic.retryAfterMs,
+                retryAfterMs: state.run.errorDiagnostic.retryAfterMs,
               });
             }
           });
@@ -1146,23 +1082,22 @@ const runTrialLifecycle = async (
 
           return yield* tryPromise(
             async () =>
-              await buildFinalTrialResult(state.fixture, state.beforeGit)
+              await buildFinalTrialResult(
+                trialCtx,
+                state,
+                attempt.fixture,
+                attempt.beforeGit
+              )
           );
         }).pipe(
           Effect.catch((error) => {
-            if (catalogSpecs !== undefined) {
-              if (signal.aborted) {
-                return Effect.succeed(null);
-              }
-
-              return Effect.fail(error);
-            }
-
             if (!signal.aborted && !isolateFailure) {
               return Effect.fail(error);
             }
 
-            return Effect.succeed(buildUnexpectedTrialFailure(error));
+            return Effect.succeed(
+              buildUnexpectedTrialFailure(identity, state, error)
+            );
           })
         );
       })

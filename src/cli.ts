@@ -55,19 +55,24 @@ import {
   scoreTrial,
   summarizeBenchmark,
 } from "./report/scoring.ts";
-import { runPool, scheduleTrials } from "./runner/pool.ts";
-import type { TrialCondition } from "./runner/pool.ts";
-import { runTrial, validateTrialCatalog } from "./runner/run-trial.ts";
-import { jobModelSpecs, jobProviderIds } from "./runner/types.ts";
-import type { RunConfig, TrialJob, TrialResult } from "./runner/types.ts";
-import { probeSandbox, RunController } from "./sandbox/process.ts";
 import {
-  assertTaskToolPrerequisites,
-  refreshOpenCodeModelsCache,
-} from "./sandbox/tools.ts";
-import type { EvalTask } from "./tasks/base.ts";
-import { TASKS_BY_ID, tasksForPhase } from "./tasks/index.ts";
+  assertTimeoutScaleWithinTimerLimits,
+  buildRunConfig,
+  collectModelSpecs,
+  parseAgentConditions,
+  preflightCatalogs,
+  sandboxEnabled,
+  selectPhaseTasks,
+  validateRunPrerequisites,
+} from "./runner/config.ts";
+import { runPool, scheduleTrials } from "./runner/pool.ts";
+import { runTrial } from "./runner/run-trial.ts";
+import type { TrialResult } from "./runner/types.ts";
+import { RunController } from "./sandbox/process.ts";
+import { refreshOpenCodeModelsCache } from "./sandbox/tools.ts";
+import { tasksForPhase } from "./tasks/index.ts";
 import { atomicWriteFile } from "./util/fs.ts";
+import { decodeJsonString } from "./util/json.ts";
 
 /* oxlint-disable unicorn/throw-new-error -- Schema.TaggedError is a class factory, not an error constructor. */
 class CliAbortExit extends Schema.TaggedError<CliAbortExit>()(
@@ -76,11 +81,38 @@ class CliAbortExit extends Schema.TaggedError<CliAbortExit>()(
 ) {}
 /* oxlint-enable unicorn/throw-new-error */
 
-const decodeJsonValue = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Json)
-);
+const asyncHandler =
+  <A>(run: (values: A) => Promise<void>) =>
+  (values: A) =>
+    Effect.tryPromise({
+      try: async () => {
+        await run(values);
+      },
+      catch: (cause) => cause,
+    });
 
-type SandboxMode = "require" | "auto" | "off";
+const withAbortableCommand = async (
+  run: (signal: AbortSignal) => Promise<void>
+): Promise<void> => {
+  const controller = new RunController();
+  const { signal } = controller;
+
+  try {
+    await run(signal);
+
+    if (signal.aborted) {
+      throw new CliAbortExit();
+    }
+  } catch (error) {
+    if (signal.aborted) {
+      throw new CliAbortExit();
+    }
+
+    throw error;
+  } finally {
+    controller.shutdown();
+  }
+};
 
 const usageMessage =
   "Usage: omkar-swe-bench <list|run|report|judge|craft> [options]";
@@ -127,15 +159,8 @@ const output = (text: string, path: string | undefined): void => {
   }
 };
 
-const readInputResults = (inputs: readonly string[]): TrialResult[] => {
-  const results: TrialResult[] = [];
-
-  for (const inputPath of inputs) {
-    results.push(...readResultsJson(inputPath));
-  }
-
-  return results;
-};
+const readInputResults = (inputs: readonly string[]): TrialResult[] =>
+  inputs.flatMap(readResultsJson);
 
 const resolvePngCommand = (svgPath: string, pngPath: string): string[] => {
   const rsvg = Bun.which("rsvg-convert");
@@ -162,26 +187,6 @@ const exportPng = (svgPath: string, pngPath: string): void => {
       `PNG export failed for ${svgPath}: ${proc.stderr.toString().trim()}`
     );
   }
-};
-
-const sandboxEnabled = async (mode: SandboxMode): Promise<boolean> => {
-  if (mode === "off") {
-    return false;
-  }
-
-  const { available, reason } = await probeSandbox();
-
-  if (available) {
-    return true;
-  }
-
-  if (mode === "require") {
-    throw new Error(`Sandbox unavailable: ${reason}`);
-  }
-
-  console.warn(`Sandbox unavailable. Run without isolation: ${reason}`);
-
-  return false;
 };
 
 const formatDuration = (seconds: number): string => {
@@ -213,207 +218,12 @@ const failureDetail = (result: TrialResult): string => {
   return failed.length > 0 ? ` (${failed.join(", ")})` : "";
 };
 
-const preflightCatalogs = async (
-  jobs: readonly TrialJob[],
-  options: RunConfig
-): Promise<void> => {
-  const catalogs = Map.groupBy(jobs, (job) =>
-    JSON.stringify(jobProviderIds(job).toSorted())
-  );
-
-  const groups = [...catalogs.values()];
-
-  for (const [index, group] of groups.entries()) {
-    const [job] = group;
-
-    if (job === undefined || options.signal.aborted) {
-      break;
-    }
-
-    const specs = new Set(group.flatMap(jobModelSpecs));
-    const providers = jobProviderIds(job).toSorted();
-
-    progress(
-      `Preflighting catalog ${index + 1}/${groups.length} (${providers.join(", ")})...`
-    );
-    // oxlint-disable-next-line no-await-in-loop -- Preflight provider catalogs sequentially so early failures do not leak concurrent detached servers.
-    await validateTrialCatalog(job, options, [...specs]);
-  }
-};
-
 const formatTrialStatus = (result: TrialResult): string => {
   if (result.timed_out) {
     return "TIMEOUT";
   }
 
   return result.passed ? "PASS" : "FAIL";
-};
-
-const validateRunPrerequisites = (
-  tasks: readonly EvalTask[],
-  sandboxMode: SandboxMode,
-  sandboxed: boolean,
-  dryRun: boolean,
-  aborted: boolean
-): void => {
-  if (aborted || dryRun) {
-    return;
-  }
-
-  if (
-    sandboxMode === "auto" &&
-    !sandboxed &&
-    tasks.some((task) => task.role !== "code-reviewer")
-  ) {
-    throw new Error(
-      "Cannot grade coder or pair trials without bubblewrap. No model prompts were sent."
-    );
-  }
-
-  assertTaskToolPrerequisites({
-    needsRuff: tasks.some((task) => task.needsRuff),
-    needsCommitGuard: tasks.some((task) => task.commitGuard),
-  });
-};
-
-const parseAgentConditions = (
-  specs: readonly string[]
-): readonly TrialCondition[] | undefined => {
-  if (specs.length === 0) {
-    return undefined;
-  }
-
-  const seenLabels = new Set<string>();
-
-  return specs.map((raw): TrialCondition => {
-    const eq = raw.indexOf("=");
-    let condition: TrialCondition;
-
-    if (eq > 0) {
-      const label = raw.slice(0, eq).trim();
-      const target = raw.slice(eq + 1).trim();
-
-      if (label.length === 0 || target.length === 0) {
-        throw new Error(`Invalid --agents-file condition: ${raw}`);
-      }
-
-      condition =
-        target === "neutral"
-          ? { label }
-          : { label, agentsFile: nodePath.resolve(target) };
-    } else if (raw === "neutral") {
-      condition = { label: "neutral" };
-    } else {
-      const resolved = nodePath.resolve(raw);
-
-      condition = {
-        label: `file:${nodePath.basename(resolved)}`,
-        agentsFile: resolved,
-      };
-    }
-
-    if (seenLabels.has(condition.label)) {
-      throw new Error(
-        `Duplicate --agents-file condition label "${condition.label}"; pass explicit label=path prefixes to disambiguate.`
-      );
-    }
-
-    seenLabels.add(condition.label);
-
-    return condition;
-  });
-};
-
-const selectPhaseTasks = (
-  phase: "all" | "coder" | "reviewer" | "pair",
-  requestedIds: readonly string[]
-) => {
-  const phaseTasks = tasksForPhase(phase);
-
-  for (const id of requestedIds) {
-    if (!TASKS_BY_ID.has(id)) {
-      throw new Error(`Unknown task ID: ${id}`);
-    }
-
-    if (!phaseTasks.some((task) => task.id === id)) {
-      throw new Error(`Task ${id} does not match --phase.`);
-    }
-  }
-
-  const requested = new Set(requestedIds);
-
-  return requested.size === 0
-    ? phaseTasks
-    : phaseTasks.filter((task) => requested.has(task.id));
-};
-
-const buildRunConfig = (
-  runId: string,
-  sandboxed: boolean,
-  timeoutScale: number,
-  apiRetries: number,
-  dryRun: boolean,
-  signal: AbortSignal,
-  workspaceRoot: string | undefined,
-  keepWorkspaces: boolean,
-  providersFile: string | undefined,
-  agentsFile: string | undefined
-): RunConfig => {
-  let options: RunConfig = {
-    runId,
-    workspaceRoot: nodePath.resolve(
-      workspaceRoot ?? "/tmp/opencode/omkar-swe-bench"
-    ),
-    sandboxed,
-    timeoutScale,
-    apiRetries,
-    keepWorkspaces,
-    dryRun,
-    signal,
-  };
-
-  if (providersFile !== undefined) {
-    options = { ...options, providersFile };
-  }
-
-  if (agentsFile !== undefined) {
-    options = { ...options, agentsFile };
-  }
-
-  return options;
-};
-
-const collectModelSpecs = (
-  jobs: readonly TrialJob[],
-  explicitCoders: readonly string[],
-  explicitReviewers: readonly string[]
-): string[] => {
-  const modelSpecs = new Set([...explicitCoders, ...explicitReviewers]);
-
-  for (const job of jobs) {
-    for (const spec of jobModelSpecs(job)) {
-      modelSpecs.add(spec);
-    }
-  }
-
-  return [...modelSpecs];
-};
-
-const assertTimeoutScaleWithinTimerLimits = (
-  timeoutScale: number,
-  tasks: readonly EvalTask[]
-): void => {
-  if (
-    tasks.some((task) => {
-      const ms = Math.round(task.timeoutSeconds * timeoutScale * 1000);
-
-      return ms < 1 || ms > 2_147_483_647;
-    })
-  ) {
-    throw new Error(
-      "Set --timeout-scale to a positive factor within timer limits."
-    );
-  }
 };
 
 const formatter = CliOutput.defaultFormatter({ colors: false });
@@ -499,19 +309,8 @@ const listCommand = Command.make(
       } else {
         console.log("ID\tRole\tCategory\tLanguage\tTimeout (s)\tCommit guard");
 
-        for (const {
-          id,
-          role,
-          category,
-          language,
-          timeoutSeconds,
-          commitGuard,
-        } of tasks) {
-          console.log(
-            [id, role, category, language, timeoutSeconds, commitGuard].join(
-              "\t"
-            )
-          );
+        for (const task of tasks) {
+          console.log(Object.values(task).join("\t"));
         }
       }
     });
@@ -600,182 +399,158 @@ const runCommand = Command.make(
       false
     ),
   },
-  Effect.fnUntraced(function* handleRun(values) {
-    yield* Effect.tryPromise({
-      try: async () => {
-        const tasks = selectPhaseTasks(values.phase, values.task);
+  asyncHandler(async (values) => {
+    const tasks = selectPhaseTasks(values.phase, values.task);
 
-        const coderModels =
-          values.coderModel.length > 0 ? values.coderModel : CODER_MODELS;
+    const coderModels =
+      values.coderModel.length > 0 ? values.coderModel : CODER_MODELS;
 
-        const reviewerModels =
-          values.reviewerModel.length > 0
-            ? values.reviewerModel
-            : REVIEWER_MODELS;
+    const reviewerModels =
+      values.reviewerModel.length > 0 ? values.reviewerModel : REVIEWER_MODELS;
 
-        const defaultPairReviewers = values.allPairs
-          ? reviewerModels
-          : PAIR_REVIEWER_MODELS;
+    const defaultPairReviewers = values.allPairs
+      ? reviewerModels
+      : PAIR_REVIEWER_MODELS;
 
-        const pairReviewerModels =
-          values.reviewerModel.length > 0
-            ? values.reviewerModel
-            : defaultPairReviewers;
+    const pairReviewerModels =
+      values.reviewerModel.length > 0
+        ? values.reviewerModel
+        : defaultPairReviewers;
 
-        const { trialsPerCell, workers, apiRetries, dryRun, timeoutScale } =
-          values;
+    const { trialsPerCell, workers, apiRetries, dryRun, timeoutScale } = values;
 
-        assertTimeoutScaleWithinTimerLimits(timeoutScale, tasks);
+    assertTimeoutScaleWithinTimerLimits(timeoutScale, tasks);
 
-        const conditions = parseAgentConditions(values.agentsFile);
+    const conditions = parseAgentConditions(values.agentsFile);
 
-        const jobs = scheduleTrials({
-          tasks,
-          coderModels,
-          reviewerModels,
-          pairReviewerModels,
-          trialsPerCell,
-          ...(conditions === undefined ? null : { conditions }),
-        });
+    const jobs = scheduleTrials({
+      tasks,
+      coderModels,
+      reviewerModels,
+      pairReviewerModels,
+      trialsPerCell,
+      ...(conditions === undefined ? null : { conditions }),
+    });
 
-        const modelSpecs = collectModelSpecs(
-          jobs,
-          values.coderModel,
-          values.reviewerModel
+    const modelSpecs = collectModelSpecs(
+      jobs,
+      values.coderModel,
+      values.reviewerModel
+    );
+
+    const syntaxWarnings = await validateModels(modelSpecs);
+
+    if (dryRun) {
+      for (const warning of syntaxWarnings) {
+        console.warn(warning);
+      }
+    }
+
+    await withAbortableCommand(async (signal) => {
+      const sandboxed = await sandboxEnabled(values.sandbox);
+      validateRunPrerequisites(
+        tasks,
+        values.sandbox,
+        sandboxed,
+        dryRun,
+        signal.aborted
+      );
+
+      const timestamp = new Date().toISOString().replaceAll(/[:.]/gu, "-");
+      const runId = `${timestamp}-${randomBytes(4).toString("hex")}`;
+
+      const out = nodePath.resolve(
+        Option.getOrUndefined(values.out) ??
+          nodePath.join("artifacts", timestamp)
+      );
+
+      const singleAgentsFile =
+        conditions?.length === 1 ? conditions[0]?.agentsFile : undefined;
+
+      const options = buildRunConfig(
+        runId,
+        sandboxed,
+        timeoutScale,
+        apiRetries,
+        dryRun,
+        signal,
+        Option.getOrUndefined(values.workspaceRoot),
+        values.keepWorkspaces,
+        Option.getOrUndefined(values.providersFile),
+        singleAgentsFile
+      );
+
+      const runStartedAt = performance.now();
+
+      if (!dryRun && !signal.aborted) {
+        progress(
+          `Starting ${jobs.length} trial(s) (${Math.min(workers, jobs.length)} workers) -> ${out}`
         );
+        progress("Refreshing OpenCode models catalog...");
+        await refreshOpenCodeModelsCache(signal);
+        await preflightCatalogs(jobs, options, progress);
+      }
 
-        const syntaxWarnings = await validateModels(modelSpecs);
+      mkdirSync(out, { recursive: true, mode: 0o700 });
+      const resultsPath = nodePath.join(out, "results.json");
+      let started = 0;
+      let finished = 0;
 
-        if (dryRun) {
-          for (const warning of syntaxWarnings) {
-            console.warn(warning);
-          }
-        }
-
-        const controller = new RunController();
-        const { signal } = controller;
-
-        try {
-          const sandboxed = await sandboxEnabled(values.sandbox);
-          validateRunPrerequisites(
-            tasks,
-            values.sandbox,
-            sandboxed,
-            dryRun,
-            signal.aborted
-          );
-
-          const timestamp = new Date().toISOString().replaceAll(/[:.]/gu, "-");
-
-          const runId = `${timestamp}-${randomBytes(4).toString("hex")}`;
-
-          const out = nodePath.resolve(
-            Option.getOrUndefined(values.out) ??
-              nodePath.join("artifacts", timestamp)
-          );
-
-          const singleAgentsFile =
-            conditions?.length === 1 ? conditions[0]?.agentsFile : undefined;
-
-          const options = buildRunConfig(
-            runId,
-            sandboxed,
-            timeoutScale,
-            apiRetries,
-            dryRun,
-            signal,
-            Option.getOrUndefined(values.workspaceRoot),
-            values.keepWorkspaces,
-            Option.getOrUndefined(values.providersFile),
-            singleAgentsFile
-          );
-
-          const runStartedAt = performance.now();
-
-          if (!dryRun && !signal.aborted) {
+      const results = await runPool(
+        jobs,
+        async (job) => {
+          if (!dryRun) {
+            started += 1;
             progress(
-              `Starting ${jobs.length} trial(s) (${Math.min(workers, jobs.length)} workers) -> ${out}`
+              `[start ${started}/${jobs.length}] ${job.task.id} | ${formatModelPairLabel(job.model, job.reviewerModel)}`
             );
-            progress("Refreshing OpenCode models catalog...");
-            await refreshOpenCodeModelsCache(signal);
-            await preflightCatalogs(jobs, options);
           }
 
-          mkdirSync(out, { recursive: true, mode: 0o700 });
-          const resultsPath = nodePath.join(out, "results.json");
-          let started = 0;
-          let finished = 0;
-
-          const results = await runPool(
-            jobs,
-            async (job) => {
-              if (!dryRun) {
-                started += 1;
-                progress(
-                  `[start ${started}/${jobs.length}] ${job.task.id} | ${formatModelPairLabel(job.model, job.reviewerModel)}`
-                );
-              }
-
-              const result = await runTrial(job, options);
-
-              if (!dryRun) {
-                finished += 1;
-
-                const status = formatTrialStatus(result);
-                const quality = `Q=${scoreTrial(result).quality.toFixed(1)}`;
-
-                progress(
-                  `[${finished}/${jobs.length}] ${status} ${quality} | ${result.task_id} | ${formatModelPairLabel(result.model, result.reviewer_model)}` +
-                    ` | ${result.wall_s.toFixed(1)}s | $${result.total_cost_usd.toFixed(4)}${failureDetail(result)}`
-                );
-              }
-
-              return result;
-            },
-            {
-              signal,
-              workers,
-              onResult: (completed) => {
-                writeResultsJson(resultsPath, completed);
-              },
-            }
-          );
-
-          const summaryPath = nodePath.join(out, "summary.md");
-          writeResultsJson(resultsPath, results);
-          atomicWriteFile(summaryPath, renderMarkdownReport(results));
+          const result = await runTrial(job, options);
 
           if (!dryRun) {
-            const passed = results.filter((entry) => entry.passed).length;
+            finished += 1;
 
-            const totalCost = results.reduce(
-              (sum, entry) => sum + entry.total_cost_usd,
-              0
-            );
-
-            const elapsed = formatDuration(
-              (performance.now() - runStartedAt) / 1000
-            );
+            const status = formatTrialStatus(result);
+            const quality = `Q=${scoreTrial(result).quality.toFixed(1)}`;
 
             progress(
-              `Done: ${passed}/${results.length} passed | ${elapsed} | $${totalCost.toFixed(4)} | ${summaryPath}`
+              `[${finished}/${jobs.length}] ${status} ${quality} | ${result.task_id} | ${formatModelPairLabel(result.model, result.reviewer_model)}` +
+                ` | ${result.wall_s.toFixed(1)}s | $${result.total_cost_usd.toFixed(4)}${failureDetail(result)}`
             );
           }
 
-          if (signal.aborted) {
-            throw new CliAbortExit();
-          }
-        } catch (error) {
-          if (signal.aborted) {
-            throw new CliAbortExit();
-          }
-
-          throw error;
-        } finally {
-          controller.shutdown();
+          return result;
+        },
+        {
+          signal,
+          workers,
+          onResult: (completed) => {
+            writeResultsJson(resultsPath, completed);
+          },
         }
-      },
-      catch: (cause) => cause,
+      );
+
+      const summaryPath = nodePath.join(out, "summary.md");
+      writeResultsJson(resultsPath, results);
+      atomicWriteFile(summaryPath, renderMarkdownReport(results));
+
+      if (!dryRun) {
+        const passed = results.filter((entry) => entry.passed).length;
+
+        const totalCost = results.reduce(
+          (sum, entry) => sum + entry.total_cost_usd,
+          0
+        );
+
+        const elapsed = formatDuration(
+          (performance.now() - runStartedAt) / 1000
+        );
+
+        progress(
+          `Done: ${passed}/${results.length} passed | ${elapsed} | $${totalCost.toFixed(4)} | ${summaryPath}`
+        );
+      }
     });
   })
 ).pipe(Command.withDescription("Execute benchmark trials"));
@@ -916,94 +691,72 @@ const judgeCommand = Command.make(
       )
     ),
   },
-  Effect.fnUntraced(function* handleJudge(values) {
-    yield* Effect.tryPromise({
-      try: async () => {
-        const results = readInputResults(values.input);
+  asyncHandler(async (values) => {
+    const results = readInputResults(values.input);
 
-        if (values.run) {
-          const judgeModel = Option.getOrUndefined(values.judgeModel);
+    if (values.run) {
+      const judgeModel = Option.getOrUndefined(values.judgeModel);
 
-          if (judgeModel === undefined) {
-            throw new Error("--judge-model is required with judge --run.");
-          }
+      if (judgeModel === undefined) {
+        throw new Error("--judge-model is required with judge --run.");
+      }
 
-          const pairs = await buildPairwiseJudgeCases(results, judgeModel, {
-            normalize: !values.noNormalize,
-          });
+      const pairs = await buildPairwiseJudgeCases(results, judgeModel, {
+        normalize: !values.noNormalize,
+      });
 
-          const controller = new RunController();
-          const { signal } = controller;
-
-          try {
-            const summary =
-              pairs.length === 0
-                ? await runOrderSwappedPairwiseJudge(
+      await withAbortableCommand(async (signal) => {
+        const summary =
+          pairs.length === 0
+            ? await runOrderSwappedPairwiseJudge(judgeModel, pairs, () => "tie")
+            : await withIsolatedJudgeGenerator(
+                { judgeModel, signal },
+                async (generateText) =>
+                  await runOrderSwappedPairwiseJudge(
                     judgeModel,
                     pairs,
-                    () => "tie"
-                  )
-                : await withIsolatedJudgeGenerator(
-                    { judgeModel, signal },
-                    async (generateText) =>
-                      await runOrderSwappedPairwiseJudge(
-                        judgeModel,
-                        pairs,
-                        async (pair, order) =>
-                          parsePairwiseChoice(
-                            await generateText(
-                              formatPairwiseJudgePrompt(pair, order)
-                            )
-                          )
+                    async (pair, order) =>
+                      parsePairwiseChoice(
+                        await generateText(
+                          formatPairwiseJudgePrompt(pair, order)
+                        )
                       )
-                  );
-
-            if (signal.aborted) {
-              throw new CliAbortExit();
-            }
-
-            output(
-              `${JSON.stringify(summary, null, 2)}\n`,
-              Option.getOrUndefined(values.out)
-            );
-          } catch (error) {
-            if (signal.aborted) {
-              throw new CliAbortExit();
-            }
-
-            throw error;
-          } finally {
-            controller.shutdown();
-          }
-
-          return;
-        }
-
-        const packet =
-          values.target === "coder"
-            ? await exportCoderDiffJudgePacket(results, {
-                normalize: !values.noNormalize,
-                includeNotes: values.includeNotes,
-              })
-            : exportBlindJudgePacket(results);
-
-        const answersPath = Option.getOrUndefined(values.answers);
-
-        const result =
-          answersPath === undefined
-            ? packet
-            : validateBlindJudgeAnswers(
-                packet,
-                decodeJsonValue(readFileSync(answersPath, "utf-8"))
+                  )
               );
 
-        output(
-          `${JSON.stringify(result, null, 2)}\n`,
-          Option.getOrUndefined(values.out)
-        );
-      },
-      catch: (cause) => cause,
-    });
+        if (!signal.aborted) {
+          output(
+            `${JSON.stringify(summary, null, 2)}\n`,
+            Option.getOrUndefined(values.out)
+          );
+        }
+      });
+
+      return;
+    }
+
+    const packet =
+      values.target === "coder"
+        ? await exportCoderDiffJudgePacket(results, {
+            normalize: !values.noNormalize,
+            includeNotes: values.includeNotes,
+          })
+        : exportBlindJudgePacket(results);
+
+    const answersPath = Option.getOrUndefined(values.answers);
+
+    const result =
+      answersPath === undefined
+        ? packet
+        : validateBlindJudgeAnswers(
+            packet,
+            decodeJsonString(readFileSync(answersPath, "utf-8"))
+          );
+
+    output(
+      `${JSON.stringify(result, null, 2)}\n`,
+      Option.getOrUndefined(values.out)
+    );
   })
 ).pipe(Command.withDescription("Export or validate blind-judging packets"));
 
@@ -1025,28 +778,23 @@ const craftCommand = Command.make(
       false
     ),
   },
-  Effect.fnUntraced(function* handleCraft(values) {
-    yield* Effect.tryPromise({
-      try: async () => {
-        const results = readInputResults(values.input);
+  asyncHandler(async (values) => {
+    const results = readInputResults(values.input);
 
-        const craftReport = await analyzeTrialsCodeCraft(results, {
-          passingOnly: !values.all,
-        });
-
-        const outPath = Option.getOrUndefined(values.out);
-
-        const asMarkdown =
-          values.markdown || outPath?.toLowerCase().endsWith(".md") === true;
-
-        const rendered = asMarkdown
-          ? renderCraftMarkdown(craftReport)
-          : `${JSON.stringify(craftReport, null, 2)}\n`;
-
-        output(rendered, outPath);
-      },
-      catch: (cause) => cause,
+    const craftReport = await analyzeTrialsCodeCraft(results, {
+      passingOnly: !values.all,
     });
+
+    const outPath = Option.getOrUndefined(values.out);
+
+    const asMarkdown =
+      values.markdown || outPath?.toLowerCase().endsWith(".md") === true;
+
+    const rendered = asMarkdown
+      ? renderCraftMarkdown(craftReport)
+      : `${JSON.stringify(craftReport, null, 2)}\n`;
+
+    output(rendered, outPath);
   })
 ).pipe(Command.withDescription("Analyze code craft metrics on trial diffs"));
 

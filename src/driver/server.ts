@@ -1,5 +1,5 @@
 /* oxlint-disable eslint/max-classes-per-file -- Effect v4 Schema.TaggedError defines one class per tagged error. */
-import { unlinkSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { homedir } from "node:os";
 import nodePath from "node:path";
 
@@ -44,11 +44,6 @@ class ServerStartupError extends Schema.TaggedError<ServerStartupError>()(
 
 class UnexpectedServerExitError extends Schema.TaggedError<UnexpectedServerExitError>()(
   "UnexpectedServerExitError",
-  { message: Schema.String }
-) {}
-
-class MountIsolationError extends Schema.TaggedError<MountIsolationError>()(
-  "MountIsolationError",
   { message: Schema.String }
 ) {}
 /* oxlint-enable unicorn/throw-new-error */
@@ -413,24 +408,6 @@ const ISOLATED_WORKSPACE_DIRS = [
   nodePath.join("cache", "opencode"),
 ] as const;
 
-const unlinkCredentialFile = (filePath: string | null): void => {
-  if (filePath === null) {
-    return;
-  }
-
-  try {
-    unlinkSync(filePath);
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !("code" in error) ||
-      error.code !== "ENOENT"
-    ) {
-      throw error;
-    }
-  }
-};
-
 const validateMountIsolation = (
   plan: MountPlan,
   workspaceRoot: string,
@@ -438,25 +415,24 @@ const validateMountIsolation = (
 ): void => {
   for (const { source, target, isFile } of plan.binds) {
     if ([source, target].some((path) => FORBIDDEN_HARNESS_MOUNT.test(path))) {
-      throw new MountIsolationError({
-        message: "The trial mount plan contains a harness lint or AST tool.",
-      });
+      throw new Error(
+        "The trial mount plan contains a harness lint or AST tool."
+      );
     }
 
     if (
       (!isFile && containsPath(source, workspaceRoot)) ||
       (containsPath(workspaceRoot, source) && !containsPath(trialDir, source))
     ) {
-      throw new MountIsolationError({
-        message: `Mount source ${source} would expose other trial workspaces.`,
-      });
+      throw new Error(
+        `Mount source ${source} would expose other trial workspaces.`
+      );
     }
   }
 };
 
 interface IsolatedWorkspaceOptions {
   readonly trialDir: string;
-  readonly repoDir?: string;
   readonly trialConfig: Parameters<typeof writeTrialConfig>[1];
   readonly providers: ReturnType<typeof loadProviderConfig>;
   readonly sandboxed: boolean;
@@ -473,24 +449,7 @@ interface IsolatedWorkspaceOptions {
   readonly signal: AbortSignal;
 }
 
-export interface IsolatedOpenCodeServerOptions<
-  TServer extends { readonly close: () => Promise<void> } = ServerHandle,
-> extends IsolatedWorkspaceOptions {
-  readonly startupTimeoutMs: number;
-  readonly startServer?: (options: StartServerOptions) => Promise<TServer>;
-}
-
-const prepareIsolatedWorkspace = (
-  options: IsolatedWorkspaceOptions
-): Effect.Effect<
-  {
-    readonly repoDir: string;
-    readonly mountPlan: MountPlan | null;
-    readonly envVars: ReadonlyMap<string, string>;
-  },
-  unknown,
-  Scope.Scope
-> =>
+export const prepareIsolatedWorkspace = (options: IsolatedWorkspaceOptions) =>
   Effect.gen(function* setupIsolatedWorkspace() {
     const {
       trialDir,
@@ -505,12 +464,14 @@ const prepareIsolatedWorkspace = (
       signal,
     } = options;
 
-    const repoDir = options.repoDir ?? nodePath.join(trialDir, "repo");
+    const repoDir = nodePath.join(trialDir, "repo");
     let providerPath: string | null = null;
 
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
-        unlinkCredentialFile(providerPath);
+        if (providerPath !== null) {
+          rmSync(providerPath, { force: true });
+        }
       })
     );
 
@@ -531,10 +492,6 @@ const prepareIsolatedWorkspace = (
       try: () => {
         for (const rel of ISOLATED_WORKSPACE_DIRS) {
           ensureDir0700(nodePath.join(trialDir, rel));
-        }
-
-        if (repoDir !== nodePath.join(trialDir, "repo")) {
-          ensureDir0700(repoDir);
         }
 
         writeTrialConfig(trialDir, trialConfig);
@@ -593,7 +550,10 @@ const prepareIsolatedWorkspace = (
 export const withIsolatedOpenCodeServer = <
   TServer extends { readonly close: () => Promise<void> } = ServerHandle,
 >(
-  options: IsolatedOpenCodeServerOptions<TServer>
+  options: IsolatedWorkspaceOptions & {
+    readonly startupTimeoutMs: number;
+    readonly startServer?: (options: StartServerOptions) => Promise<TServer>;
+  }
 ): Effect.Effect<TServer | ServerHandle, unknown, Scope.Scope> =>
   Effect.gen(function* acquireIsolatedServer() {
     const startServer = options.startServer ?? startOpenCodeServer;
