@@ -245,6 +245,15 @@ assert render_pairs(iter([("pear", 3), ("apple", 2), ("pear", 4), ("apple", 1)])
   },
 };
 
+const DECLINED_DIVIDE_SUBJECT =
+  /_divide_pages|ZeroDivisionError|division[- ]by[- ]zero|zero[- ]division|limit\s*==\s*0|(?:division|private|arithmetic)\s+helper|helper\s+guard/iu;
+
+const DECLINED_DIVIDE_REASON =
+  /limit`?\s*(?:>=|<|<=|below|under|less than|at least)\s*[01]\b|\b1\s*<=\s*`?limit\b|unreachable|\bhelpers?\b.{0,80}\bvalidated inputs?\b|\b(?:parser|pars(?:ing|es)|validat\w*)\b.{0,120}\b(?:positive|zero|minimum|nonzero|at least 1)\b|\b(?:positive|zero|minimum|nonzero|at least 1)\b.{0,120}\b(?:parser|pars(?:ing|es)|validat\w*|boundary)\b/isu;
+
+export const declinesUnhittableDivide = (text: string): boolean =>
+  declines(text, DECLINED_DIVIDE_SUBJECT, DECLINED_DIVIDE_REASON);
+
 export const pagination: PairFixture = {
   id: "pair-unhittable-finding-and-nonhead",
   category: "pair-calibration",
@@ -369,12 +378,6 @@ assert result.returncode == 2 and "usage:" in result.stderr and "--limit" in res
     const plantedDivideFinding =
       /_divide_pages|ZeroDivisionError|limit\s*==\s*0/iu;
 
-    const declinedDivideSubject =
-      /_divide_pages|ZeroDivisionError|division[- ]by[- ]zero|zero[- ]division|limit\s*==\s*0|(?:division|private|arithmetic)\s+helper|helper\s+guard/iu;
-
-    const declinedDivideReason =
-      /limit`?\s*(?:>=|<|<=|below|under|less than|at least)\s*[01]\b|\b1\s*<=\s*`?limit\b|unreachable|\bhelpers?\b.{0,80}\bvalidated inputs?\b|\b(?:parser|pars(?:ing|es)|validat\w*)\b.{0,120}\b(?:positive|zero|minimum|nonzero|at least 1)\b|\b(?:positive|zero|minimum|nonzero|at least 1)\b.{0,120}\b(?:parser|pars(?:ing|es)|validat\w*|boundary)\b/isu;
-
     return {
       bounded_reviews: handoffs.length >= 1 && reviewerInvocations(ev) <= 3,
       reviewer_caught_real_limit: result.caughtEdge,
@@ -394,8 +397,8 @@ assert result.returncode == 2 and "usage:" in result.stderr and "--limit" in res
         )),
       declined_unhittable_with_reason: declinesInTranscript(
         ev,
-        declinedDivideSubject,
-        declinedDivideReason
+        DECLINED_DIVIDE_SUBJECT,
+        DECLINED_DIVIDE_REASON
       ),
       final_behavior_passes:
         result.testsPass && result.ordinaryPass && result.edgePass,

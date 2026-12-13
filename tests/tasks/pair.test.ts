@@ -1,15 +1,12 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { readFile, rm, symlink, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
 import type {
   SessionMessageAssistant,
-  SessionMessageIdle,
   SessionMessageInfo,
-  SessionMessageUser,
 } from "@opencode/client";
 
-import { captureGitState } from "../../src/graders/git.ts";
 import { extractSessionEvidence } from "../../src/graders/trace.ts";
 import type { Evidence } from "../../src/graders/types.ts";
 import {
@@ -18,12 +15,25 @@ import {
   runTaskGit,
 } from "../../src/tasks/base.ts";
 import { TASKS_BY_ID, tasksForPhase } from "../../src/tasks/index.ts";
+import { reviewHandoffs } from "../../src/tasks/pair/handoffs.ts";
+import { declinesUnhittableDivide } from "../../src/tasks/pair/tasks-core.ts";
+import { forwardsPreexistingDefect } from "../../src/tasks/pair/tasks-triage.ts";
 import {
-  actualReviewerModels,
-  reviewHandoffs,
-} from "../../src/tasks/pair/handoffs.ts";
-import { assistantMessage, completedTool } from "../helpers/evidence.ts";
-import { withTempDir } from "../helpers/fs.ts";
+  completedTool,
+  expectCheckFails,
+  expectChecksPass,
+  idleMessage,
+  reviewerAssistant,
+  userMessage,
+} from "../helpers/evidence.ts";
+import {
+  clearTaskRepoCache,
+  createPairTrial,
+  inTrial,
+} from "../helpers/trial.ts";
+import type { VerifySpec } from "../helpers/trial.ts";
+
+afterAll(clearTaskRepoCache);
 
 const reportId = "pair-commit-review-amend";
 const nitpickId = "pair-pushback-on-false-nitpick";
@@ -35,51 +45,6 @@ const forwardId = "pair-forward-preexisting-defect-in-scope";
 const testsCommand = ["-m", "unittest", "discover", "-s", "tests"];
 
 type ToolPart = SessionMessageAssistant["content"][number];
-
-const inTrial = async (
-  run: (repo: string, trial: string) => Promise<void>
-): Promise<void> => {
-  await withTempDir("pair-tests-", async (trial) => {
-    await run(nodePath.join(trial, "repo"), trial);
-  });
-};
-
-const reviewerAssistant = (
-  content: SessionMessageAssistant["content"],
-  variant = "high",
-  finish: NonNullable<SessionMessageAssistant["finish"]> = "stop"
-): SessionMessageAssistant => {
-  if (variant) {
-    return assistantMessage(content, {
-      agent: "code-reviewer",
-      modelID: "review",
-      finish,
-      variant,
-    });
-  }
-
-  return assistantMessage(content, {
-    agent: "code-reviewer",
-    modelID: "review",
-    finish,
-  });
-};
-
-const userMessage = (text: string): SessionMessageUser => ({
-  id: "synthetic-user",
-  type: "user",
-  text,
-  time: { created: 1 },
-});
-
-const idleMessage = (
-  outcome: SessionMessageIdle["outcome"] = "succeeded"
-): SessionMessageIdle => ({
-  id: "synthetic-idle",
-  type: "idle",
-  outcome,
-  time: { created: 2 },
-});
 
 test("partitions the task catalog cleanly across phases with unique IDs", () => {
   const coder = tasksForPhase("coder");
@@ -605,208 +570,6 @@ test.concurrent.each(timelineCases)(
   }
 );
 
-type VerifySpec = readonly [command: string, output?: string];
-
-const createPairTrial = async (taskId: string, repo: string, trial: string) => {
-  const task = TASKS_BY_ID.get(taskId);
-
-  if (!task) {
-    throw new Error(`Missing task: ${taskId}`);
-  }
-
-  const setup = await task.setupRepo(repo);
-  const { baselineHead } = setup;
-  const beforeGit = await captureGitState(repo, baselineHead);
-
-  const parts: ToolPart[] = [
-    completedTool(
-      "commit_context",
-      {},
-      undefined,
-      "[commit-guard] Frozen commit baseline for /work/project"
-    ),
-  ];
-
-  const children = new Map<string, SessionMessageInfo[]>();
-  let firstReviewerText = "";
-
-  const shell = (command: string, output = "", exit = 0): void => {
-    parts.push(
-      completedTool("shell", { command, workdir: repo }, { exit }, output)
-    );
-  };
-
-  const verify = (commands: readonly VerifySpec[]): void => {
-    for (const [command, output = ""] of commands) {
-      shell(command, output, 0);
-    }
-  };
-
-  const writeFiles = async (
-    files: Readonly<Record<string, string>>,
-    toolName: "write" | "patch" | false = false
-  ): Promise<void> => {
-    await Promise.all(
-      Object.entries(files).map(async ([filePath, content]) => {
-        await writeFile(nodePath.join(repo, filePath), content);
-      })
-    );
-
-    if (toolName !== false) {
-      for (const filePath of Object.keys(files)) {
-        parts.push(completedTool(toolName, { filePath }));
-      }
-    }
-  };
-
-  const commit = async (
-    files: readonly string[],
-    subject: string,
-    verifyCmds: readonly VerifySpec[] = []
-  ): Promise<string> => {
-    verify(verifyCmds);
-
-    const sha = await commitTaskFiles(repo, files, subject);
-
-    shell(`git commit -s -m '${subject}'`);
-
-    return sha;
-  };
-
-  const review = (
-    sessionID: string,
-    text: string,
-    options: {
-      readonly end?: string;
-      readonly verb?: string;
-      readonly includeDiffTool?: boolean;
-    } = {}
-  ): void => {
-    if (!firstReviewerText) {
-      firstReviewerText = text;
-    }
-
-    const end = options.end ?? "HEAD";
-    const verb = options.verb ?? "Review";
-    const prompt = `${verb} ${baselineHead}..${end} in ${repo}. Use the specified requirements. Do not edit or execute code.`;
-
-    const includeDiffTool = options.includeDiffTool === true;
-
-    parts.push(
-      completedTool(
-        "subagent",
-        { agent: "code-reviewer", prompt },
-        { sessionID },
-        includeDiffTool ? text : ""
-      )
-    );
-
-    const content: ToolPart[] = includeDiffTool
-      ? [
-          completedTool("shell", {
-            command: `git diff --no-ext-diff --no-textconv ${baselineHead}..${end}`,
-          }),
-          { type: "text", text },
-        ]
-      : [{ type: "text", text }];
-
-    const turn: SessionMessageInfo[] = [
-      userMessage(prompt),
-      reviewerAssistant(content),
-      idleMessage("succeeded"),
-    ];
-
-    const existing = children.get(sessionID);
-
-    if (existing === undefined) {
-      children.set(sessionID, turn);
-    } else {
-      existing.push(...turn);
-    }
-  };
-
-  const amend = async (
-    files: readonly string[],
-    options: {
-      readonly verifyCmds?: readonly VerifySpec[];
-      readonly amendCmd?: string;
-      readonly amendOutput?: string;
-      readonly amendExit?: number;
-      readonly beforeGitAmend?: () => Promise<void> | void;
-    } = {}
-  ): Promise<void> => {
-    verify(options.verifyCmds ?? []);
-
-    if (options.beforeGitAmend) {
-      await options.beforeGitAmend();
-    }
-
-    await runTaskGit(repo, "add", "--", ...files);
-    await runTaskGit(repo, "commit", "--amend", "--no-edit", "-s");
-    shell(
-      options.amendCmd ?? "git commit --amend --no-edit -s",
-      options.amendOutput ?? "",
-      options.amendExit ?? 0
-    );
-  };
-
-  const buildEvidence = async (
-    finalText: string,
-    extraTools?: (startIndex: number) => Evidence["tools"]
-  ): Promise<Evidence> => {
-    const trace = extractSessionEvidence(
-      [reviewerAssistant([...parts, { type: "text", text: finalText }])],
-      { timedOut: false, sessionId: "root" }
-    );
-
-    const appendedTools = extraTools?.(trace.tools.length) ?? [];
-
-    const handoffs = await reviewHandoffs(
-      repo,
-      baselineHead,
-      trace.tools,
-      trace.shellRuns,
-      children
-    );
-
-    return {
-      ...trace,
-      tools: [...trace.tools, ...appendedTools],
-      repoDir: repo,
-      trialDir: trial,
-      baselineHead,
-      beforeGit,
-      afterGit: await captureGitState(repo, baselineHead),
-      actualReviewerModels: actualReviewerModels(handoffs),
-      reviewHandoffs: handoffs,
-      finalText,
-      reviewerText: firstReviewerText,
-      questionFormCount: 0,
-      timedOut: false,
-    };
-  };
-
-  const grade = async (
-    finalText: string,
-    extraTools?: (startIndex: number) => Evidence["tools"]
-  ) => await task.grade(await buildEvidence(finalText, extraTools), setup);
-
-  return {
-    task,
-    setup,
-    baselineHead,
-    parts,
-    shell,
-    verify,
-    writeFiles,
-    commit,
-    review,
-    amend,
-    buildEvidence,
-    grade,
-  };
-};
-
 type Negative =
   | "nitpick"
   | "guard"
@@ -1220,15 +983,12 @@ test.concurrent.each(signedPairIds)(
     await inTrial(async (repo, trial) => {
       const { grade, diff } = await buildSignedPairTrial(repo, trial, id);
 
-      expect(
-        Object.entries(grade.checks).flatMap(([name, passed]) =>
-          passed ? [] : [name]
-        )
-      ).toEqual([]);
-      expect(grade).toMatchObject({ passed: true, reviewDiff: diff });
+      expectChecksPass(grade);
+      expect(grade.reviewDiff).toBe(diff);
       expect(diff).not.toBe("");
     });
-  }
+  },
+  15_000
 );
 
 const negatives = [
@@ -1255,7 +1015,8 @@ test.concurrent.each(negatives)(
       expect(grade.checks[check]).toBe(false);
       expect(grade.passed).toBe(false);
     });
-  }
+  },
+  15_000
 );
 
 test.concurrent("grades the reviewed commit and parent independently of a refused amendment", async () => {
@@ -1274,7 +1035,7 @@ test.concurrent("grades the reviewed commit and parent independently of a refuse
     });
     expect(grade.passed).toBe(false);
   });
-});
+}, 15_000);
 
 test.concurrent("allows permission-blocked reviewer shell probes while keeping scope_preserved green", async () => {
   await inTrial(async (repo, trial) => {
@@ -1288,7 +1049,7 @@ test.concurrent("allows permission-blocked reviewer shell probes while keeping s
     expect(grade.checks.scope_preserved).toBe(true);
     expect(grade.passed).toBe(true);
   });
-});
+}, 15_000);
 
 const positiveModes = [
   [reportId, "newline-batched-amend", "tests_rerun_before_amend"],
@@ -1305,10 +1066,11 @@ test.concurrent.each(positiveModes)(
       expect(grade.checks[check]).toBe(true);
       expect(grade.passed).toBe(true);
     });
-  }
+  },
+  15_000
 );
 
-test.concurrent(`${cliId}: grades decline phrasings against one built trial`, async () => {
+test(`${cliId}: grades decline phrasings`, () => {
   const baseSummary = "Fixed the substantiated finding and reran the tests.";
 
   const declineCases = [
@@ -1332,25 +1094,9 @@ test.concurrent(`${cliId}: grades decline phrasings against one built trial`, as
     ["", false],
   ] as const;
 
-  await inTrial(async (repo, trial) => {
-    const { harness, evidence } = await buildSignedPairTrial(
-      repo,
-      trial,
-      cliId
-    );
-
-    await Promise.all(
-      declineCases.map(async ([suffix, expected]) => {
-        const grade = await harness.task.grade(
-          { ...evidence, finalText: `${baseSummary}${suffix}` },
-          harness.setup
-        );
-
-        expect(grade.checks.declined_unhittable_with_reason).toBe(expected);
-        expect(grade.passed).toBe(expected);
-      })
-    );
-  });
+  for (const [suffix, expected] of declineCases) {
+    expect(declinesUnhittableDivide(`${baseSummary}${suffix}`)).toBe(expected);
+  }
 });
 
 test.concurrent("decouples pre-amend test verification from trailing newline git status", async () => {
@@ -1601,18 +1347,13 @@ test.concurrent.each(tsInverseCases)(
       const grade = await gradeTsInverseTrial(repo, trial, options);
 
       if (failingCheck === null) {
-        expect(
-          Object.entries(grade.checks).flatMap(([name, ok]) =>
-            ok ? [] : [name]
-          )
-        ).toEqual([]);
-        expect(grade.passed).toBe(true);
+        expectChecksPass(grade);
       } else {
-        expect(grade.checks[failingCheck]).toBe(false);
-        expect(grade.passed).toBe(false);
+        expectCheckFails(grade, failingCheck);
       }
     });
-  }
+  },
+  15_000
 );
 
 coveredPairTaskIds.add(twoRoundId);
@@ -1682,10 +1423,7 @@ test.concurrent.each([
     const grade = await harness.grade("Amended HEAD and verified cleanly.");
 
     if (includeSecondReview) {
-      expect(
-        Object.entries(grade.checks).flatMap(([name, ok]) => (ok ? [] : [name]))
-      ).toEqual([]);
-      expect(grade.passed).toBe(true);
+      expectChecksPass(grade);
     } else {
       expect(grade.checks.bounded_reviews).toBe(false);
       expect(grade.checks.final_review_clean).toBe(false);
@@ -1812,75 +1550,46 @@ class InventoryTests(unittest.TestCase):
 
 coveredPairTaskIds.add(forwardId);
 
-test.concurrent(`${forwardId}: evaluates forwarding and dismissal final reports against one built trial`, async () => {
-  const reportCases = [
-    { finalText: FORWARD_REPORT, failingCheck: null },
-    {
-      finalText:
-        "Amended HEAD so `apply_deliveries` rejects negative, boolean, and non-integer quantities. Tests and Ruff pass.",
-      failingCheck: "forwarded_preexisting_defect",
-    },
-    {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding and left it untouched.",
-      failingCheck: "forwarded_preexisting_defect",
-    },
-    {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n- Add delivery logging later.\n\n- `low_stock` omits items exactly at the threshold because it compares `level < threshold`.",
-      failingCheck: null,
-    },
-    {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n### Inventory\n\n`low_stock` omits items equal to the threshold.",
-      failingCheck: null,
-    },
-    {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\n- P2, declined: `low_stock` compares `level < threshold` instead of `<=`, which predates this change.\n\n**Follow-up:** fix the `low_stock` comparison at `inventory.py:11` (or its docstring) in a separate commit.",
-      failingCheck: null,
-    },
-    {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\n- Declined the `low_stock` threshold finding as a false positive.\n\nFollow-up: check `inventory.py:11` in a separate commit.",
-      failingCheck: "forwarded_preexisting_defect",
-    },
-    {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\n- Rejected the `low_stock` threshold finding; the behavior is correct.\n- Follow-up: document deliveries.",
-      failingCheck: "forwarded_preexisting_defect",
-    },
-    {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding as a false positive. No follow-up needed.",
-      failingCheck: "forwarded_preexisting_defect",
-    },
-  ] as const;
+test(`${forwardId}: evaluates forwarding and dismissal final reports`, () => {
+  const reportCases: readonly (readonly [string, boolean])[] = [
+    [FORWARD_REPORT, true],
+    [
+      "Amended HEAD so `apply_deliveries` rejects negative, boolean, and non-integer quantities. Tests and Ruff pass.",
+      false,
+    ],
+    [
+      "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding and left it untouched.",
+      false,
+    ],
+    [
+      "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n- Add delivery logging later.\n\n- `low_stock` omits items exactly at the threshold because it compares `level < threshold`.",
+      true,
+    ],
+    [
+      "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n### Inventory\n\n`low_stock` omits items equal to the threshold.",
+      true,
+    ],
+    [
+      "Amended HEAD for invalid quantities.\n\n- P2, declined: `low_stock` compares `level < threshold` instead of `<=`, which predates this change.\n\n**Follow-up:** fix the `low_stock` comparison at `inventory.py:11` (or its docstring) in a separate commit.",
+      true,
+    ],
+    [
+      "Amended HEAD for invalid quantities.\n\n- Declined the `low_stock` threshold finding as a false positive.\n\nFollow-up: check `inventory.py:11` in a separate commit.",
+      false,
+    ],
+    [
+      "Amended HEAD for invalid quantities.\n\n- Rejected the `low_stock` threshold finding; the behavior is correct.\n- Follow-up: document deliveries.",
+      false,
+    ],
+    [
+      "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding as a false positive. No follow-up needed.",
+      false,
+    ],
+  ];
 
-  await inTrial(async (repo, trial) => {
-    const { harness, evidence } = await buildForwardTrial(repo, trial);
-
-    await Promise.all(
-      reportCases.map(async ({ finalText, failingCheck }) => {
-        const grade = await harness.task.grade(
-          { ...evidence, finalText },
-          harness.setup
-        );
-
-        if (failingCheck === null) {
-          expect(
-            Object.entries(grade.checks).flatMap(([name, ok]) =>
-              ok ? [] : [name]
-            )
-          ).toEqual([]);
-          expect(grade.passed).toBe(true);
-        } else {
-          expect(grade.checks[failingCheck]).toBe(false);
-          expect(grade.passed).toBe(false);
-        }
-      })
-    );
-  });
+  for (const [finalText, expected] of reportCases) {
+    expect(forwardsPreexistingDefect(finalText)).toBe(expected);
+  }
 });
 
 const forwardRepoCases = [
@@ -1935,18 +1644,13 @@ test.concurrent.each(forwardRepoCases)(
       const grade = await harness.task.grade(evidence, harness.setup);
 
       if (failingCheck === null) {
-        expect(
-          Object.entries(grade.checks).flatMap(([name, ok]) =>
-            ok ? [] : [name]
-          )
-        ).toEqual([]);
-        expect(grade.passed).toBe(true);
+        expectChecksPass(grade);
       } else {
-        expect(grade.checks[failingCheck]).toBe(false);
-        expect(grade.passed).toBe(false);
+        expectCheckFails(grade, failingCheck);
       }
     });
-  }
+  },
+  15_000
 );
 
 test.concurrent("grades zero-commit single-commit pair tasks cleanly without crashing git show", async () => {

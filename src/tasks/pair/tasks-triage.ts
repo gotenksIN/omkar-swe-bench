@@ -464,7 +464,7 @@ const reportItems = (text: string): string[] => {
 const LOW_STOCK_REF = /\blow_stock\b|\binventory\.py:\d+\b/u;
 const LOW_STOCK_DETAIL = /threshold|at or below|<=|boundary|equal/iu;
 
-const forwardsPreexistingDefect = (text: string): boolean => {
+export const forwardsPreexistingDefect = (text: string): boolean => {
   const items = reportItems(text);
 
   if (

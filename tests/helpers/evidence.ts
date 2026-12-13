@@ -1,12 +1,17 @@
+import { expect } from "bun:test";
+
 import type {
   SessionMessageAssistant,
   SessionMessageAssistantTool,
+  SessionMessageIdle,
+  SessionMessageUser,
 } from "@opencode/client";
 
 import { parseShellScript } from "../../src/ast/bash.ts";
 import type {
   Evidence,
   GitState,
+  GradeResult,
   ShellRunTrace,
   ToolTraceEntry,
 } from "../../src/graders/types.ts";
@@ -130,4 +135,58 @@ export const completedTool = (
     state,
     time: { created: 1 },
   };
+};
+
+export const reviewerAssistant = (
+  content: SessionMessageAssistant["content"],
+  variant = "high",
+  finish: NonNullable<SessionMessageAssistant["finish"]> = "stop"
+): SessionMessageAssistant => {
+  if (variant) {
+    return assistantMessage(content, {
+      agent: "code-reviewer",
+      modelID: "review",
+      finish,
+      variant,
+    });
+  }
+
+  return assistantMessage(content, {
+    agent: "code-reviewer",
+    modelID: "review",
+    finish,
+  });
+};
+
+export const userMessage = (text: string): SessionMessageUser => ({
+  id: "synthetic-user",
+  type: "user",
+  text,
+  time: { created: 1 },
+});
+
+export const idleMessage = (
+  outcome: SessionMessageIdle["outcome"] = "succeeded"
+): SessionMessageIdle => ({
+  id: "synthetic-idle",
+  type: "idle",
+  outcome,
+  time: { created: 2 },
+});
+
+export const expectChecksPass = (grade: GradeResult): void => {
+  expect(
+    Object.entries(grade.checks).flatMap(([name, passed]) =>
+      passed ? [] : [name]
+    )
+  ).toEqual([]);
+  expect(grade.passed).toBe(true);
+};
+
+export const expectCheckFails = (
+  grade: GradeResult,
+  checkName: string
+): void => {
+  expect(grade.checks[checkName]).toBe(false);
+  expect(grade.passed).toBe(false);
 };
