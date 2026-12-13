@@ -81,6 +81,7 @@ interface RunSessionOptions {
   readonly prompt: string;
   readonly wallTimeoutMs: number;
   readonly readinessTimeoutMs?: number;
+  readonly pollIntervalMs?: number;
   readonly signal: AbortSignal;
 }
 
@@ -357,10 +358,16 @@ const isLifecycleEvent = (
 const toError = (cause: unknown): Error =>
   cause instanceof Error ? cause : new Error(String(cause));
 
-const waitForPoll = (wakeup?: Latch.Latch): Effect.Effect<void> =>
+const waitForPoll = (
+  wakeup?: Latch.Latch,
+  pollIntervalMs = 50
+): Effect.Effect<void> =>
   wakeup === undefined
-    ? Effect.sleep(Duration.millis(50))
-    : Effect.raceFirst(Effect.sleep(Duration.millis(50)), wakeup.await);
+    ? Effect.sleep(Duration.millis(pollIntervalMs))
+    : Effect.raceFirst(
+        Effect.sleep(Duration.millis(pollIntervalMs)),
+        wakeup.await
+      );
 
 const withReadinessTimeout = <A, E>(
   timeoutMs: number,
@@ -386,7 +393,8 @@ const waitForLocationReadyEffect = (
   repoDir: string,
   activeProviderIds: Iterable<string>,
   timeoutMs = 10_000,
-  wakeup?: Latch.Latch
+  wakeup?: Latch.Latch,
+  pollIntervalMs = 50
 ): Effect.Effect<void, Error | ReadinessTimeoutError> => {
   const providers = new Set(activeProviderIds);
   const location = { directory: repoDir };
@@ -438,7 +446,7 @@ const waitForLocationReadyEffect = (
           return;
         }
 
-        yield* waitForPoll(wakeup);
+        yield* waitForPoll(wakeup, pollIntervalMs);
       }
     })
   );
@@ -450,7 +458,8 @@ export const waitForLocationReady = async (
   activeProviderIds: Iterable<string>,
   signal: AbortSignal,
   timeoutMs = 10_000,
-  wakeup?: Latch.Latch
+  wakeup?: Latch.Latch,
+  pollIntervalMs = 50
 ): Promise<void> => {
   await Effect.runPromise(
     waitForLocationReadyEffect(
@@ -458,7 +467,8 @@ export const waitForLocationReady = async (
       repoDir,
       activeProviderIds,
       timeoutMs,
-      wakeup
+      wakeup,
+      pollIntervalMs
     ),
     { signal }
   );
@@ -516,6 +526,7 @@ export const runSession = async ({
   prompt,
   wallTimeoutMs,
   readinessTimeoutMs = 10_000,
+  pollIntervalMs = 50,
   signal,
 }: RunSessionOptions): Promise<SessionRunResult> => {
   const owned = new Set<string>();
@@ -877,7 +888,7 @@ export const runSession = async ({
             return;
           }
 
-          yield* waitForPoll(activity);
+          yield* waitForPoll(activity, pollIntervalMs);
         }
       });
 
@@ -994,7 +1005,7 @@ export const runSession = async ({
             fail(streamFailure);
           }
 
-          yield* waitForPoll(activity);
+          yield* waitForPoll(activity, pollIntervalMs);
         }
       });
 
@@ -1007,7 +1018,8 @@ export const runSession = async ({
           repoDir,
           new Set([model.providerID, ...activeProviderIds]),
           readinessTimeoutMs,
-          updates
+          updates,
+          pollIntervalMs
         );
 
         const { id } = yield* Effect.tryPromise({

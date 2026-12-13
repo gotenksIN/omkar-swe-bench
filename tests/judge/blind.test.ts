@@ -168,7 +168,7 @@ test("blinds reviewer packets, deduplicates across hosts and styling, and scrubs
   );
 });
 
-test("exports coder-diff packets with default note omission, includeNotes, and formatting normalization", async () => {
+test.concurrent("exports coder-diff packets with default note omission, includeNotes, and formatting normalization", async () => {
   const coderPacket = await exportCoderDiffJudgePacket(
     [
       blindTrial({
@@ -330,7 +330,7 @@ test("validates exact case IDs, rubric keys, and booleans fail-closed", () => {
   }
 });
 
-test("enforces cross-vendor judge policy and runs order-swapped pairwise judging", async () => {
+test.concurrent("enforces cross-vendor judge policy and runs order-swapped pairwise judging", async () => {
   expect(() => {
     assertCrossVendorJudge("openai/gpt-6.3-astra#medium", [
       "openai/gpt-6.3-sol#medium",

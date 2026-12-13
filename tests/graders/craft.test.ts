@@ -118,7 +118,7 @@ test("splitGitDiffSections splits multi-stage diff sections and skips Untracked 
   expect(sections[4]).not.toContain("Untracked");
 });
 
-test.skipIf(Bun.which("ruff") === null)(
+test.skipIf(Bun.which("ruff") === null).concurrent(
   "analyzeTrialCodeCraft cancels pre-seeded unstaged edits and applies multi-stage Python diffs",
   async () => {
     const gitDiff = await buildTaskDiff(
@@ -163,10 +163,11 @@ test.skipIf(Bun.which("ruff") === null)(
     expect(metrics?.prodFiles).toEqual(["slug.py"]);
     expect(metrics?.addedProdLines).toBeGreaterThan(0);
     expect(metrics?.normalizedAddedProdLines).toBeGreaterThan(0);
-  }
+  },
+  15_000
 );
 
-test("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink patches", async () => {
+test.concurrent("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink patches", async () => {
   const tsDiff = await buildTaskDiff(
     "coder-ts-sse-chunk-crlf",
     async (repoDir) => {
@@ -242,14 +243,13 @@ test("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink 
   );
 
   expect(ineligible).toEqual([null, null, null]);
-});
+}, 15_000);
 
-test.skipIf(Bun.which("ruff") === null)(
+test.skipIf(Bun.which("ruff") === null).concurrent(
   "analyzeTrialsCodeCraft and craft CLI filter passing trials by default and anchor medians to passing trials under --all",
   async () => {
-    const shortDiff = await buildTaskDiff(
-      "coder-convention-autonomy",
-      async (repoDir) => {
+    const [shortDiff, longDiff] = await Promise.all([
+      buildTaskDiff("coder-convention-autonomy", async (repoDir) => {
         await writeFile(
           nodePath.join(repoDir, "cli/commands.py"),
           [
@@ -269,12 +269,8 @@ test.skipIf(Bun.which("ruff") === null)(
             "",
           ].join("\n")
         );
-      }
-    );
-
-    const longDiff = await buildTaskDiff(
-      "coder-convention-autonomy",
-      async (repoDir) => {
+      }),
+      buildTaskDiff("coder-convention-autonomy", async (repoDir) => {
         await writeFile(
           nodePath.join(repoDir, "cli/commands.py"),
           [
@@ -301,8 +297,8 @@ test.skipIf(Bun.which("ruff") === null)(
             "",
           ].join("\n")
         );
-      }
-    );
+      }),
+    ]);
 
     const trials: TrialResult[] = [
       makeCraftTrial({
@@ -321,45 +317,50 @@ test.skipIf(Bun.which("ruff") === null)(
       }),
     ];
 
-    const passingOnly = await analyzeTrialsCodeCraft(trials);
+    const outDir = await mkdtemp(nodePath.join(workspace, "craft-cli-"));
+    const resultsPath = nodePath.join(outDir, "craft-results.json");
+    const jsonOut = nodePath.join(outDir, "craft-out.json");
 
-    expect(passingOnly.trials).toHaveLength(1);
-    expect(passingOnly.trials[0]?.model).toBe("openai/gpt-6.2-sol#medium");
+    try {
+      await writeFile(resultsPath, JSON.stringify(trials));
 
-    const withFailing = await analyzeTrialsCodeCraft(trials, {
-      passingOnly: false,
-    });
+      const [withFailing, cliExit] = await Promise.all([
+        analyzeTrialsCodeCraft(trials, { passingOnly: false }),
+        runCli(["craft", "--input", resultsPath, "--out", jsonOut]),
+      ]);
 
-    expect(withFailing.trials).toHaveLength(2);
-    const passingEntry = withFailing.trials.find((entry) => entry.passed);
-    const failingEntry = withFailing.trials.find((entry) => !entry.passed);
+      expect(withFailing.trials).toHaveLength(2);
+      const passingEntry = withFailing.trials.find((entry) => entry.passed);
+      const failingEntry = withFailing.trials.find((entry) => !entry.passed);
 
-    expect(passingEntry?.taskMedianProdLines).toBe(
-      passingEntry?.metrics.normalizedAddedProdLines
-    );
-    expect(failingEntry?.taskMedianProdLines).toBe(
-      passingEntry?.taskMedianProdLines
-    );
-    expect(failingEntry?.logDiffExpansionRatio ?? 0).toBeGreaterThan(0);
+      expect(passingEntry?.taskMedianProdLines).toBe(
+        passingEntry?.metrics.normalizedAddedProdLines
+      );
+      expect(failingEntry?.taskMedianProdLines).toBe(
+        passingEntry?.taskMedianProdLines
+      );
+      expect(failingEntry?.logDiffExpansionRatio ?? 0).toBeGreaterThan(0);
 
-    const markdown = renderCraftMarkdown(withFailing);
+      const markdown = renderCraftMarkdown(withFailing);
 
-    expect(markdown).toContain("GPT-6.2 Sol (medium)");
-    expect(markdown).toContain("Claude Opus 5.5 (medium)");
+      expect(markdown).toContain("GPT-6.2 Sol (medium)");
+      expect(markdown).toContain("Claude Opus 5.5 (medium)");
 
-    const resultsPath = nodePath.join(workspace, "craft-results.json");
-    const jsonOut = nodePath.join(workspace, "craft-out.json");
+      expect(cliExit).toBe(0);
+      const jsonReport = decodeJsonString(await readFile(jsonOut, "utf-8"));
 
-    await writeFile(resultsPath, JSON.stringify(trials));
+      const cliTrials =
+        isJsonObject(jsonReport) && Array.isArray(jsonReport.trials)
+          ? jsonReport.trials
+          : [];
 
-    expect(
-      await runCli(["craft", "--input", resultsPath, "--out", jsonOut])
-    ).toBe(0);
-    const jsonReport = decodeJsonString(await readFile(jsonOut, "utf-8"));
-    expect(
-      isJsonObject(jsonReport) && Array.isArray(jsonReport.trials)
-        ? jsonReport.trials
-        : []
-    ).toHaveLength(1);
-  }
+      expect(cliTrials).toHaveLength(1);
+      expect(cliTrials[0]).toMatchObject({
+        model: "openai/gpt-6.2-sol#medium",
+      });
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  },
+  15_000
 );

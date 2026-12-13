@@ -18,7 +18,7 @@ import { withTempDir } from "../helpers/fs.ts";
 const sandbox = await probeSandbox();
 const executable = Bun.which("opencode");
 
-test.skipIf(!sandbox.available || executable === null)(
+test.skipIf(!sandbox.available || executable === null).concurrent(
   "starts and closes real sandboxed OpenCode with Basic auth",
   async () => {
     await withTempDir("driver-server-", async (trialDir) => {
@@ -164,7 +164,7 @@ const withFakeServer = async (
   });
 };
 
-test.each([
+test.concurrent.each([
   [
     "malformed first line",
     "printf 'not-json\\n'; read -r line",
@@ -183,7 +183,7 @@ test.each([
       const pidFile = path.join(trialDir, "pid");
 
       await expectServerRejects(
-        start({ extraEnv: { PID_FILE: pidFile }, startupTimeoutMs: 150 }),
+        start({ extraEnv: { PID_FILE: pidFile }, startupTimeoutMs: 50 }),
         message
       );
       const pid = Number(await Bun.file(pidFile).text());
@@ -193,7 +193,7 @@ test.each([
   );
 });
 
-test("kills the detached process group when stdin closes but the server does not exit", async () => {
+test.concurrent("kills the detached process group when stdin closes but the server does not exit", async () => {
   await withFakeServer(
     "driver-group-",
     `(/bin/sleep 5; : > "$MARKER") &
@@ -207,8 +207,8 @@ wait`,
       await expectServerRejects(
         start({
           extraEnv: { MARKER: marker, CHILD_FILE: childFile },
-          startupTimeoutMs: 150,
-          shutdownGraceMs: 100,
+          startupTimeoutMs: 50,
+          shutdownGraceMs: 30,
         }),
         "Timed out waiting for OpenCode server startup"
       );
@@ -225,7 +225,7 @@ wait`,
   );
 }, 10_000);
 
-test.each([
+test.concurrent.each([
   [
     "deterministic launch stderr before exit",
     "driver-launch-",

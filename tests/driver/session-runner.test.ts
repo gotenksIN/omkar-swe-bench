@@ -443,7 +443,7 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
                 setTimeout(() => {
                   initialized = true;
                   emit("server.connected");
-                }, 10);
+                }, 1);
               }
             },
             cancel() {
@@ -563,6 +563,7 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
         prompt: "Synthetic task",
         wallTimeoutMs,
         readinessTimeoutMs,
+        pollIntervalMs: 5,
         signal,
       };
 
@@ -585,7 +586,7 @@ const waitUntil = async (
   await waitUntil(condition, deadline);
 };
 
-test("waits for both readiness barriers and collects quiescent root and descendant messages", async () => {
+test.concurrent("waits for both readiness barriers and collects quiescent root and descendant messages", async () => {
   let completeReportDelivered = false;
   let grandchildInboxDelivered = false;
 
@@ -667,7 +668,7 @@ test("waits for both readiness barriers and collects quiescent root and descenda
         setTimeout(() => {
           completeReportDelivered = true;
           emit("session.execution.succeeded", { sessionID: "root" });
-        }, 20);
+        }, 5);
       }
 
       return [];
@@ -719,7 +720,7 @@ test("waits for both readiness barriers and collects quiescent root and descenda
   }
 });
 
-test("retries transient readiness errors and ignores already-settled permission and form replies", async () => {
+test.concurrent("retries transient readiness errors and ignores already-settled permission and form replies", async () => {
   const fixture = startFakeOpenCode({
     stagedReadiness: true,
     transientReadinessOnce: true,
@@ -773,7 +774,7 @@ test("retries transient readiness errors and ignores already-settled permission 
   }
 });
 
-test("completes quiescence when session.active clears without a follow-up SSE event", async () => {
+test.concurrent("completes quiescence when session.active clears without a follow-up SSE event", async () => {
   let activeCleared = false;
 
   const fixture = startFakeOpenCode({
@@ -805,7 +806,7 @@ test("completes quiescence when session.active clears without a follow-up SSE ev
   }
 });
 
-test("propagates child subagent execution failures as retryable diagnostics", async () => {
+test.concurrent("propagates child subagent execution failures as retryable diagnostics", async () => {
   const fixture = startFakeOpenCode({
     onPrompt: ({ emit }) => {
       emit("session.execution.failed", {
@@ -853,7 +854,7 @@ test("propagates child subagent execution failures as retryable diagnostics", as
   }
 });
 
-test("waits for buffered unowned events and owned children listed in session.active before quiescence", async () => {
+test.concurrent("waits for buffered unowned events and owned children listed in session.active before quiescence", async () => {
   let activeCleared = false;
 
   const fixture = startFakeOpenCode({
@@ -907,7 +908,7 @@ test("waits for buffered unowned events and owned children listed in session.act
   }
 });
 
-test("does not replay buffered unowned child interactions or overwrite primary failure during teardown", async () => {
+test.concurrent("does not replay buffered unowned child interactions or overwrite primary failure during teardown", async () => {
   const fixture = startFakeOpenCode({
     onPrompt: ({ emit }) => {
       emit("permission.asked", {
@@ -1003,7 +1004,7 @@ const startReportRaceFixture = () => {
             inboxID: "child-report",
           });
           emit("session.execution.succeeded", { sessionID: "root" });
-        }, 20);
+        }, 5);
 
         return { root: { type: "running" } };
       }
@@ -1016,7 +1017,7 @@ const startReportRaceFixture = () => {
   });
 };
 
-test("does not treat an empty inbox as idle while the root processes a report", async () => {
+test.concurrent("does not treat an empty inbox as idle while the root processes a report", async () => {
   const fixture = startReportRaceFixture();
 
   try {
@@ -1031,7 +1032,7 @@ test("does not treat an empty inbox as idle while the root processes a report", 
   }
 });
 
-test("reports an interrupt when abort arrives during message pagination", async () => {
+test.concurrent("reports an interrupt when abort arrives during message pagination", async () => {
   const fixture = startReportRaceFixture();
   const abort = new AbortController();
   const page = Promise.withResolvers<undefined>();
@@ -1068,7 +1069,7 @@ test("reports an interrupt when abort arrives during message pagination", async 
   }
 });
 
-test.each([
+test.concurrent.each([
   {
     label: "external",
     options: {
@@ -1114,7 +1115,11 @@ test.each([
     const fixture = startFakeOpenCode(options);
 
     try {
-      const result = await fixture.run(2000, 75);
+      const result = await fixture.run(
+        2000,
+        label === "not-connected" ? 40 : 1000
+      );
+
       expect(result.errorDiagnostic).toMatchObject({ errorType, retryable });
       expect(result.exitCode).toBe(1);
       expect(result.questionFormCount).toBe(0);
@@ -1129,7 +1134,7 @@ test.each([
   }
 );
 
-test("interrupts on wall timeout, cancels descendant subagent/shell/codemode jobs, and collects partial messages", async () => {
+test.concurrent("interrupts on wall timeout, cancels descendant subagent/shell/codemode jobs, and collects partial messages", async () => {
   const fixture = startFakeOpenCode({
     onJobs: () => RUNNING_DESCENDANT_JOBS,
   });
@@ -1155,7 +1160,7 @@ test("interrupts on wall timeout, cancels descendant subagent/shell/codemode job
   }
 });
 
-test("distinguishes external abort from wall timeout and cancels descendant jobs", async () => {
+test.concurrent("distinguishes external abort from wall timeout and cancels descendant jobs", async () => {
   const fixture = startFakeOpenCode({
     onJobs: () => RUNNING_DESCENDANT_JOBS,
   });
@@ -1310,7 +1315,7 @@ const permissionPolicyCases: readonly {
   },
 ];
 
-test.each(permissionPolicyCases)(
+test.concurrent.each(permissionPolicyCases)(
   "runSession permission policy: $label",
   async ({ activeRole, sessionID, resources, metadata, expected }) => {
     const fixture = startFakeOpenCode({
