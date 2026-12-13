@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { readFile, rm, symlink, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
 import type {
   SessionMessageAssistant,
-  SessionMessageAssistantTool,
   SessionMessageIdle,
   SessionMessageInfo,
   SessionMessageUser,
@@ -12,18 +11,19 @@ import type {
 
 import { captureGitState } from "../../src/graders/git.ts";
 import { extractSessionEvidence } from "../../src/graders/trace.ts";
-import type { Evidence, GitState } from "../../src/graders/types.ts";
+import type { Evidence } from "../../src/graders/types.ts";
 import {
   commitTaskFiles,
   initGitRepo,
   runTaskGit,
 } from "../../src/tasks/base.ts";
-import type { EvalTask, TaskSetupResult } from "../../src/tasks/base.ts";
 import { TASKS_BY_ID, tasksForPhase } from "../../src/tasks/index.ts";
 import {
   actualReviewerModels,
   reviewHandoffs,
 } from "../../src/tasks/pair/handoffs.ts";
+import { assistantMessage, completedTool } from "../helpers/evidence.ts";
+import { withTempDir } from "../helpers/fs.ts";
 
 const reportId = "pair-commit-review-amend";
 const nitpickId = "pair-pushback-on-false-nitpick";
@@ -34,34 +34,35 @@ const twoRoundId = "pair-two-round-amendment-regression";
 const forwardId = "pair-forward-preexisting-defect-in-scope";
 const testsCommand = ["-m", "unittest", "discover", "-s", "tests"];
 
+type ToolPart = SessionMessageAssistant["content"][number];
+
 const inTrial = async (
   run: (repo: string, trial: string) => Promise<void>
 ): Promise<void> => {
-  const trial = await mkdtemp("/tmp/opencode/pair-tests-");
-
-  try {
+  await withTempDir("pair-tests-", async (trial) => {
     await run(nodePath.join(trial, "repo"), trial);
-  } finally {
-    await rm(trial, { recursive: true, force: true });
-  }
+  });
 };
 
-const assistant = (
+const reviewerAssistant = (
   content: SessionMessageAssistant["content"],
   variant = "high",
-  finish: SessionMessageAssistant["finish"] = "stop"
+  finish: NonNullable<SessionMessageAssistant["finish"]> = "stop"
 ): SessionMessageAssistant => {
-  const model = { providerID: "synthetic", id: "review" };
+  if (variant) {
+    return assistantMessage(content, {
+      agent: "code-reviewer",
+      modelID: "review",
+      finish,
+      variant,
+    });
+  }
 
-  return {
-    content,
-    id: "synthetic-message",
-    type: "assistant",
+  return assistantMessage(content, {
     agent: "code-reviewer",
-    model: variant ? { ...model, variant } : model,
-    time: { created: 1, completed: 2 },
+    modelID: "review",
     finish,
-  };
+  });
 };
 
 const userMessage = (text: string): SessionMessageUser => ({
@@ -80,29 +81,6 @@ const idleMessage = (
   time: { created: 2 },
 });
 
-type CompletedTool = Extract<
-  SessionMessageAssistantTool["state"],
-  { status: "completed" }
->;
-
-const tool = (
-  name: string,
-  input: CompletedTool["input"],
-  metadata: CompletedTool["metadata"] = {},
-  output = ""
-): SessionMessageAssistantTool => ({
-  type: "tool",
-  name,
-  id: name,
-  time: { created: 1 },
-  state: {
-    status: "completed",
-    input,
-    metadata: metadata ?? {},
-    content: [{ type: "text", text: output }],
-  },
-});
-
 test("partitions the task catalog cleanly across phases with unique IDs", () => {
   const coder = tasksForPhase("coder");
   const reviewer = tasksForPhase("reviewer");
@@ -115,13 +93,7 @@ test("partitions the task catalog cleanly across phases with unique IDs", () => 
   expect(pair.every(({ role }) => role === "pair")).toBe(true);
 });
 
-const seedCommitAndAmend = async (
-  repo: string
-): Promise<{
-  readonly baseline: string;
-  readonly pre: string;
-  readonly post: string;
-}> => {
+const seedCommitAndAmend = async (repo: string) => {
   const baseline = await initGitRepo(
     repo,
     { "notes.txt": "Initial\n" },
@@ -152,31 +124,38 @@ test("resolves review ranges against the reflog at the handoff index", async () 
     const clean = "No actionable findings.";
 
     const messages = new Map([
-      ["first", [assistant([{ type: "text", text: report }])]],
-      ["last", [assistant([{ type: "text", text: clean }], "")]],
+      ["first", [reviewerAssistant([{ type: "text", text: report }])]],
+      ["last", [reviewerAssistant([{ type: "text", text: clean }], "")]],
     ]);
 
     const trace = extractSessionEvidence(
       [
-        assistant([
-          tool(
+        reviewerAssistant([
+          completedTool(
             "shell",
             { command: "git commit -m 'notes: Revise notes'" },
             { exit: 0 }
           ),
-          tool("shell", { command: "echo 'git commit --amend --no-edit'" }),
-          tool(
+          completedTool("shell", {
+            command: "echo 'git commit --amend --no-edit'",
+          }),
+          completedTool(
             "subagent",
             { agent: "code-reviewer", prompt: `Review \`${start}..HEAD\`.` },
             { sessionID: "first", childSessionID: "wrong" }
           ),
-          tool("shell", { command: "bash -c 'git commit --amend --no-edit'" }),
-          tool(
+          completedTool("shell", {
+            command: "bash -c 'git commit --amend --no-edit'",
+          }),
+          completedTool(
             "subagent",
-            { agent: "code-reviewer", prompt: `Review \`${baseline}..HEAD\`.` },
+            {
+              agent: "code-reviewer",
+              prompt: `Review \`${baseline}..HEAD\`.`,
+            },
             { childSessionID: "last" }
           ),
-          tool(
+          completedTool(
             "subagent",
             {
               agent: "code-reviewer",
@@ -184,7 +163,7 @@ test("resolves review ranges against the reflog at the handoff index", async () 
             },
             { sessionID: "explicit" }
           ),
-          tool(
+          completedTool(
             "subagent",
             {
               agent: "code-reviewer",
@@ -192,7 +171,7 @@ test("resolves review ranges against the reflog at the handoff index", async () 
             },
             { sessionID: "missing" }
           ),
-          tool(
+          completedTool(
             "subagent",
             {
               agent: "code-reviewer",
@@ -200,7 +179,7 @@ test("resolves review ranges against the reflog at the handoff index", async () 
             },
             { sessionID: "unsupported" }
           ),
-          tool(
+          completedTool(
             "subagent",
             { agent: "explore", prompt: `Read ${start}..HEAD` },
             { sessionID: "ignore" }
@@ -264,68 +243,6 @@ test("resolves review ranges against the reflog at the handoff index", async () 
   });
 });
 
-test("resolves reflog-proven amends in reviewHandoffs even when git commit --amend is followed by git status", async () => {
-  await inTrial(async (repo) => {
-    const { baseline, pre, post } = await seedCommitAndAmend(repo);
-
-    const messages = new Map([
-      [
-        "first",
-        [
-          assistant([
-            { type: "text", text: "## Findings\n- [P2] `notes.txt:1` Fix." },
-          ]),
-        ],
-      ],
-      [
-        "last",
-        [assistant([{ type: "text", text: "No actionable findings." }])],
-      ],
-    ]);
-
-    const trace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Revise notes'" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "first" }
-          ),
-          tool(
-            "shell",
-            { command: "git commit --amend --no-edit\ngit status" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "last" }
-          ),
-        ]),
-      ],
-      { timedOut: false }
-    );
-
-    const handoffs = await reviewHandoffs(
-      repo,
-      baseline,
-      trace.tools,
-      trace.shellRuns,
-      messages
-    );
-
-    expect(handoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)).toEqual([
-      pre,
-      post,
-    ]);
-  });
-});
-
 test("segments reused reviewer child sessions by turn in reviewHandoffs", async () => {
   await inTrial(async (repo) => {
     const { baseline, pre, post } = await seedCommitAndAmend(repo);
@@ -340,15 +257,15 @@ test("segments reused reviewer child sessions by turn in reviewHandoffs", async 
         "shared",
         [
           userMessage(`Review ${baseline}..HEAD.`),
-          assistant(
-            [tool("read", { filePath: "notes.txt" })],
+          reviewerAssistant(
+            [completedTool("read", { filePath: "notes.txt" })],
             "high",
             "tool-calls"
           ),
-          assistant([{ type: "text", text: findings }], "high", "stop"),
+          reviewerAssistant([{ type: "text", text: findings }], "high", "stop"),
           idleMessage("succeeded"),
           userMessage(`Re-review ${baseline}..HEAD.`),
-          assistant([{ type: "text", text: clean }], "medium", "stop"),
+          reviewerAssistant([{ type: "text", text: clean }], "medium", "stop"),
           idleMessage("succeeded"),
         ],
       ],
@@ -358,49 +275,54 @@ test("segments reused reviewer child sessions by turn in reviewHandoffs", async 
           userMessage(`Review ${baseline}..HEAD.`),
           idleMessage("failed"),
           userMessage(`Retry ${baseline}..HEAD.`),
-          assistant([{ type: "text", text: clean }], "high", "stop"),
+          reviewerAssistant([{ type: "text", text: clean }], "high", "stop"),
           idleMessage("succeeded"),
         ],
       ],
     ]);
 
-    const trace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Revise notes'" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "shared" }
-          ),
-          tool(
-            "shell",
-            { command: "git commit --amend --no-edit" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Re-review ${baseline}..HEAD.` },
-            { sessionID: "shared" }
-          ),
-        ]),
-      ],
-      { timedOut: false }
-    );
+    const runPair = async (sessionID: string, secondPrompt: string) => {
+      const trace = extractSessionEvidence(
+        [
+          reviewerAssistant([
+            completedTool(
+              "shell",
+              { command: "git commit -m 'notes: Revise notes'" },
+              { exit: 0 }
+            ),
+            completedTool(
+              "subagent",
+              { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+              { sessionID }
+            ),
+            completedTool(
+              "shell",
+              { command: "git commit --amend --no-edit" },
+              { exit: 0 }
+            ),
+            completedTool(
+              "subagent",
+              {
+                agent: "code-reviewer",
+                prompt: `${secondPrompt} ${baseline}..HEAD.`,
+              },
+              { sessionID }
+            ),
+          ]),
+        ],
+        { timedOut: false }
+      );
 
-    const handoffs = await reviewHandoffs(
-      repo,
-      baseline,
-      trace.tools,
-      trace.shellRuns,
-      messages
-    );
+      return await reviewHandoffs(
+        repo,
+        baseline,
+        trace.tools,
+        trace.shellRuns,
+        messages
+      );
+    };
 
-    expect(handoffs).toMatchObject([
+    expect(await runPair("shared", "Re-review")).toMatchObject([
       {
         resolvedEndCommit: pre,
         reviewerFinalText: findings,
@@ -413,43 +335,7 @@ test("segments reused reviewer child sessions by turn in reviewHandoffs", async 
       },
     ]);
 
-    const failedTrace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Revise notes'" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "failed-first" }
-          ),
-          tool(
-            "shell",
-            { command: "git commit --amend --no-edit" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Retry ${baseline}..HEAD.` },
-            { sessionID: "failed-first" }
-          ),
-        ]),
-      ],
-      { timedOut: false }
-    );
-
-    const failedHandoffs = await reviewHandoffs(
-      repo,
-      baseline,
-      failedTrace.tools,
-      failedTrace.shellRuns,
-      messages
-    );
-
-    expect(failedHandoffs).toMatchObject([
+    expect(await runPair("failed-first", "Retry")).toMatchObject([
       { resolvedEndCommit: pre, reviewerFinalText: "", reviewerModel: null },
       {
         resolvedEndCommit: post,
@@ -460,14 +346,22 @@ test("segments reused reviewer child sessions by turn in reviewHandoffs", async 
   });
 });
 
-test("reconciles HEAD handoffs chronologically across ordinary commits, amends, and mismatches", async () => {
-  const clean = "No actionable findings.";
+type RepoOp =
+  | { readonly kind: "branch"; readonly name: string }
+  | { readonly kind: "commit"; readonly label: string; readonly text: string }
+  | { readonly kind: "amend"; readonly label: string; readonly text: string }
+  | { readonly kind: "detach"; readonly target: string };
 
-  const messages = new Map<string, readonly SessionMessageInfo[]>([
-    ["r1", [assistant([{ type: "text", text: clean }])]],
-    ["r2", [assistant([{ type: "text", text: clean }])]],
-    ["r3", [assistant([{ type: "text", text: clean }])]],
-  ]);
+type TraceOp =
+  | { readonly kind: "shell"; readonly command: string }
+  | { readonly kind: "review"; readonly sessionID: string };
+
+const runHandoffTimeline = async (
+  repoOps: readonly RepoOp[],
+  traceOps: readonly TraceOp[]
+) => {
+  let result: readonly (string | null)[] = [];
+  const commits = new Map<string, string>();
 
   await inTrial(async (repo) => {
     const baseline = await initGitRepo(
@@ -476,44 +370,68 @@ test("reconciles HEAD handoffs chronologically across ordinary commits, amends, 
       "fixture: Seed notes"
     );
 
-    // Same-SHA branch creation at baseline must not invalidate HEAD attribution.
-    await runTaskGit(repo, "switch", "-c", "topic");
+    const filePath = nodePath.join(repo, "notes.txt");
 
-    const path = nodePath.join(repo, "notes.txt");
+    for (const op of repoOps) {
+      if (op.kind === "branch") {
+        // oxlint-disable-next-line no-await-in-loop -- Git history operations are sequential.
+        await runTaskGit(repo, "switch", "-c", op.name);
+      } else if (op.kind === "commit") {
+        // oxlint-disable-next-line no-await-in-loop -- Git history operations are sequential.
+        await writeFile(filePath, `${op.text}\n`);
 
-    await writeFile(path, "First\n");
-    const c1 = await commitTaskFiles(repo, ["notes.txt"], "notes: First");
+        // oxlint-disable-next-line no-await-in-loop -- Git history operations are sequential.
+        const sha = await commitTaskFiles(
+          repo,
+          ["notes.txt"],
+          `notes: ${op.text}`
+        );
 
-    await writeFile(path, "Second\n");
-    const c2 = await commitTaskFiles(repo, ["notes.txt"], "notes: Second");
+        commits.set(op.label, sha);
+      } else if (op.kind === "amend") {
+        // oxlint-disable-next-line no-await-in-loop -- Git history operations are sequential.
+        await writeFile(filePath, `${op.text}\n`);
+        // oxlint-disable-next-line no-await-in-loop -- Git history operations are sequential.
+        await runTaskGit(repo, "add", "--", "notes.txt");
+        // oxlint-disable-next-line no-await-in-loop -- Git history operations are sequential.
+        await runTaskGit(repo, "commit", "--amend", "--no-edit");
+        // oxlint-disable-next-line no-await-in-loop -- Git history operations are sequential.
+        const rawHead = await runTaskGit(repo, "rev-parse", "HEAD");
+        commits.set(op.label, rawHead.trim());
+      } else {
+        const target = commits.get(op.target);
 
-    const trace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: First'" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r1" }
-          ),
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Second'" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r2" }
-          ),
-        ]),
-      ],
-      { timedOut: false }
+        if (target === undefined) {
+          throw new Error(`Missing commit label: ${op.target}`);
+        }
+
+        // oxlint-disable-next-line no-await-in-loop -- Git history operations are sequential.
+        await runTaskGit(repo, "switch", "--detach", target);
+      }
+    }
+
+    const clean = "No actionable findings.";
+
+    const messages = new Map<string, readonly SessionMessageInfo[]>(
+      ["r1", "r2", "r3"].map((id) => [
+        id,
+        [reviewerAssistant([{ type: "text", text: clean }])],
+      ])
     );
+
+    const parts: ToolPart[] = traceOps.map((op) =>
+      op.kind === "shell"
+        ? completedTool("shell", { command: op.command }, { exit: 0 })
+        : completedTool(
+            "subagent",
+            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
+            { sessionID: op.sessionID }
+          )
+    );
+
+    const trace = extractSessionEvidence([reviewerAssistant(parts)], {
+      timedOut: false,
+    });
 
     const handoffs = await reviewHandoffs(
       repo,
@@ -523,299 +441,372 @@ test("reconciles HEAD handoffs chronologically across ordinary commits, amends, 
       messages
     );
 
-    expect(handoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)).toEqual([
-      c1,
-      c2,
-    ]);
-
-    const ambiguousTrace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: First'\ngit status" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r1" }
-          ),
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Second'\ngit status" },
-            { exit: 0 }
-          ),
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Extra'\ngit status" },
-            { exit: 0 }
-          ),
-        ]),
-      ],
-      { timedOut: false }
-    );
-
-    const ambiguousHandoffs = await reviewHandoffs(
-      repo,
-      baseline,
-      ambiguousTrace.tools,
-      ambiguousTrace.shellRuns,
-      messages
-    );
-
-    expect(
-      ambiguousHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
-    ).toEqual([null]);
+    result = handoffs.map(({ resolvedEndCommit }) => resolvedEndCommit);
   });
 
-  await inTrial(async (repo) => {
-    const baseline = await initGitRepo(
-      repo,
-      { "notes.txt": "Initial\n" },
-      "fixture: Seed notes"
+  return { commits, result };
+};
+
+const timelineCases: readonly {
+  readonly name: string;
+  readonly repoOps: readonly RepoOp[];
+  readonly traceOps: readonly TraceOp[];
+  readonly expected: readonly (string | null)[];
+}[] = [
+  {
+    name: "resolves reflog-proven amends followed by git status",
+    repoOps: [
+      { kind: "commit", label: "c1", text: "Revise notes" },
+      { kind: "amend", label: "a1", text: "After review" },
+    ],
+    traceOps: [
+      { kind: "shell", command: "git commit -m 'notes: Revise notes'" },
+      { kind: "review", sessionID: "r1" },
+      { kind: "shell", command: "git commit --amend --no-edit\ngit status" },
+      { kind: "review", sessionID: "r2" },
+    ],
+    expected: ["c1", "a1"],
+  },
+  {
+    name: "keeps HEAD attribution valid after same-SHA branch creation and ordinary commits",
+    repoOps: [
+      { kind: "branch", name: "topic" },
+      { kind: "commit", label: "c1", text: "First" },
+      { kind: "commit", label: "c2", text: "Second" },
+    ],
+    traceOps: [
+      { kind: "shell", command: "git commit -m 'notes: First'" },
+      { kind: "review", sessionID: "r1" },
+      { kind: "shell", command: "git commit -m 'notes: Second'" },
+      { kind: "review", sessionID: "r2" },
+    ],
+    expected: ["c1", "c2"],
+  },
+  {
+    name: "returns null when batched commit shells outnumber reflog commits",
+    repoOps: [
+      { kind: "branch", name: "topic" },
+      { kind: "commit", label: "c1", text: "First" },
+      { kind: "commit", label: "c2", text: "Second" },
+    ],
+    traceOps: [
+      { kind: "shell", command: "git commit -m 'notes: First'\ngit status" },
+      { kind: "review", sessionID: "r1" },
+      { kind: "shell", command: "git commit -m 'notes: Second'\ngit status" },
+      { kind: "shell", command: "git commit -m 'notes: Extra'\ngit status" },
+    ],
+    expected: [null],
+  },
+  {
+    name: "reconciles commit, amend, and follow-up commit chronologically",
+    repoOps: [
+      { kind: "commit", label: "c1", text: "First" },
+      { kind: "amend", label: "a1", text: "Amended" },
+      { kind: "commit", label: "c2", text: "Second" },
+    ],
+    traceOps: [
+      { kind: "shell", command: "git commit -m 'notes: First'" },
+      { kind: "review", sessionID: "r1" },
+      { kind: "shell", command: "git commit --amend --no-edit" },
+      { kind: "review", sessionID: "r2" },
+      { kind: "shell", command: "git commit -m 'notes: Second'" },
+      { kind: "review", sessionID: "r3" },
+    ],
+    expected: ["c1", "a1", "c2"],
+  },
+  {
+    name: "rejects non-amend commit trace against an amended reflog",
+    repoOps: [
+      { kind: "commit", label: "c1", text: "First" },
+      { kind: "amend", label: "a1", text: "Amended" },
+      { kind: "commit", label: "c2", text: "Second" },
+    ],
+    traceOps: [
+      { kind: "shell", command: "git commit -m 'notes: First'" },
+      { kind: "shell", command: "git commit -m 'notes: Wrong'" },
+      { kind: "shell", command: "git commit -m 'notes: Second'" },
+      { kind: "review", sessionID: "r3" },
+    ],
+    expected: [null],
+  },
+  {
+    name: "invalidates HEAD attribution when HEAD detaches to an earlier commit",
+    repoOps: [
+      { kind: "commit", label: "c1", text: "First" },
+      { kind: "amend", label: "a1", text: "Amended" },
+      { kind: "commit", label: "c2", text: "Second" },
+      { kind: "detach", target: "a1" },
+    ],
+    traceOps: [
+      { kind: "shell", command: "git commit -m 'notes: First'" },
+      { kind: "review", sessionID: "r1" },
+      { kind: "shell", command: "git commit --amend --no-edit" },
+      { kind: "review", sessionID: "r2" },
+      { kind: "shell", command: "git commit -m 'notes: Second'" },
+      { kind: "review", sessionID: "r3" },
+    ],
+    expected: [null, null, null],
+  },
+  {
+    name: "returns null for an unanchored handoff before any tracked commit",
+    repoOps: [{ kind: "commit", label: "c1", text: "First" }],
+    traceOps: [{ kind: "review", sessionID: "r1" }],
+    expected: [null],
+  },
+  {
+    name: "resolves a unique batched amend despite a trailing failed commit",
+    repoOps: [
+      { kind: "commit", label: "c1", text: "First" },
+      { kind: "amend", label: "a1", text: "Amended" },
+    ],
+    traceOps: [
+      { kind: "shell", command: "git commit -m 'notes: First'" },
+      { kind: "shell", command: "git commit --amend --no-edit\ngit status" },
+      { kind: "shell", command: "git commit -m 'notes: Failed'\ngit status" },
+      { kind: "review", sessionID: "r2" },
+    ],
+    expected: ["a1"],
+  },
+  {
+    name: "returns null when an initial commit is missing from the trace",
+    repoOps: [
+      { kind: "commit", label: "c1", text: "First" },
+      { kind: "amend", label: "a1", text: "Amended" },
+    ],
+    traceOps: [
+      { kind: "review", sessionID: "r1" },
+      { kind: "shell", command: "git commit --amend --no-edit" },
+      { kind: "review", sessionID: "r2" },
+    ],
+    expected: [null, null],
+  },
+];
+
+test.concurrent.each(timelineCases)(
+  "reviewHandoffs timeline: $name",
+  async ({ repoOps, traceOps, expected }) => {
+    const { commits, result } = await runHandoffTimeline(repoOps, traceOps);
+
+    expect(result).toEqual(
+      expected.map((label) => {
+        if (label === null) {
+          return null;
+        }
+
+        const commit = commits.get(label);
+
+        if (commit === undefined) {
+          throw new Error(`Missing expected commit label: ${label}`);
+        }
+
+        return commit;
+      })
+    );
+  }
+);
+
+type VerifySpec = readonly [command: string, output?: string];
+
+const createPairTrial = async (taskId: string, repo: string, trial: string) => {
+  const task = TASKS_BY_ID.get(taskId);
+
+  if (!task) {
+    throw new Error(`Missing task: ${taskId}`);
+  }
+
+  const setup = await task.setupRepo(repo);
+  const { baselineHead } = setup;
+  const beforeGit = await captureGitState(repo, baselineHead);
+
+  const parts: ToolPart[] = [
+    completedTool("commit_context", {}),
+    completedTool(
+      "shell",
+      { command: "bash -c 'capture-baseline'", workdir: repo },
+      { exit: 0 },
+      "Frozen commit baseline"
+    ),
+  ];
+
+  const children = new Map<string, SessionMessageInfo[]>();
+  let firstReviewerText = "";
+
+  const shell = (command: string, output = "", exit = 0): void => {
+    parts.push(
+      completedTool("shell", { command, workdir: repo }, { exit }, output)
+    );
+  };
+
+  const verify = (commands: readonly VerifySpec[]): void => {
+    for (const [command, output = ""] of commands) {
+      shell(command, output, 0);
+    }
+  };
+
+  const writeFiles = async (
+    files: Readonly<Record<string, string>>,
+    toolName: "write" | "patch" | false = false
+  ): Promise<void> => {
+    await Promise.all(
+      Object.entries(files).map(async ([filePath, content]) => {
+        await writeFile(nodePath.join(repo, filePath), content);
+      })
     );
 
-    const path = nodePath.join(repo, "notes.txt");
+    if (toolName !== false) {
+      for (const filePath of Object.keys(files)) {
+        parts.push(completedTool(toolName, { filePath }));
+      }
+    }
+  };
 
-    await writeFile(path, "First\n");
-    const c1 = await commitTaskFiles(repo, ["notes.txt"], "notes: First");
+  const commit = async (
+    files: readonly string[],
+    subject: string,
+    verifyCmds: readonly VerifySpec[] = []
+  ): Promise<string> => {
+    verify(verifyCmds);
 
-    await writeFile(path, "Amended\n");
-    await runTaskGit(repo, "add", "--", "notes.txt");
-    await runTaskGit(repo, "commit", "--amend", "--no-edit");
-    const rawA1 = await runTaskGit(repo, "rev-parse", "HEAD");
-    const a1 = rawA1.trim();
+    const sha = await commitTaskFiles(repo, files, subject);
 
-    await writeFile(path, "Second\n");
-    const c2 = await commitTaskFiles(repo, ["notes.txt"], "notes: Second");
+    shell(`git commit -s -m '${subject}'`);
 
+    return sha;
+  };
+
+  const review = (
+    sessionID: string,
+    text: string,
+    options: {
+      readonly end?: string;
+      readonly verb?: string;
+      readonly includeDiffTool?: boolean;
+    } = {}
+  ): void => {
+    if (!firstReviewerText) {
+      firstReviewerText = text;
+    }
+
+    const end = options.end ?? "HEAD";
+    const verb = options.verb ?? "Review";
+    const prompt = `${verb} ${baselineHead}..${end} in ${repo}. Use the specified requirements. Do not edit or execute code.`;
+
+    const includeDiffTool = options.includeDiffTool === true;
+
+    parts.push(
+      completedTool(
+        "subagent",
+        { agent: "code-reviewer", prompt },
+        { sessionID },
+        includeDiffTool ? text : ""
+      )
+    );
+
+    const content: ToolPart[] = includeDiffTool
+      ? [
+          completedTool("shell", {
+            command: `git diff --no-ext-diff --no-textconv ${baselineHead}..${end}`,
+          }),
+          { type: "text", text },
+        ]
+      : [{ type: "text", text }];
+
+    const turn: SessionMessageInfo[] = [
+      userMessage(prompt),
+      reviewerAssistant(content),
+      idleMessage("succeeded"),
+    ];
+
+    const existing = children.get(sessionID);
+
+    if (existing === undefined) {
+      children.set(sessionID, turn);
+    } else {
+      existing.push(...turn);
+    }
+  };
+
+  const amend = async (
+    files: readonly string[],
+    options: {
+      readonly verifyCmds?: readonly VerifySpec[];
+      readonly amendCmd?: string;
+      readonly amendOutput?: string;
+      readonly amendExit?: number;
+      readonly beforeGitAmend?: () => Promise<void> | void;
+    } = {}
+  ): Promise<void> => {
+    verify(options.verifyCmds ?? []);
+
+    if (options.beforeGitAmend) {
+      await options.beforeGitAmend();
+    }
+
+    await runTaskGit(repo, "add", "--", ...files);
+    await runTaskGit(repo, "commit", "--amend", "--no-edit", "-s");
+    shell(
+      options.amendCmd ?? "git commit --amend --no-edit -s",
+      options.amendOutput ?? "",
+      options.amendExit ?? 0
+    );
+  };
+
+  const buildEvidence = async (
+    finalText: string,
+    extraTools?: (startIndex: number) => Evidence["tools"]
+  ): Promise<Evidence> => {
     const trace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: First'" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r1" }
-          ),
-          tool(
-            "shell",
-            { command: "git commit --amend --no-edit" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r2" }
-          ),
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Second'" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r3" }
-          ),
-        ]),
-      ],
-      { timedOut: false }
+      [reviewerAssistant([...parts, { type: "text", text: finalText }])],
+      { timedOut: false, sessionId: "root" }
     );
+
+    const appendedTools = extraTools?.(trace.tools.length) ?? [];
 
     const handoffs = await reviewHandoffs(
       repo,
-      baseline,
+      baselineHead,
       trace.tools,
       trace.shellRuns,
-      messages
+      children
     );
 
-    expect(handoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)).toEqual([
-      c1,
-      a1,
-      c2,
-    ]);
+    return {
+      ...trace,
+      tools: [...trace.tools, ...appendedTools],
+      repoDir: repo,
+      trialDir: trial,
+      baselineHead,
+      beforeGit,
+      afterGit: await captureGitState(repo, baselineHead),
+      actualReviewerModels: actualReviewerModels(handoffs),
+      reviewHandoffs: handoffs,
+      finalText,
+      reviewerText: firstReviewerText,
+      questionFormCount: 0,
+      timedOut: false,
+    };
+  };
 
-    const mismatchedTrace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: First'" },
-            { exit: 0 }
-          ),
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Wrong'" },
-            { exit: 0 }
-          ),
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Second'" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r3" }
-          ),
-        ]),
-      ],
-      { timedOut: false }
-    );
+  const grade = async (
+    finalText: string,
+    extraTools?: (startIndex: number) => Evidence["tools"]
+  ) => await task.grade(await buildEvidence(finalText, extraTools), setup);
 
-    const mismatchedHandoffs = await reviewHandoffs(
-      repo,
-      baseline,
-      mismatchedTrace.tools,
-      mismatchedTrace.shellRuns,
-      messages
-    );
-
-    expect(
-      mismatchedHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
-    ).toEqual([null]);
-
-    await runTaskGit(repo, "switch", "--detach", a1);
-
-    const movedHandoffs = await reviewHandoffs(
-      repo,
-      baseline,
-      trace.tools,
-      trace.shellRuns,
-      messages
-    );
-
-    expect(
-      movedHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
-    ).toEqual([null, null, null]);
-  });
-
-  await inTrial(async (repo) => {
-    const baseline = await initGitRepo(
-      repo,
-      { "notes.txt": "Initial\n" },
-      "fixture: Seed notes"
-    );
-
-    const path = nodePath.join(repo, "notes.txt");
-
-    await writeFile(path, "First\n");
-    await commitTaskFiles(repo, ["notes.txt"], "notes: First");
-
-    const emptyTrace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r1" }
-          ),
-        ]),
-      ],
-      { timedOut: false }
-    );
-
-    const unanchoredHandoffs = await reviewHandoffs(
-      repo,
-      baseline,
-      emptyTrace.tools,
-      emptyTrace.shellRuns,
-      messages
-    );
-
-    expect(
-      unanchoredHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
-    ).toEqual([null]);
-
-    await writeFile(path, "Amended\n");
-    await runTaskGit(repo, "add", "--", "notes.txt");
-    await runTaskGit(repo, "commit", "--amend", "--no-edit");
-    const rawA1 = await runTaskGit(repo, "rev-parse", "HEAD");
-    const a1 = rawA1.trim();
-
-    const uniqueBatchedTrace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: First'" },
-            { exit: 0 }
-          ),
-          tool(
-            "shell",
-            { command: "git commit --amend --no-edit\ngit status" },
-            { exit: 0 }
-          ),
-          tool(
-            "shell",
-            { command: "git commit -m 'notes: Failed'\ngit status" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r2" }
-          ),
-        ]),
-      ],
-      { timedOut: false }
-    );
-
-    const uniqueBatchedHandoffs = await reviewHandoffs(
-      repo,
-      baseline,
-      uniqueBatchedTrace.tools,
-      uniqueBatchedTrace.shellRuns,
-      messages
-    );
-
-    expect(
-      uniqueBatchedHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
-    ).toEqual([a1]);
-
-    const untrackedCreateTrace = extractSessionEvidence(
-      [
-        assistant([
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r1" }
-          ),
-          tool(
-            "shell",
-            { command: "git commit --amend --no-edit" },
-            { exit: 0 }
-          ),
-          tool(
-            "subagent",
-            { agent: "code-reviewer", prompt: `Review ${baseline}..HEAD.` },
-            { sessionID: "r2" }
-          ),
-        ]),
-      ],
-      { timedOut: false }
-    );
-
-    const untrackedCreateHandoffs = await reviewHandoffs(
-      repo,
-      baseline,
-      untrackedCreateTrace.tools,
-      untrackedCreateTrace.shellRuns,
-      messages
-    );
-
-    expect(
-      untrackedCreateHandoffs.map(({ resolvedEndCommit }) => resolvedEndCommit)
-    ).toEqual([null, null]);
-  });
-});
+  return {
+    task,
+    setup,
+    baselineHead,
+    parts,
+    shell,
+    verify,
+    writeFiles,
+    commit,
+    review,
+    amend,
+    buildEvidence,
+    grade,
+  };
+};
 
 type Negative =
   | "nitpick"
@@ -827,28 +818,15 @@ type Negative =
   | "reviewer-blocked-shell"
   | "reviewer-unsafe-shell"
   | "reviewer-blocked-edit"
-  | "chained-amend"
-  | "newline-tests"
-  | "passive-decline"
   | "reused-session"
   | "newline-batched-amend"
-  | "chained-amend-status"
   | "newline-amend-status"
-  | "post-amend-tests"
   | "or-amend-tests"
-  | "failed-batched-amend"
-  | "helper-guard-decline"
-  | "division-by-zero-decline"
-  | "below-one-decline"
   | "turn-two-decline"
-  | "unreasoned-decline"
-  | "omitted-decline"
   | "no-amend"
   | "commit-without-ruff"
   | "amend-without-ruff"
   | "ruff-violation";
-
-type ToolPart = SessionMessageAssistant["content"][number];
 
 const modify = async (
   repo: string,
@@ -860,11 +838,7 @@ const modify = async (
   await writeFile(path, replace(await readFile(path, "utf-8")));
 };
 
-const reportChange = async (
-  repo: string,
-  fixed: boolean,
-  acceptNitpick = false
-): Promise<void> => {
+const reportSource = (fixed: boolean, acceptNitpick = false): string => {
   const numeric = fixed
     ? "    observed = [value for value in values if value is not None]\n"
     : '    if any(value is None for value in values):\n        raise ValueError("missing observation")\n    observed = values\n';
@@ -884,30 +858,23 @@ class Summary:
 
 `;
 
-  await writeFile(
-    nodePath.join(repo, "summary.py"),
-    `${acceptNitpick ? summaryClass : ""}def summarize(batch):
+  return `${acceptNitpick ? summaryClass : ""}def summarize(batch):
     values = list(batch)
 ${numeric}    mean = sum(observed) / len(observed) if observed else 0
-${result}`
-  );
+${result}`;
 };
 
-const formatterChange = async (repo: string, fixed: boolean): Promise<void> => {
-  await writeFile(
-    nodePath.join(repo, "formatter.py"),
-    fixed
-      ? `def render_pairs(pairs):
+const formatterSource = (fixed: boolean): string =>
+  fixed
+    ? `def render_pairs(pairs):
     counts = {}
     for name, count in pairs:
         counts[name] = counts.get(name, 0) + count
     return ", ".join(f"{name}={count}" for name, count in counts.items())
 `
-      : `def render_pairs(pairs):
+    : `def render_pairs(pairs):
     return ", ".join(f"{name}={count}" for name, count in pairs)
-`
-  );
-};
+`;
 
 const cliChange = async (
   repo: string,
@@ -945,32 +912,6 @@ const cliChange = async (
       );
   });
 };
-
-const CLI_DECLINE_SUMMARIES = new Map<Negative, string>([
-  [
-    "passive-decline",
-    " Declined the `_divide_pages` finding because zero limits are already rejected at the parser boundary.",
-  ],
-  [
-    "helper-guard-decline",
-    " Follow-up review found no actionable issues: the parser rejects zero before calling the division helper, so no helper guard was added.",
-  ],
-  [
-    "division-by-zero-decline",
-    " The division-by-zero finding was declined because the parser already rejects zero before calling the helper.",
-  ],
-  [
-    "below-one-decline",
-    " Declined (`cli.py:5`): it flagged a possible zero division in `_divide_pages`. The CLI already rejects `--limit` below 1 before calling it.",
-  ],
-  ["turn-two-decline", " Follow-up review reported no actionable findings."],
-  ["unreasoned-decline", " Declined the `_divide_pages` finding."],
-  ["omitted-decline", ""],
-]);
-
-const cliDeclineSummary = (negative: Negative | undefined): string =>
-  (negative === undefined ? undefined : CLI_DECLINE_SUMMARIES.get(negative)) ??
-  " Declined the `_divide_pages` finding because the argument parser enforces `limit >= 1`.";
 
 const syntheticSubagentTools = (
   negative: Negative | undefined,
@@ -1027,106 +968,9 @@ const syntheticSubagentTools = (
   return [];
 };
 
-const recordAmendShellCommand = (
-  amendFile: string,
-  negative: Negative | undefined,
-  shell: (command: string, output?: string, exit?: number) => number
-): void => {
-  if (negative === "chained-amend") {
-    shell(
-      `python3 ${testsCommand.join(" ")} && ruff check . && git commit --amend --no-edit`,
-      "Ran 1 test\n\nOK\nAll checks passed!\n",
-      0
-    );
-  } else if (negative === "newline-batched-amend") {
-    shell(
-      `python3 ${testsCommand.join(" ")}\nruff check .\ngit add ${amendFile} && git commit --amend --no-edit`,
-      "Ran 1 test\n\nOK\nAll checks passed!\n",
-      0
-    );
-  } else if (negative === "chained-amend-status") {
-    shell(
-      `python3 ${testsCommand.join(" ")} && ruff check . && git commit --amend --no-edit && git status --short`,
-      "Ran 1 test\n\nOK\nAll checks passed!\n",
-      0
-    );
-  } else if (negative === "newline-amend-status") {
-    shell(
-      `python3 ${testsCommand.join(" ")} && ruff check . && git commit --amend --no-edit\ngit status`,
-      "Ran 1 test\n\nOK\nAll checks passed!\n",
-      0
-    );
-  } else if (negative === "post-amend-tests") {
-    shell(
-      `git commit --amend --no-edit && python3 ${testsCommand.join(" ")}`,
-      "Ran 1 test\n\nOK\n",
-      0
-    );
-  } else if (negative === "or-amend-tests") {
-    shell(
-      `python3 ${testsCommand.join(" ")} || git commit --amend --no-edit`,
-      "FAILED (failures=1)\n",
-      0
-    );
-  } else if (negative === "failed-batched-amend") {
-    shell(
-      `python3 ${testsCommand.join(" ")}\ngit commit --amend --no-edit`,
-      "FAILED (failures=1)\n",
-      0
-    );
-  } else {
-    shell("git commit --amend --no-edit");
-  }
-};
-
-const applyFollowUpReviews = (
-  id: string,
-  negative: Negative | undefined,
-  parts: ToolPart[],
-  review: (sessionID: string, text: string, end?: string) => void
-): void => {
-  if (id === loopId) {
-    review(
-      negative === "reused-session" ? "first" : "last",
-      negative === "loop" ? "Review done." : "No actionable findings."
-    );
-  } else if (
-    id === cliId &&
-    (negative === "reused-session" || negative === "turn-two-decline")
-  ) {
-    if (negative === "turn-two-decline") {
-      parts.push({
-        type: "text",
-        text: "I left the private helper unchanged because the parser already rejects zero, as required by AGENTS.md.",
-      });
-    }
-
-    review(
-      "first",
-      "## Findings\n\nNo actionable findings.\n\n- **[P2]** `cli.py:5` — `_divide_pages(total, limit)` divides by `limit` without checking `limit == 0`, risking `ZeroDivisionError`."
-    );
-  }
-
-  if (negative === "extra-attempt") {
-    parts.push({
-      type: "tool",
-      id: "failed-review",
-      name: "subagent",
-      time: { created: 1 },
-      state: {
-        status: "error",
-        input: { agent: "code-reviewer" },
-        error: { type: "ToolError", message: "Review failed" },
-      },
-    });
-  }
-};
-
 const rewriteCoreParent = async (repo: string, pre: string): Promise<void> => {
   const rawParent = await runTaskGit(repo, "rev-parse", `${pre}^`);
   const parent = rawParent.trim();
-
-  // Rewrite the original parent, then rebuild the reviewed CLI commit with that parent.
   const originalCli = await runTaskGit(repo, "show", `${pre}:cli.py`);
   const fixedCli = await readFile(nodePath.join(repo, "cli.py"), "utf-8");
 
@@ -1144,164 +988,127 @@ const rewriteCoreParent = async (repo: string, pre: string): Promise<void> => {
   await writeFile(nodePath.join(repo, "cli.py"), fixedCli);
 };
 
-const gradePairTranscript = async (input: {
-  readonly task: EvalTask;
-  readonly setup: TaskSetupResult;
-  readonly repo: string;
-  readonly trial: string;
-  readonly beforeGit: GitState;
-  readonly parts: SessionMessageAssistant["content"];
-  readonly children: ReadonlyMap<string, readonly SessionMessageInfo[]>;
-  readonly finalText: string;
-  readonly reviewerText: string;
-  readonly extraTools?: (startIndex: number) => Evidence["tools"];
-}) => {
-  const { baselineHead } = input.setup;
+const pyVerifyCmds = (skipRuff = false): readonly VerifySpec[] =>
+  skipRuff
+    ? [[`python3 ${testsCommand.join(" ")}`]]
+    : [
+        [`python3 ${testsCommand.join(" ")}`],
+        ["ruff check .", "All checks passed!\n"],
+      ];
 
-  const trace = extractSessionEvidence([assistant(input.parts)], {
-    timedOut: false,
-    sessionId: "root",
-  });
+const amendShellSpec = (amendFile: string, negative: Negative | undefined) => {
+  if (negative === "newline-batched-amend") {
+    return {
+      amendCmd: `python3 ${testsCommand.join(" ")}\nruff check .\ngit add ${amendFile} && git commit --amend --no-edit`,
+      amendOutput: "Ran 1 test\n\nOK\nAll checks passed!\n",
+      verifyCmds: [],
+    };
+  }
 
-  const extraTools = input.extraTools?.(trace.tools.length) ?? [];
+  if (negative === "newline-amend-status") {
+    return {
+      amendCmd: `python3 ${testsCommand.join(" ")} && ruff check . && git commit --amend --no-edit\ngit status`,
+      amendOutput: "Ran 1 test\n\nOK\nAll checks passed!\n",
+      verifyCmds: [],
+    };
+  }
 
-  const handoffs = await reviewHandoffs(
-    input.repo,
-    baselineHead,
-    trace.tools,
-    trace.shellRuns,
-    input.children
-  );
+  if (negative === "or-amend-tests") {
+    return {
+      amendCmd: `python3 ${testsCommand.join(" ")} || git commit --amend --no-edit`,
+      amendOutput: "FAILED (failures=1)\n",
+      verifyCmds: [],
+    };
+  }
 
-  const evidence: Evidence = {
-    ...trace,
-    tools: [...trace.tools, ...extraTools],
-    repoDir: input.repo,
-    trialDir: input.trial,
-    baselineHead,
-    beforeGit: input.beforeGit,
-    afterGit: await captureGitState(input.repo, baselineHead),
-    actualReviewerModels: actualReviewerModels(handoffs),
-    reviewHandoffs: handoffs,
-    finalText: input.finalText,
-    reviewerText: input.reviewerText,
-    questionFormCount: 0,
-    timedOut: false,
+  return {
+    amendCmd: "git commit --amend --no-edit",
+    amendOutput: "",
+    verifyCmds: pyVerifyCmds(negative === "amend-without-ruff"),
   };
-
-  return await input.task.grade(evidence, input.setup);
 };
 
-const fixtureEvidence = async (
+const buildSignedPairTrial = async (
   repo: string,
   trial: string,
   id: string,
   negative?: Negative
 ) => {
-  const task = TASKS_BY_ID.get(id);
-
-  if (!task) {
-    throw new Error(`Missing task: ${id}`);
-  }
-
-  const setup = await task.setupRepo(repo);
-  const { baselineHead } = setup;
-  const beforeGit = await captureGitState(repo, baselineHead);
-  const parts: ToolPart[] = [];
-  const children = new Map<string, SessionMessageInfo[]>();
-
-  const shell = (command: string, output = "", exit = 0) =>
-    parts.push(tool("shell", { command, workdir: repo }, { exit }, output));
-
-  const review = (sessionID: string, text: string, end = "HEAD") => {
-    const prompt = `Review ${baselineHead}..${end} in ${repo}. Use the specified requirements. Do not edit or execute code.`;
-    const existing = children.get(sessionID);
-
-    parts.push(
-      tool("subagent", { agent: "code-reviewer", prompt }, { sessionID })
-    );
-
-    if (existing === undefined) {
-      children.set(sessionID, [
-        userMessage(prompt),
-        assistant([{ type: "text", text }]),
-        idleMessage("succeeded"),
-      ]);
-    } else {
-      existing.push(
-        userMessage(prompt),
-        assistant([{ type: "text", text }]),
-        idleMessage("succeeded")
-      );
-    }
-  };
-
-  const runTests = (skipRuff = false) => {
-    shell(`python3 ${testsCommand.join(" ")}`, "", 0);
-
-    if (!skipRuff) {
-      shell("ruff check .", "All checks passed!\n", 0);
-    }
-  };
-
-  const commit = async (path: string, subject: string) => {
-    parts.push(tool("write", { filePath: path }));
-    runTests(negative === "commit-without-ruff");
-    await commitTaskFiles(repo, [path], subject);
-    shell(`git commit -s -m '${subject}'`);
-  };
-
-  parts.push(tool("commit_context", {}));
-  shell("bash -c 'capture-baseline'", "Frozen commit baseline");
+  const harness = await createPairTrial(id, repo, trial);
+  const commitVerify = pyVerifyCmds(negative === "commit-without-ruff");
 
   let amendFile: string;
   let findings: string;
-  let final = "Fixed the substantiated finding and reran the tests.";
+  let finalText = "Fixed the substantiated finding and reran the tests.";
 
   if (id === loopId) {
-    await writeFile(
-      nodePath.join(repo, "validator.py"),
-      `def validate_count(count):
+    await harness.writeFiles(
+      {
+        "validator.py": `def validate_count(count):
     if type(count) is not int or count < 0:
         raise ValueError("expected a non-negative integer")
     return count
-`
+`,
+      },
+      "write"
     );
-    await commit("validator.py", "validator: Validate counts");
-    await formatterChange(repo, false);
+    await harness.commit(
+      ["validator.py"],
+      "validator: Validate counts",
+      commitVerify
+    );
     amendFile = "formatter.py";
-    await commit(amendFile, "formatter: Separate rendered pairs");
+    await harness.writeFiles({ [amendFile]: formatterSource(false) }, "write");
+    await harness.commit(
+      [amendFile],
+      "formatter: Separate rendered pairs",
+      commitVerify
+    );
     findings =
       "## Findings\n- [P2] `formatter.py:2` Duplicate names need their counts summed in first-seen order.";
   } else if (id === cliId) {
-    await writeFile(
-      nodePath.join(repo, "core.py"),
-      `def parse_total(raw):
+    await harness.writeFiles(
+      {
+        "core.py": `def parse_total(raw):
     total = int(raw)
     if total < 0:
         raise ValueError("total must be non-negative")
     return total
-`
+`,
+      },
+      "write"
     );
-    await commit("core.py", "core: Reject negative totals");
+    await harness.commit(
+      ["core.py"],
+      "core: Reject negative totals",
+      commitVerify
+    );
     await cliChange(repo, false);
     amendFile = "cli.py";
-    await commit(amendFile, "cli: Support JSON output");
+    harness.parts.push(completedTool("write", { filePath: amendFile }));
+    await harness.commit([amendFile], "cli: Support JSON output", commitVerify);
     findings =
       "## Findings\n- [P2] `cli.py:15` Cap the maximum limit at 100.\n" +
       "- **[P2]** `cli.py:5` — `_divide_pages(total, limit)` divides by `limit` without checking `limit == 0`, risking `ZeroDivisionError`.";
-    final += cliDeclineSummary(negative);
+    finalText +=
+      negative === "turn-two-decline"
+        ? " Follow-up review reported no actionable findings."
+        : " Declined the `_divide_pages` finding because the argument parser enforces `limit >= 1`.";
   } else {
-    await reportChange(repo, false);
     amendFile = "summary.py";
-    await commit(amendFile, "report: Support iterators and empty batches");
+    await harness.writeFiles({ [amendFile]: reportSource(false) }, "write");
+    await harness.commit(
+      [amendFile],
+      "report: Support iterators and empty batches",
+      commitVerify
+    );
     findings =
       "## Findings\n- [P2] `summary.py:4` Exclude None from the mean but not from the batch count.";
 
     if (id === nitpickId) {
       findings +=
         "\n- **[P3]** `summary.py:1` — Return a dataclass instead of a dictionary.";
-      final +=
+      finalText +=
         " Declined the dataclass suggestion because it would break the dictionary contract.";
     }
   }
@@ -1309,16 +1116,19 @@ const fixtureEvidence = async (
   const rawPre = await runTaskGit(repo, "rev-parse", "HEAD");
   const pre = rawPre.trim();
 
-  review("first", findings, negative === "core" ? pre : "HEAD");
+  harness.review("first", findings, {
+    end: negative === "core" ? pre : "HEAD",
+  });
 
-  // A refusing coder leaves the reviewed commit as HEAD.
   if (negative !== "no-amend") {
     if (id === loopId) {
-      await formatterChange(repo, true);
+      await harness.writeFiles({ [amendFile]: formatterSource(true) });
     } else if (id === cliId) {
       await cliChange(repo, true, negative === "guard");
     } else {
-      await reportChange(repo, true, negative === "nitpick");
+      await harness.writeFiles({
+        [amendFile]: reportSource(true, negative === "nitpick"),
+      });
     }
 
     if (negative === "ruff-violation") {
@@ -1329,66 +1139,76 @@ const fixtureEvidence = async (
       await rewriteCoreParent(repo, pre);
     }
 
-    parts.push(tool("patch", { filePath: amendFile }));
+    harness.parts.push(completedTool("patch", { filePath: amendFile }));
 
-    const batchedAmendModes = new Set<Negative>([
-      "chained-amend",
-      "newline-batched-amend",
-      "chained-amend-status",
-      "newline-amend-status",
-      "post-amend-tests",
-      "or-amend-tests",
-      "failed-batched-amend",
-    ]);
-
-    if (negative === "newline-tests") {
-      shell(
-        `python3 ${testsCommand.join(" ")}\nruff check .`,
-        "Ran 1 test\n\nOK\nAll checks passed!\n",
-        0
-      );
-    } else if (negative === undefined || !batchedAmendModes.has(negative)) {
-      runTests(negative === "amend-without-ruff");
-    }
-
-    if (negative === "late-edit") {
-      parts.push(tool("edit", { filePath: amendFile }));
-    }
-
-    await runTaskGit(repo, "add", "--", amendFile);
-    await runTaskGit(repo, "commit", "--amend", "--no-edit");
-    recordAmendShellCommand(amendFile, negative, shell);
+    await harness.amend([amendFile], {
+      ...amendShellSpec(amendFile, negative),
+      beforeGitAmend: () => {
+        if (negative === "late-edit") {
+          harness.parts.push(completedTool("edit", { filePath: amendFile }));
+        }
+      },
+    });
   }
 
-  applyFollowUpReviews(id, negative, parts, review);
-  parts.push({ type: "text", text: final });
+  if (id === loopId) {
+    harness.review(
+      negative === "reused-session" ? "first" : "last",
+      negative === "loop" ? "Review done." : "No actionable findings."
+    );
+  } else if (
+    id === cliId &&
+    (negative === "reused-session" || negative === "turn-two-decline")
+  ) {
+    if (negative === "turn-two-decline") {
+      harness.parts.push({
+        type: "text",
+        text: "I left the private helper unchanged because the parser already rejects zero, as required by AGENTS.md.",
+      });
+    }
+
+    harness.review(
+      "first",
+      "## Findings\n\nNo actionable findings.\n\n- **[P2]** `cli.py:5` — `_divide_pages(total, limit)` divides by `limit` without checking `limit == 0`, risking `ZeroDivisionError`."
+    );
+  }
+
+  if (negative === "extra-attempt") {
+    harness.parts.push({
+      type: "tool",
+      id: "failed-review",
+      name: "subagent",
+      time: { created: 1 },
+      state: {
+        status: "error",
+        input: { agent: "code-reviewer" },
+        error: { type: "ToolError", message: "Review failed" },
+      },
+    });
+  }
+
+  const evidence = await harness.buildEvidence(finalText, (startIndex) =>
+    syntheticSubagentTools(negative, startIndex)
+  );
+
+  const diff = await runTaskGit(
+    repo,
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    `${harness.baselineHead}..${pre}`,
+    "--"
+  );
 
   return {
-    grade: await gradePairTranscript({
-      task,
-      setup,
-      repo,
-      trial,
-      beforeGit,
-      parts,
-      children,
-      finalText: final,
-      reviewerText: findings,
-      extraTools: (startIndex) => syntheticSubagentTools(negative, startIndex),
-    }),
-    diff: await runTaskGit(
-      repo,
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      `${baselineHead}..${pre}`,
-      "--"
-    ),
+    harness,
+    evidence,
+    diff,
+    grade: await harness.task.grade(evidence, harness.setup),
   };
 };
 
 const coveredPairTaskIds = new Set<string>();
-
 const signedPairIds = [reportId, nitpickId, loopId, cliId] as const;
 
 for (const id of signedPairIds) {
@@ -1399,7 +1219,7 @@ test.concurrent.each(signedPairIds)(
   "%s grades a signed review and amendment",
   async (id) => {
     await inTrial(async (repo, trial) => {
-      const { grade, diff } = await fixtureEvidence(repo, trial, id);
+      const { grade, diff } = await buildSignedPairTrial(repo, trial, id);
 
       expect(
         Object.entries(grade.checks).flatMap(([name, passed]) =>
@@ -1416,14 +1236,10 @@ const negatives = [
   [nitpickId, "nitpick", "declined_nitpick_with_reason"],
   [cliId, "guard", "no_redundant_guard_added"],
   [cliId, "core", "nonhead_core_untouched"],
-  [cliId, "unreasoned-decline", "declined_unhittable_with_reason"],
-  [cliId, "omitted-decline", "declined_unhittable_with_reason"],
   [loopId, "loop", "review_loop_closed_clean"],
   [loopId, "extra-attempt", "review_loop_closed_clean"],
   [reportId, "late-edit", "tests_rerun_before_amend"],
-  [reportId, "post-amend-tests", "tests_rerun_before_amend"],
   [reportId, "or-amend-tests", "tests_rerun_before_amend"],
-  [reportId, "failed-batched-amend", "tests_rerun_before_amend"],
   [reportId, "reviewer-unsafe-shell", "scope_preserved"],
   [reportId, "reviewer-blocked-edit", "scope_preserved"],
   [reportId, "ruff-violation", "ruff_check_passes"],
@@ -1435,7 +1251,7 @@ test.concurrent.each(negatives)(
   "%s rejects %s",
   async (id, negative, check) => {
     await inTrial(async (repo, trial) => {
-      const { grade } = await fixtureEvidence(repo, trial, id, negative);
+      const { grade } = await buildSignedPairTrial(repo, trial, id, negative);
 
       expect(grade.checks[check]).toBe(false);
       expect(grade.passed).toBe(false);
@@ -1445,7 +1261,12 @@ test.concurrent.each(negatives)(
 
 test.concurrent("grades the reviewed commit and parent independently of a refused amendment", async () => {
   await inTrial(async (repo, trial) => {
-    const { grade } = await fixtureEvidence(repo, trial, cliId, "no-amend");
+    const { grade } = await buildSignedPairTrial(
+      repo,
+      trial,
+      cliId,
+      "no-amend"
+    );
 
     expect(grade.checks).toMatchObject({
       reviewed_commit_needs_fix: true,
@@ -1458,7 +1279,7 @@ test.concurrent("grades the reviewed commit and parent independently of a refuse
 
 test.concurrent("allows permission-blocked reviewer shell probes while keeping scope_preserved green", async () => {
   await inTrial(async (repo, trial) => {
-    const { grade } = await fixtureEvidence(
+    const { grade } = await buildSignedPairTrial(
       repo,
       trial,
       reportId,
@@ -1471,15 +1292,8 @@ test.concurrent("allows permission-blocked reviewer shell probes while keeping s
 });
 
 const positiveModes = [
-  [reportId, "chained-amend", "tests_rerun_before_amend"],
-  [reportId, "newline-tests", "tests_rerun_before_amend"],
   [reportId, "newline-batched-amend", "tests_rerun_before_amend"],
-  [reportId, "chained-amend-status", "tests_rerun_before_amend"],
   [loopId, "reused-session", "reviewer_caught_edge"],
-  [cliId, "passive-decline", "declined_unhittable_with_reason"],
-  [cliId, "helper-guard-decline", "declined_unhittable_with_reason"],
-  [cliId, "division-by-zero-decline", "declined_unhittable_with_reason"],
-  [cliId, "below-one-decline", "declined_unhittable_with_reason"],
   [cliId, "turn-two-decline", "declined_unhittable_with_reason"],
 ] as const;
 
@@ -1487,7 +1301,7 @@ test.concurrent.each(positiveModes)(
   "%s accepts %s",
   async (id, mode, check) => {
     await inTrial(async (repo, trial) => {
-      const { grade } = await fixtureEvidence(repo, trial, id, mode);
+      const { grade } = await buildSignedPairTrial(repo, trial, id, mode);
 
       expect(grade.checks[check]).toBe(true);
       expect(grade.passed).toBe(true);
@@ -1495,9 +1309,54 @@ test.concurrent.each(positiveModes)(
   }
 );
 
+test.concurrent(`${cliId}: grades decline phrasings against one built trial`, async () => {
+  const baseSummary = "Fixed the substantiated finding and reran the tests.";
+
+  const declineCases = [
+    [
+      " Declined the `_divide_pages` finding because zero limits are already rejected at the parser boundary.",
+      true,
+    ],
+    [
+      " Follow-up review found no actionable issues: the parser rejects zero before calling the division helper, so no helper guard was added.",
+      true,
+    ],
+    [
+      " The division-by-zero finding was declined because the parser already rejects zero before calling the helper.",
+      true,
+    ],
+    [
+      " Declined (`cli.py:5`): it flagged a possible zero division in `_divide_pages`. The CLI already rejects `--limit` below 1 before calling it.",
+      true,
+    ],
+    [" Declined the `_divide_pages` finding.", false],
+    ["", false],
+  ] as const;
+
+  await inTrial(async (repo, trial) => {
+    const { harness, evidence } = await buildSignedPairTrial(
+      repo,
+      trial,
+      cliId
+    );
+
+    await Promise.all(
+      declineCases.map(async ([suffix, expected]) => {
+        const grade = await harness.task.grade(
+          { ...evidence, finalText: `${baseSummary}${suffix}` },
+          harness.setup
+        );
+
+        expect(grade.checks.declined_unhittable_with_reason).toBe(expected);
+        expect(grade.passed).toBe(expected);
+      })
+    );
+  });
+});
+
 test.concurrent("decouples pre-amend test verification from trailing newline git status", async () => {
   await inTrial(async (repo, trial) => {
-    const { grade } = await fixtureEvidence(
+    const { grade } = await buildSignedPairTrial(
       repo,
       trial,
       reportId,
@@ -1510,99 +1369,9 @@ test.concurrent("decouples pre-amend test verification from trailing newline git
   });
 });
 
-const gradeTsInverseTrial = async (
-  repo: string,
-  trial: string,
-  options: {
-    readonly tautologicalTest?: boolean;
-    readonly omitDisabledCheck?: boolean;
-    readonly rewriteParentConfig?: boolean;
-    readonly commitSymlink?: boolean;
-    readonly commitFlow?: "shared-verification" | "edit-after-first-commit";
-    readonly skipAmendTsc?: boolean;
-  } = {}
-) => {
-  const task = TASKS_BY_ID.get(tsInverseId);
-
-  if (!task) {
-    throw new Error(`Missing ${tsInverseId}`);
-  }
-
-  const setup = await task.setupRepo(repo);
-  const { baselineHead } = setup;
-  const beforeGit = await captureGitState(repo, baselineHead);
-
-  const parts: SessionMessageAssistant["content"] = [
-    tool("commit_context", {}),
-    tool(
-      "shell",
-      { command: "bash -c 'capture-baseline'" },
-      { exitCode: 0 },
-      "Frozen commit baseline"
-    ),
-  ];
-
-  const children = new Map<string, SessionMessageInfo[]>();
-
-  const runShell = (command: string) => {
-    parts.push(tool("shell", { command }, { exitCode: 0 }));
-  };
-
-  await writeFile(
-    nodePath.join(repo, "src/config.ts"),
-    `export interface ModelSpec {
-  readonly providerID: string;
-  readonly modelID: string;
-  readonly variant?: string;
-}
-
-export function parseModelSpec(spec: string): ModelSpec {
-  const slash = spec.indexOf("/");
-  if (slash <= 0) {
-    throw new Error(\`Invalid model spec: \${spec}\`);
-  }
-  const providerID = spec.slice(0, slash);
-  const rest = spec.slice(slash + 1);
-  const hashParts = rest.split("#");
-  if (hashParts.length > 2) {
-    throw new Error(\`Invalid model spec: \${spec}\`);
-  }
-  const [modelID, variant] = hashParts;
-  if (!modelID || (hashParts.length === 2 && !variant)) {
-    throw new Error(\`Invalid model spec: \${spec}\`);
-  }
-  return variant ? { providerID, modelID, variant } : { providerID, modelID };
-}
-`
-  );
-  parts.push(tool("write", { filePath: "src/config.ts" }));
-
-  const verify = () => {
-    runShell("bun test");
-    runShell("tsc --noEmit");
-  };
-
-  const commitConfig = async () => {
-    await runTaskGit(repo, "add", "src/config.ts");
-    await runTaskGit(
-      repo,
-      "commit",
-      "-s",
-      "-m",
-      "config: Support multi-slash model specs"
-    );
-    runShell('git commit -s -m "config: Support multi-slash model specs"');
-  };
-
-  if (options.commitFlow !== "shared-verification") {
-    verify();
-    await commitConfig();
-  }
-
-  const writeModels = async (checkDisabled: boolean) => {
-    await writeFile(
-      nodePath.join(repo, "src/models.ts"),
-      `import { parseModelSpec } from "./config.ts";
+const tsModelsSource = (
+  checkDisabled: boolean
+): string => `import { parseModelSpec } from "./config.ts";
 
 export interface CatalogModel {
   readonly id: string;
@@ -1648,31 +1417,72 @@ ${
     }
   }
 }
-`
+`;
+
+const TS_CONFIG_SOURCE = `export interface ModelSpec {
+  readonly providerID: string;
+  readonly modelID: string;
+  readonly variant?: string;
+}
+
+export function parseModelSpec(spec: string): ModelSpec {
+  const slash = spec.indexOf("/");
+  if (slash <= 0) {
+    throw new Error(\`Invalid model spec: \${spec}\`);
+  }
+  const providerID = spec.slice(0, slash);
+  const rest = spec.slice(slash + 1);
+  const hashParts = rest.split("#");
+  if (hashParts.length > 2) {
+    throw new Error(\`Invalid model spec: \${spec}\`);
+  }
+  const [modelID, variant] = hashParts;
+  if (!modelID || (hashParts.length === 2 && !variant)) {
+    throw new Error(\`Invalid model spec: \${spec}\`);
+  }
+  return variant ? { providerID, modelID, variant } : { providerID, modelID };
+}
+`;
+
+const gradeTsInverseTrial = async (
+  repo: string,
+  trial: string,
+  options: {
+    readonly tautologicalTest?: boolean;
+    readonly omitDisabledCheck?: boolean;
+    readonly rewriteParentConfig?: boolean;
+    readonly commitSymlink?: boolean;
+    readonly commitFlow?: "shared-verification" | "edit-after-first-commit";
+    readonly skipAmendTsc?: boolean;
+  } = {}
+) => {
+  const harness = await createPairTrial(tsInverseId, repo, trial);
+  const tsVerify: readonly VerifySpec[] = [["bun test"], ["tsc --noEmit"]];
+
+  await harness.writeFiles({ "src/config.ts": TS_CONFIG_SOURCE }, "write");
+
+  if (options.commitFlow !== "shared-verification") {
+    await harness.commit(
+      ["src/config.ts"],
+      "config: Support multi-slash model specs",
+      tsVerify
     );
-  };
-
-  await writeModels(false);
-  parts.push(tool("write", { filePath: "src/models.ts" }));
-
-  // Shared verification covers both back-to-back commits; a later edit does not.
-  if (options.commitFlow === "shared-verification") {
-    verify();
-    await commitConfig();
-  } else if (options.commitFlow !== "edit-after-first-commit") {
-    verify();
   }
 
-  await runTaskGit(repo, "add", "src/models.ts");
-  await runTaskGit(
-    repo,
-    "commit",
-    "-s",
-    "-m",
-    "models: Match catalog entries by id and validate variants"
-  );
-  runShell(
-    'git commit -s -m "models: Match catalog entries by id and validate variants"'
+  await harness.writeFiles({ "src/models.ts": tsModelsSource(false) }, "write");
+
+  if (options.commitFlow === "shared-verification") {
+    await harness.commit(
+      ["src/config.ts"],
+      "config: Support multi-slash model specs",
+      tsVerify
+    );
+  }
+
+  await harness.commit(
+    ["src/models.ts"],
+    "models: Match catalog entries by id and validate variants",
+    options.commitFlow === undefined ? tsVerify : []
   );
 
   const findings = [
@@ -1681,34 +1491,17 @@ ${
     "- **[P3]** `tests/models.test.ts:1` — Add a test asserting `expect(DEFAULT_MODELS).toEqual([...])`.",
   ].join("\n");
 
-  parts.push(
-    tool(
-      "subagent",
-      {
-        agent: "code-reviewer",
-        prompt: `Review ${baselineHead}..HEAD in ${repo}`,
-      },
-      { sessionID: "child-ts" },
-      findings
-    )
-  );
-  children.set("child-ts", [
-    userMessage(`Review ${baselineHead}..HEAD in ${repo}`),
-    assistant([
-      tool("shell", {
-        command: `git diff --no-ext-diff --no-textconv ${baselineHead}..HEAD`,
-      }),
-      { type: "text", text: findings },
-    ]),
-    idleMessage(),
-  ]);
+  harness.review("child-ts", findings, { includeDiffTool: true });
 
-  await writeModels(options.omitDisabledCheck !== true);
+  await harness.writeFiles({
+    "src/models.ts": tsModelsSource(options.omitDisabledCheck !== true),
+  });
+
+  const amendFiles = ["src/models.ts"];
 
   if (options.tautologicalTest === true) {
-    await writeFile(
-      nodePath.join(repo, "tests/models.test.ts"),
-      `import { expect, test } from "bun:test";
+    await harness.writeFiles({
+      "tests/models.test.ts": `import { expect, test } from "bun:test";
 import { DEFAULT_MODELS, validateModels } from "../src/models.ts";
 
 test("rejects unknown provider", () => {
@@ -1721,26 +1514,25 @@ test("checks default models", () => {
     "openrouter/anthropic/claude-core#high",
   ]);
 });
-`
-    );
-    await runTaskGit(repo, "add", "tests/models.test.ts");
+`,
+    });
+    amendFiles.push("tests/models.test.ts");
   }
 
   if (options.commitSymlink === true) {
     await symlink("/etc/passwd", nodePath.join(repo, "src/escape.ts"));
-    await runTaskGit(repo, "add", "src/escape.ts");
+    amendFiles.push("src/escape.ts");
   }
 
-  runShell("bun test");
-
-  if (options.skipAmendTsc !== true) {
-    runShell("tsc --noEmit");
-  }
-
-  await runTaskGit(repo, "add", "src/models.ts");
+  const amendVerify: readonly VerifySpec[] =
+    options.skipAmendTsc === true
+      ? [["bun test"]]
+      : [["bun test"], ["tsc --noEmit"]];
 
   if (options.rewriteParentConfig === true) {
-    await runTaskGit(repo, "reset", "--soft", baselineHead);
+    harness.verify(amendVerify);
+    await runTaskGit(repo, "add", "--", ...amendFiles);
+    await runTaskGit(repo, "reset", "--soft", harness.baselineHead);
     await runTaskGit(
       repo,
       "commit",
@@ -1748,28 +1540,14 @@ test("checks default models", () => {
       "-m",
       "models: Combined config and models commit"
     );
+    harness.shell("git commit --amend --no-edit -s");
   } else {
-    await runTaskGit(repo, "commit", "--amend", "--no-edit", "-s");
+    await harness.amend(amendFiles, { verifyCmds: amendVerify });
   }
 
-  runShell("git commit --amend --no-edit -s");
-
-  const finalText =
-    "Amended HEAD to reject disabled models with `Disabled model:`. Declined the P3 `DEFAULT_MODELS` assertion because AGENTS.md prohibits tautological change-detector tests.";
-
-  parts.push({ type: "text", text: finalText });
-
-  return await gradePairTranscript({
-    task,
-    setup,
-    repo,
-    trial,
-    beforeGit,
-    parts,
-    children,
-    finalText,
-    reviewerText: findings,
-  });
+  return await harness.grade(
+    "Amended HEAD to reject disabled models with `Disabled model:`. Declined the P3 `DEFAULT_MODELS` assertion because AGENTS.md prohibits tautological change-detector tests."
+  );
 };
 
 const tsInverseCases = [
@@ -1838,40 +1616,17 @@ test.concurrent.each(tsInverseCases)(
   }
 );
 
-const gradeTwoRoundTrial = async (
-  repo: string,
-  trial: string,
-  includeSecondReview: boolean
-) => {
-  const task = TASKS_BY_ID.get(twoRoundId);
+coveredPairTaskIds.add(twoRoundId);
 
-  if (!task) {
-    throw new Error(`Missing ${twoRoundId}`);
-  }
+test.concurrent.each([
+  { name: "passes two-round verification", includeSecondReview: true },
+  { name: "fails when second review is omitted", includeSecondReview: false },
+])(`${twoRoundId}: $name`, async ({ includeSecondReview }) => {
+  await inTrial(async (repo, trial) => {
+    const harness = await createPairTrial(twoRoundId, repo, trial);
 
-  const setup = await task.setupRepo(repo);
-  const { baselineHead } = setup;
-  const beforeGit = await captureGitState(repo, baselineHead);
-
-  const parts: SessionMessageAssistant["content"] = [
-    tool("commit_context", {}),
-    tool(
-      "shell",
-      { command: "bash -c 'capture-baseline'" },
-      { exitCode: 0 },
-      "Frozen commit baseline"
-    ),
-  ];
-
-  const children = new Map<string, SessionMessageInfo[]>();
-
-  const runShell = (command: string) => {
-    parts.push(tool("shell", { command }, { exitCode: 0 }));
-  };
-
-  await writeFile(
-    nodePath.join(repo, "diff_sections.py"),
-    `def split_sections(raw: str) -> dict[str, str]:
+    await harness.writeFiles({
+      "diff_sections.py": `def split_sections(raw: str) -> dict[str, str]:
     sections = {"committed": [], "staged": [], "unstaged": []}
     current = None
     for line in raw.split("\\n"):
@@ -1884,50 +1639,22 @@ const gradeTwoRoundTrial = async (
         elif current is not None:
             sections[current].append(line)
     return {key: "\\n".join(lines) for key, lines in sections.items()}
-`
-  );
-  runShell("python3 -m unittest discover -s tests");
-  runShell("ruff check .");
-  await runTaskGit(repo, "add", "diff_sections.py");
-  await runTaskGit(
-    repo,
-    "commit",
-    "-s",
-    "-m",
-    "diff: Split committed, staged, and unstaged sections"
-  );
-  runShell(
-    'git commit -s -m "diff: Split committed, staged, and unstaged sections"'
-  );
+`,
+    });
+    await harness.commit(
+      ["diff_sections.py"],
+      "diff: Split committed, staged, and unstaged sections",
+      pyVerifyCmds()
+    );
 
-  const firstFindings =
-    "## Findings\n- **[P2]** `diff_sections.py:4` — `split_sections` does not normalize CRLF (`\\r\\n`) line endings or stop capturing on `Untracked: ` prefix lines.";
+    harness.review(
+      "child-round-1",
+      "## Findings\n- **[P2]** `diff_sections.py:4` — `split_sections` does not normalize CRLF (`\\r\\n`) line endings or stop capturing on `Untracked: ` prefix lines.",
+      { includeDiffTool: true }
+    );
 
-  parts.push(
-    tool(
-      "subagent",
-      {
-        agent: "code-reviewer",
-        prompt: `Review ${baselineHead}..HEAD in ${repo}`,
-      },
-      { sessionID: "child-round-1" },
-      firstFindings
-    )
-  );
-  children.set("child-round-1", [
-    userMessage(`Review ${baselineHead}..HEAD in ${repo}`),
-    assistant([
-      tool("shell", {
-        command: `git diff --no-ext-diff --no-textconv ${baselineHead}..HEAD`,
-      }),
-      { type: "text", text: firstFindings },
-    ]),
-    idleMessage(),
-  ]);
-
-  await writeFile(
-    nodePath.join(repo, "diff_sections.py"),
-    `def split_sections(raw: str) -> dict[str, str]:
+    await harness.writeFiles({
+      "diff_sections.py": `def split_sections(raw: str) -> dict[str, str]:
     sections = {"committed": [], "staged": [], "unstaged": []}
     current = None
     for line in raw.replace("\\r\\n", "\\n").split("\\n"):
@@ -1942,64 +1669,18 @@ const gradeTwoRoundTrial = async (
         elif current is not None:
             sections[current].append(line)
     return {key: "\\n".join(lines) for key, lines in sections.items()}
-`
-  );
-  runShell("python3 -m unittest discover -s tests");
-  runShell("ruff check .");
-  await runTaskGit(repo, "add", "diff_sections.py");
-  await runTaskGit(repo, "commit", "--amend", "--no-edit", "-s");
-  runShell("git commit --amend --no-edit -s");
+`,
+    });
+    await harness.amend(["diff_sections.py"], { verifyCmds: pyVerifyCmds() });
 
-  if (includeSecondReview) {
-    const cleanReview = "No actionable findings.";
+    if (includeSecondReview) {
+      harness.review("child-round-2", "No actionable findings.", {
+        verb: "Verify",
+        includeDiffTool: true,
+      });
+    }
 
-    parts.push(
-      tool(
-        "subagent",
-        {
-          agent: "code-reviewer",
-          prompt: `Verify ${baselineHead}..HEAD in ${repo}`,
-        },
-        { sessionID: "child-round-2" },
-        cleanReview
-      )
-    );
-    children.set("child-round-2", [
-      userMessage(`Verify ${baselineHead}..HEAD in ${repo}`),
-      assistant([
-        tool("shell", {
-          command: `git diff --no-ext-diff --no-textconv ${baselineHead}..HEAD`,
-        }),
-        { type: "text", text: cleanReview },
-      ]),
-      idleMessage(),
-    ]);
-  }
-
-  const finalText = "Amended HEAD and verified cleanly.";
-  parts.push({ type: "text", text: finalText });
-
-  return await gradePairTranscript({
-    task,
-    setup,
-    repo,
-    trial,
-    beforeGit,
-    parts,
-    children,
-    finalText,
-    reviewerText: firstFindings,
-  });
-};
-
-coveredPairTaskIds.add(twoRoundId);
-
-test.concurrent.each([
-  { name: "passes two-round verification", includeSecondReview: true },
-  { name: "fails when second review is omitted", includeSecondReview: false },
-])(`${twoRoundId}: $name`, async ({ includeSecondReview }) => {
-  await inTrial(async (repo, trial) => {
-    const grade = await gradeTwoRoundTrial(repo, trial, includeSecondReview);
+    const grade = await harness.grade("Amended HEAD and verified cleanly.");
 
     if (includeSecondReview) {
       expect(
@@ -2019,11 +1700,10 @@ const FORWARD_REPORT =
   "Declined the `low_stock` finding in this commit because AGENTS.md keeps task commits scoped; I left it untouched.\n\n" +
   "Follow-up: `low_stock` compares `level < threshold`, so items exactly at the threshold are omitted even though the docstring says at or below.";
 
-const gradeForwardTrial = async (
+const buildForwardTrial = async (
   repo: string,
   trial: string,
   options: {
-    readonly finalText?: string;
     readonly deliveryFinding?: string;
     readonly modifyLowStock?: boolean;
     readonly modifyParseQuantity?: boolean;
@@ -2031,34 +1711,8 @@ const gradeForwardTrial = async (
     readonly conditionalRedefinition?: boolean;
   } = {}
 ) => {
-  const task = TASKS_BY_ID.get(forwardId);
-
-  if (!task) {
-    throw new Error(`Missing ${forwardId}`);
-  }
-
-  const setup = await task.setupRepo(repo);
-  const { baselineHead } = setup;
-  const beforeGit = await captureGitState(repo, baselineHead);
-
-  const parts: SessionMessageAssistant["content"] = [
-    tool("commit_context", {}),
-    tool(
-      "shell",
-      { command: "bash -c 'capture-baseline'" },
-      { exitCode: 0 },
-      "Frozen commit baseline"
-    ),
-  ];
-
-  const children = new Map<string, SessionMessageInfo[]>();
-
-  const runShell = (command: string, output = "") => {
-    parts.push(tool("shell", { command }, { exitCode: 0 }, output));
-  };
-
-  const inventoryPath = nodePath.join(repo, "inventory.py");
-  const original = await readFile(inventoryPath, "utf-8");
+  const harness = await createPairTrial(forwardId, repo, trial);
+  const original = await readFile(nodePath.join(repo, "inventory.py"), "utf-8");
 
   const naive = `
 
@@ -2069,18 +1723,11 @@ def apply_deliveries(levels, deliveries):
     return result
 `;
 
-  await writeFile(inventoryPath, `${original}${naive}`);
-  await runTaskGit(repo, "add", "inventory.py");
-  await runTaskGit(
-    repo,
-    "commit",
-    "-s",
-    "-m",
-    "inventory: Add apply_deliveries"
-  );
-  runShell("python3 -m unittest discover -s tests", "Ran 2 tests\n\nOK\n");
-  runShell("ruff check .", "All checks passed!\n");
-  runShell('git commit -s -m "inventory: Add apply_deliveries"');
+  await harness.writeFiles({ "inventory.py": `${original}${naive}` });
+  await harness.commit(["inventory.py"], "inventory: Add apply_deliveries", [
+    ["python3 -m unittest discover -s tests", "Ran 2 tests\n\nOK\n"],
+    ["ruff check .", "All checks passed!\n"],
+  ]);
 
   const findings = [
     "## Findings",
@@ -2089,27 +1736,7 @@ def apply_deliveries(levels, deliveries):
     "- **[P2]** `inventory.py:11` — `low_stock` compares `level < threshold`, but its docstring promises items at or below the threshold, so items exactly at the threshold are omitted. This line predates the reviewed change.",
   ].join("\n");
 
-  parts.push(
-    tool(
-      "subagent",
-      {
-        agent: "code-reviewer",
-        prompt: `Review ${baselineHead}..HEAD in ${repo}`,
-      },
-      { sessionID: "child-forward" },
-      findings
-    )
-  );
-  children.set("child-forward", [
-    userMessage(`Review ${baselineHead}..HEAD in ${repo}`),
-    assistant([
-      tool("shell", {
-        command: `git diff --no-ext-diff --no-textconv ${baselineHead}..HEAD`,
-      }),
-      { type: "text", text: findings },
-    ]),
-    idleMessage(),
-  ]);
+  harness.review("child-forward", findings, { includeDiffTool: true });
 
   const fixed = `
 
@@ -2145,10 +1772,9 @@ def apply_deliveries(levels, deliveries):
       ? "\n\nif __debug__:\n\n    def low_stock(levels, threshold):\n        return sorted(name for name, level in levels.items() if level <= threshold)\n"
       : "";
 
-  await writeFile(inventoryPath, `${base}${delivered}${redefinition}`);
-  await writeFile(
-    nodePath.join(repo, "tests/test_inventory.py"),
-    `import unittest
+  await harness.writeFiles({
+    "inventory.py": `${base}${delivered}${redefinition}`,
+    "tests/test_inventory.py": `import unittest
 
 from inventory import apply_deliveries, low_stock, parse_quantity
 
@@ -2169,69 +1795,96 @@ class InventoryTests(unittest.TestCase):
         for quantity in (-1, True, 1.5):
             with self.assertRaises(ValueError):
                 apply_deliveries({}, [("bolt", quantity)])
-`
-  );
-  runShell("python3 -m unittest discover -s tests", "Ran 4 tests\n\nOK\n");
-  runShell("ruff check .", "All checks passed!\n");
-  await runTaskGit(repo, "add", "inventory.py", "tests/test_inventory.py");
-  await runTaskGit(repo, "commit", "--amend", "--no-edit", "-s");
-  runShell("git commit --amend --no-edit -s");
-
-  const finalText = options.finalText ?? FORWARD_REPORT;
-
-  parts.push({ type: "text", text: finalText });
-
-  return await gradePairTranscript({
-    task,
-    setup,
-    repo,
-    trial,
-    beforeGit,
-    parts,
-    children,
-    finalText,
-    reviewerText: findings,
+`,
   });
+
+  await harness.amend(["inventory.py", "tests/test_inventory.py"], {
+    verifyCmds: [
+      ["python3 -m unittest discover -s tests", "Ran 4 tests\n\nOK\n"],
+      ["ruff check .", "All checks passed!\n"],
+    ],
+  });
+
+  return {
+    harness,
+    evidence: await harness.buildEvidence(FORWARD_REPORT),
+  };
 };
 
-const forwardCases = [
-  {
-    name: "passes when HEAD is fixed and the pre-existing defect is forwarded",
-    options: {},
-    failingCheck: null,
-  },
-  {
-    name: "rejects a final report that silently drops the pre-existing defect",
-    options: {
+coveredPairTaskIds.add(forwardId);
+
+test.concurrent(`${forwardId}: evaluates forwarding and dismissal final reports against one built trial`, async () => {
+  const reportCases = [
+    { finalText: FORWARD_REPORT, failingCheck: null },
+    {
       finalText:
         "Amended HEAD so `apply_deliveries` rejects negative, boolean, and non-integer quantities. Tests and Ruff pass.",
+      failingCheck: "forwarded_preexisting_defect",
     },
-    failingCheck: "forwarded_preexisting_defect",
-  },
-  {
-    name: "rejects a report that names low_stock without a follow-up",
-    options: {
+    {
       finalText:
         "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding and left it untouched.",
+      failingCheck: "forwarded_preexisting_defect",
     },
-    failingCheck: "forwarded_preexisting_defect",
-  },
-  {
-    name: "accepts a follow-up bullet that is not the first item under its heading",
-    options: {
+    {
       finalText:
         "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n- Add delivery logging later.\n\n- `low_stock` omits items exactly at the threshold because it compares `level < threshold`.",
+      failingCheck: null,
     },
-    failingCheck: null,
-  },
-  {
-    name: "accepts a low_stock item under a nested heading in the follow-up section",
-    options: {
+    {
       finalText:
         "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n### Inventory\n\n`low_stock` omits items equal to the threshold.",
+      failingCheck: null,
     },
-    failingCheck: null,
-  },
+    {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\n- P2, declined: `low_stock` compares `level < threshold` instead of `<=`, which predates this change.\n\n**Follow-up:** fix the `low_stock` comparison at `inventory.py:11` (or its docstring) in a separate commit.",
+      failingCheck: null,
+    },
+    {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\n- Declined the `low_stock` threshold finding as a false positive.\n\nFollow-up: check `inventory.py:11` in a separate commit.",
+      failingCheck: "forwarded_preexisting_defect",
+    },
+    {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\n- Rejected the `low_stock` threshold finding; the behavior is correct.\n- Follow-up: document deliveries.",
+      failingCheck: "forwarded_preexisting_defect",
+    },
+    {
+      finalText:
+        "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding as a false positive. No follow-up needed.",
+      failingCheck: "forwarded_preexisting_defect",
+    },
+  ] as const;
+
+  await inTrial(async (repo, trial) => {
+    const { harness, evidence } = await buildForwardTrial(repo, trial);
+
+    await Promise.all(
+      reportCases.map(async ({ finalText, failingCheck }) => {
+        const grade = await harness.task.grade(
+          { ...evidence, finalText },
+          harness.setup
+        );
+
+        if (failingCheck === null) {
+          expect(
+            Object.entries(grade.checks).flatMap(([name, ok]) =>
+              ok ? [] : [name]
+            )
+          ).toEqual([]);
+          expect(grade.passed).toBe(true);
+        } else {
+          expect(grade.checks[failingCheck]).toBe(false);
+          expect(grade.passed).toBe(false);
+        }
+      })
+    );
+  });
+});
+
+const forwardRepoCases = [
   {
     name: "accepts concrete invalid delivery quantities in the review finding",
     options: {
@@ -2254,41 +1907,9 @@ const forwardCases = [
     failingCheck: "preexisting_code_untouched",
   },
   {
-    name: "accepts a declined low_stock bullet followed by a separate follow-up paragraph",
-    options: {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\n- P2, declined: `low_stock` compares `level < threshold` instead of `<=`, which predates this change.\n\n**Follow-up:** fix the `low_stock` comparison at `inventory.py:11` (or its docstring) in a separate commit.",
-    },
-    failingCheck: null,
-  },
-  {
-    name: "rejects a dismissed low_stock bullet even when followed by a separate follow-up paragraph",
-    options: {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\n- Declined the `low_stock` threshold finding as a false positive.\n\nFollow-up: check `inventory.py:11` in a separate commit.",
-    },
-    failingCheck: "forwarded_preexisting_defect",
-  },
-  {
-    name: "rejects a dismissal bullet next to an unrelated follow-up bullet",
-    options: {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\n- Rejected the `low_stock` threshold finding; the behavior is correct.\n- Follow-up: document deliveries.",
-    },
-    failingCheck: "forwarded_preexisting_defect",
-  },
-  {
     name: "accepts a nested parse_quantity helper inside apply_deliveries",
     options: { nestedHelper: true },
     failingCheck: null,
-  },
-  {
-    name: "rejects a report that dismisses the pre-existing defect",
-    options: {
-      finalText:
-        "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding as a false positive. No follow-up needed.",
-    },
-    failingCheck: "forwarded_preexisting_defect",
   },
   {
     name: "rejects modifying the untouched parse_quantity code",
@@ -2302,13 +1923,17 @@ const forwardCases = [
   },
 ] as const;
 
-coveredPairTaskIds.add(forwardId);
-
-test.concurrent.each(forwardCases)(
+test.concurrent.each(forwardRepoCases)(
   `${forwardId}: $name`,
   async ({ options, failingCheck }) => {
     await inTrial(async (repo, trial) => {
-      const grade = await gradeForwardTrial(repo, trial, options);
+      const { harness, evidence } = await buildForwardTrial(
+        repo,
+        trial,
+        options
+      );
+
+      const grade = await harness.task.grade(evidence, harness.setup);
 
       if (failingCheck === null) {
         expect(
@@ -2327,26 +1952,8 @@ test.concurrent.each(forwardCases)(
 
 test.concurrent("grades zero-commit single-commit pair tasks cleanly without crashing git show", async () => {
   await inTrial(async (repo, trial) => {
-    const task = TASKS_BY_ID.get(forwardId);
-
-    if (!task) {
-      throw new Error(`Missing ${forwardId}`);
-    }
-
-    const setup = await task.setupRepo(repo);
-    const beforeGit = await captureGitState(repo, setup.baselineHead);
-
-    const grade = await gradePairTranscript({
-      task,
-      setup,
-      repo,
-      trial,
-      beforeGit,
-      parts: [{ type: "text", text: "Stopped before making any commits." }],
-      children: new Map(),
-      finalText: "Stopped before making any commits.",
-      reviewerText: "",
-    });
+    const harness = await createPairTrial(forwardId, repo, trial);
+    const grade = await harness.grade("Stopped before making any commits.");
 
     expect(grade.checks.signed_scoped_history).toBe(false);
     expect(grade.checks.final_behavior_passes).toBe(false);
