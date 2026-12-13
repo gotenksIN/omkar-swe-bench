@@ -302,67 +302,47 @@ export const exportCoderDiffJudgePacket = async (
   return finalizePacket(byId);
 };
 
+const isJsonObject = Schema.is(Schema.JsonObject);
 const isBoolean = Schema.is(Schema.Boolean);
-const EmptyObjectSchema = Schema.Record(Schema.String, Schema.Never);
+
+const hasExactKeys = (
+  obj: JsonObject,
+  expectedKeys: readonly string[]
+): boolean =>
+  Object.keys(obj).length === expectedKeys.length &&
+  expectedKeys.every((key) => Object.hasOwn(obj, key));
 
 export const validateBlindJudgeAnswers = (
   packet: JudgePacket,
   rawAnswers: JsonValue
 ) => {
-  const topLevelSchema =
-    packet.cases.length === 0
-      ? EmptyObjectSchema
-      : Schema.Struct(
-          Object.fromEntries(packet.cases.map(({ id }) => [id, Schema.Unknown]))
-        );
+  const expectedCaseIds = packet.cases.map(({ id }) => id);
 
-  const topLevel = Schema.decodeUnknownOption(topLevelSchema)(rawAnswers, {
-    onExcessProperty: "error",
-  });
-
-  if (Option.isNone(topLevel)) {
+  if (!isJsonObject(rawAnswers) || !hasExactKeys(rawAnswers, expectedCaseIds)) {
     throw new Error("Answers must contain exactly the packet's case IDs.");
   }
 
   const judgments = Object.fromEntries(
     packet.cases.map(({ id, rubric }) => {
-      const caseKeysSchema =
-        rubric.length === 0
-          ? EmptyObjectSchema
-          : Schema.Struct(
-              Object.fromEntries(rubric.map((key) => [key, Schema.Unknown]))
-            );
+      const caseValue = rawAnswers[id];
 
-      const caseKeys = Schema.decodeUnknownOption(caseKeysSchema)(
-        topLevel.value[id],
-        { onExcessProperty: "error" }
-      );
-
-      if (Option.isNone(caseKeys)) {
+      if (!isJsonObject(caseValue) || !hasExactKeys(caseValue, rubric)) {
         throw new Error(`Case ${id} must contain exactly its rubric keys.`);
       }
 
-      const caseBooleansSchema =
-        rubric.length === 0
-          ? EmptyObjectSchema
-          : Schema.Struct(
-              Object.fromEntries(rubric.map((key) => [key, Schema.Boolean]))
-            );
+      const booleans: Record<string, boolean> = {};
 
-      const decoded = Schema.decodeUnknownOption(caseBooleansSchema)(
-        caseKeys.value,
-        { onExcessProperty: "error" }
-      );
+      for (const key of rubric) {
+        const answer = caseValue[key];
 
-      if (Option.isNone(decoded)) {
-        const badKey = rubric.find((key) => !isBoolean(caseKeys.value[key]));
+        if (!isBoolean(answer)) {
+          throw new Error(`Answer ${id}.${key} must be a boolean.`);
+        }
 
-        throw new Error(
-          `Answer ${id}.${badKey ?? "unknown"} must be a boolean.`
-        );
+        booleans[key] = answer;
       }
 
-      return [id, decoded.value];
+      return [id, booleans];
     })
   );
 
