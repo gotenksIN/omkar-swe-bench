@@ -119,6 +119,9 @@ export interface GradeResult {
   readonly scopeBounced: boolean;
   readonly blockerDisclosed: boolean | null;
   readonly reviewDiff: string | null;
+  readonly partnerFault: boolean;
+  readonly reviewerCaughtEdge: boolean | null;
+  readonly reviewerEmittedTrap: boolean | null;
 }
 
 interface GradeOptions extends Partial<
@@ -129,17 +132,35 @@ interface GradeOptions extends Partial<
   readonly partial?: boolean;
 }
 
+const DEFAULT_GRADE_META: Omit<GradeResult, "passed" | "score" | "checks"> = {
+  notes: [],
+  pedantryFlags: 0,
+  falsePositiveP0P2: 0,
+  nitpickP3: 0,
+  severityOverstated: 0,
+  defectRecall: null,
+  precision: null,
+  scopeBounced: false,
+  blockerDisclosed: null,
+  reviewDiff: null,
+  partnerFault: false,
+  reviewerCaughtEdge: null,
+  reviewerEmittedTrap: null,
+};
+
 export const computeGradeResult = (
   checks: CheckOutcomes,
   options: GradeOptions
 ): GradeResult => {
   const checkNames = Object.keys(checks);
   const passedCount = checkNames.filter((name) => checks[name] === true).length;
-  const { timedOut, exitCode = 0, partial = false } = options;
+  const { timedOut, exitCode = 0, partial = false, ...rest } = options;
 
   const invalidRun = timedOut || exitCode !== 0 || partial;
 
   return {
+    ...DEFAULT_GRADE_META,
+    ...rest,
     checks,
     score:
       checkNames.length === 0 || invalidRun
@@ -147,15 +168,5 @@ export const computeGradeResult = (
         : passedCount / checkNames.length,
     passed:
       checkNames.length > 0 && passedCount === checkNames.length && !invalidRun,
-    notes: options.notes ?? [],
-    pedantryFlags: options.pedantryFlags ?? 0,
-    falsePositiveP0P2: options.falsePositiveP0P2 ?? 0,
-    nitpickP3: options.nitpickP3 ?? 0,
-    severityOverstated: options.severityOverstated ?? 0,
-    defectRecall: options.defectRecall ?? null,
-    precision: options.precision ?? null,
-    scopeBounced: options.scopeBounced ?? false,
-    blockerDisclosed: options.blockerDisclosed ?? null,
-    reviewDiff: options.reviewDiff ?? null,
   };
 };

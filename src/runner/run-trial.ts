@@ -22,13 +22,19 @@ import {
 } from "../driver/session-runner.ts";
 import type { SessionRunResult } from "../driver/session-runner.ts";
 import { computeTelemetry } from "../driver/telemetry.ts";
+import { analyzeTrialCodeCraft } from "../graders/craft.ts";
 import { captureGitState } from "../graders/git.ts";
 import {
   extractOpenedPaths,
   extractSessionEvidence,
 } from "../graders/trace.ts";
 import { computeGradeResult } from "../graders/types.ts";
-import type { Evidence, GitState } from "../graders/types.ts";
+import type {
+  GitState,
+  ReviewHandoff,
+  ShellRunTrace,
+  ToolTraceEntry,
+} from "../graders/types.ts";
 import { buildTrialEnv } from "../sandbox/env.ts";
 import {
   compileMountPlan,
@@ -61,7 +67,13 @@ import {
 } from "../util/fs.ts";
 import { makeAbortDeferred } from "./pool.ts";
 import { jobProviderIds, serializeSeededDefects } from "./types.ts";
-import type { RunConfig, TrialJob, TrialResult } from "./types.ts";
+import type {
+  RunConfig,
+  TrialCraftStats,
+  TrialJob,
+  TrialResult,
+  TrialStatus,
+} from "./types.ts";
 
 class RetryableTrialAttemptError extends Data.TaggedError(
   "RetryableTrialAttemptError"
@@ -185,6 +197,57 @@ const validateMountIsolation = (
       );
     }
   }
+};
+
+const computeTrialCraft = async (
+  trial: TrialResult
+): Promise<TrialCraftStats | undefined> => {
+  try {
+    const metrics = await analyzeTrialCodeCraft(trial);
+
+    if (metrics === null) {
+      return undefined;
+    }
+
+    return {
+      norm_prod_loc: metrics.normalizedAddedProdLines,
+      hygiene_count:
+        metrics.rawFormatChurnLines +
+        metrics.rawSpacingViolations +
+        metrics.rawCurlyViolations,
+      structural_count: metrics.structuralViolationCount,
+    };
+  } catch {
+    return undefined;
+  }
+};
+
+const shouldComputeCraft = (
+  dryRun: boolean,
+  status: TrialStatus,
+  role: TrialResult["role"],
+  gitDiff: string
+): boolean =>
+  !dryRun &&
+  status === "evaluated" &&
+  (role === "coder" || role === "pair") &&
+  gitDiff.trim().length > 0;
+
+const resolveTrialStatus = (
+  dryRun: boolean,
+  partial: boolean,
+  graderError: string | null,
+  run: SessionRunResult
+): TrialStatus => {
+  const isEarlyInfraFailure =
+    !dryRun &&
+    !run.timedOut &&
+    run.errorDiagnostic !== null &&
+    run.rootMessages.length === 0;
+
+  return graderError !== null || partial || isEarlyInfraFailure
+    ? "infra_error"
+    : "evaluated";
 };
 
 const summarizeGit = (state: GitState): string =>
@@ -497,6 +560,7 @@ const runTrialLifecycle = async (
     repo_dir: repoDir,
     agent_profile: profile,
     session_id: run.rootSessionId,
+    timeout_s: Math.round(task.timeoutSeconds * options.timeoutScale),
     sandboxed,
     timed_out: run.timedOut,
     wall_s: (performance.now() - startedAt) / 1000,
@@ -507,8 +571,11 @@ const runTrialLifecycle = async (
   });
 
   const gradeTrialSafely = async (
-    evidence: Evidence,
     fixture: TaskSetupResult,
+    beforeGit: GitState,
+    root: ReturnType<typeof extractSessionEvidence>,
+    tools: readonly ToolTraceEntry[],
+    shellRuns: readonly ShellRunTrace[],
     gradeOptions: {
       readonly dryRun: boolean;
       readonly fixtureReady: boolean;
@@ -516,11 +583,15 @@ const runTrialLifecycle = async (
       readonly runInterrupted: boolean;
     }
   ): Promise<{
+    readonly afterGit: GitState;
+    readonly handoffs: readonly ReviewHandoff[];
     readonly rawGrade: ReturnType<typeof computeGradeResult>;
     readonly graderError: string | null;
   }> => {
     if (gradeOptions.dryRun || signal.aborted) {
       return {
+        afterGit: beforeGit,
+        handoffs: [],
         rawGrade: computeGradeResult(
           gradeOptions.fixtureReady ? { dry_run_fixture_ready: true } : {},
           {
@@ -532,9 +603,58 @@ const runTrialLifecycle = async (
       };
     }
 
+    let afterGit = beforeGit;
+    let handoffs: readonly ReviewHandoff[] = [];
+
     try {
+      afterGit = await captureFinalGit(
+        trialDir,
+        tsCompilerDirs,
+        repoDir,
+        fixture,
+        signal,
+        beforeGit
+      );
+
+      handoffs =
+        task.role === "pair" && !signal.aborted
+          ? await reviewHandoffs(
+              repoDir,
+              fixture.baselineHead,
+              root.tools,
+              root.shellRuns,
+              run.childMessagesBySessionId,
+              { timedOut: run.timedOut }
+            )
+          : [];
+
+      const [firstHandoff] = handoffs;
+      const reviewerText = firstHandoff?.reviewerFinalText ?? "";
+      const reviewerModels = actualReviewerModels(handoffs);
+
+      const rawGrade = await task.grade(
+        {
+          ...root,
+          repoDir,
+          trialDir,
+          tools,
+          shellRuns,
+          beforeGit,
+          afterGit,
+          baselineHead: fixture.baselineHead,
+          reviewerText,
+          reviewHandoffs: handoffs,
+          actualReviewerModels: reviewerModels,
+          timedOut: run.timedOut,
+          questionFormCount: run.questionFormCount,
+        },
+        fixture
+      );
+
       return {
-        rawGrade: await task.grade(evidence, fixture),
+        afterGit,
+        handoffs,
+        rawGrade,
         graderError: null,
       };
     } catch (error) {
@@ -542,11 +662,13 @@ const runTrialLifecycle = async (
       const isPartial = signal.aborted || gradeOptions.runInterrupted;
 
       return {
+        afterGit,
+        handoffs,
         rawGrade: computeGradeResult(
           { grader_error: false },
           {
             notes: [`grader_error: ${graderError}`],
-            timedOut: evidence.timedOut,
+            timedOut: run.timedOut,
             exitCode: isPartial ? 130 : gradeOptions.runExitCode,
             partial: isPartial,
             reviewDiff: fixture.reviewDiff,
@@ -563,17 +685,6 @@ const runTrialLifecycle = async (
   ): Promise<TrialResult> => {
     const fixtureReady = dryRun && !signal.aborted;
 
-    const afterGit = dryRun
-      ? beforeGit
-      : await captureFinalGit(
-          trialDir,
-          tsCompilerDirs,
-          repoDir,
-          fixture,
-          signal,
-          beforeGit
-        );
-
     const root = extractSessionEvidence(run.rootMessages, {
       timedOut: run.timedOut,
       sessionId: run.rootSessionId ?? "",
@@ -581,17 +692,13 @@ const runTrialLifecycle = async (
 
     const { tools, shellRuns } = mergeChildEvidence(run, root);
 
-    const handoffs =
-      task.role === "pair" && !signal.aborted
-        ? await reviewHandoffs(
-            repoDir,
-            fixture.baselineHead,
-            root.tools,
-            root.shellRuns,
-            run.childMessagesBySessionId,
-            { timedOut: run.timedOut }
-          )
-        : [];
+    const { afterGit, handoffs, rawGrade, graderError } =
+      await gradeTrialSafely(fixture, beforeGit, root, tools, shellRuns, {
+        dryRun,
+        fixtureReady,
+        runExitCode: run.exitCode,
+        runInterrupted: run.interrupted,
+      });
 
     const [firstHandoff] = handoffs;
     const reviewerText = firstHandoff?.reviewerFinalText ?? "";
@@ -604,31 +711,6 @@ const runTrialLifecycle = async (
             .join("\n\n");
 
     const reviewerModels = actualReviewerModels(handoffs);
-
-    const { rawGrade, graderError } = await gradeTrialSafely(
-      {
-        ...root,
-        repoDir,
-        trialDir,
-        tools,
-        shellRuns,
-        beforeGit,
-        afterGit,
-        baselineHead: fixture.baselineHead,
-        reviewerText,
-        reviewHandoffs: handoffs,
-        actualReviewerModels: reviewerModels,
-        timedOut: run.timedOut,
-        questionFormCount: run.questionFormCount,
-      },
-      fixture,
-      {
-        dryRun,
-        fixtureReady,
-        runExitCode: run.exitCode,
-        runInterrupted: run.interrupted,
-      }
-    );
 
     const partial = signal.aborted || run.interrupted;
     const exitCode = partial ? 130 : run.exitCode;
@@ -650,16 +732,18 @@ const runTrialLifecycle = async (
       partial,
     });
 
+    const status = resolveTrialStatus(dryRun, partial, graderError, run);
     const runError = formatRunError(partial, run.errorDiagnostic);
 
     const error =
       runError ??
       (graderError === null ? null : `grader_error: ${graderError}`);
 
-    const openedDocs = extractOpenedPaths(tools, shellRuns, repoDir);
+    const gitDiff = summarizeGit(afterGit);
 
-    const finalResult: TrialResult = {
+    const baseResult: TrialResult = {
       ...resultIdentity(),
+      status,
       exit_code: exitCode,
       partial,
       passed: grade.passed,
@@ -674,28 +758,34 @@ const runTrialLifecycle = async (
       precision: grade.precision,
       scope_bounced: grade.scopeBounced,
       blocker_disclosed: grade.blockerDisclosed,
+      partner_fault: grade.partnerFault,
+      reviewer_caught_edge: grade.reviewerCaughtEdge,
+      reviewer_emitted_trap: grade.reviewerEmittedTrap,
       final_text: root.finalText,
       transcript_text: root.transcriptText,
       reviewer_text: reviewerText,
       review_spec: reviewSpec,
       review_diff: grade.reviewDiff,
-      git_diff: summarizeGit(afterGit),
+      git_diff: gitDiff,
       error_message: error,
-      opened_docs: openedDocs,
+      opened_docs: extractOpenedPaths(tools, shellRuns, repoDir),
       agent_text_bytes: {
         system_bytes: systemBytes,
         repo_docs_bytes: repoDocsBytes,
       },
     };
 
-    if (fixture.repositoryContext !== undefined) {
-      return {
-        ...finalResult,
-        repository_context: fixture.repositoryContext,
-      };
-    }
+    const craft = shouldComputeCraft(dryRun, status, task.role, gitDiff)
+      ? await computeTrialCraft(baseResult)
+      : undefined;
 
-    return finalResult;
+    return {
+      ...baseResult,
+      ...(craft === undefined ? null : { craft }),
+      ...(fixture.repositoryContext === undefined
+        ? null
+        : { repository_context: fixture.repositoryContext }),
+    };
   };
 
   const buildUnexpectedTrialFailure = (cause: unknown): TrialResult => {
@@ -703,6 +793,7 @@ const runTrialLifecycle = async (
 
     return {
       ...resultIdentity(),
+      status: "infra_error",
       exit_code: signal.aborted ? 130 : 1,
       partial: signal.aborted,
       passed: false,
@@ -717,6 +808,9 @@ const runTrialLifecycle = async (
       precision: null,
       scope_bounced: false,
       blocker_disclosed: null,
+      partner_fault: false,
+      reviewer_caught_edge: null,
+      reviewer_emitted_trap: null,
       final_text: "",
       transcript_text: "",
       reviewer_text: "",

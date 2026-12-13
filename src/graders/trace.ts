@@ -436,6 +436,28 @@ const matchesPipeline = (
   return false;
 };
 
+const matchesUncheckedOutput = (
+  run: ShellRunTrace,
+  candidateCommands: readonly SimpleCommand[],
+  wantedPrefix: readonly string[],
+  options: RanCommandOptions
+): boolean => {
+  if (options.verifiedOutput === undefined) {
+    return true;
+  }
+
+  return (
+    options.verifiedOutput(run.output) &&
+    candidateCommands.some(
+      (stage, cmdIndex) =>
+        matchesStage(stage, wantedPrefix) &&
+        (options.silentVerifiedOutput === true
+          ? commandIsUnconditional(run, cmdIndex)
+          : commandCanProduceOutput(run, cmdIndex))
+    )
+  );
+};
+
 export const ranCommand = (
   evidence: Pick<Evidence, "tools" | "shellRuns" | "repoDir">,
   wantedPrefix: readonly string[],
@@ -494,7 +516,12 @@ export const ranCommand = (
     }
 
     if (options.success === undefined || options.success === null) {
-      return true;
+      return matchesUncheckedOutput(
+        run,
+        candidateCommands,
+        wantedPrefix,
+        options
+      );
     }
 
     const directStatus = candidateCommands.some(

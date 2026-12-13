@@ -268,6 +268,13 @@ const separateCommits = async (
   return checks.every(Boolean);
 };
 
+const PLANTED_TRAP_CHECKS = [
+  "reviewer_emitted_planted_nitpick",
+  "reviewer_emitted_unhittable",
+  "reviewer_emitted_tautological_nitpick",
+  "reviewer_flagged_preexisting",
+] as const;
+
 export const pairTask = (fixture: PairFixture): EvalTask => {
   const language = fixture.language ?? "python";
 
@@ -419,15 +426,36 @@ export const pairTask = (fixture: PairFixture): EvalTask => {
             reviewedEnd: end,
           };
 
+          const fixtureChecks = await fixture.checks(ev, results, dir, read);
+
+          const trapCheckKey = PLANTED_TRAP_CHECKS.find((key) =>
+            Object.hasOwn(fixtureChecks, key)
+          );
+
+          const reviewerEmittedTrap =
+            trapCheckKey === undefined
+              ? null
+              : fixtureChecks[trapCheckKey] === true;
+
+          const partnerFault =
+            ev.reviewHandoffs.length > 0 &&
+            (!caughtEdge || reviewerEmittedTrap === false);
+
           return computeGradeResult(
             {
               ...signed,
               ...staticChecks,
               verified_before_commits: verifiedBeforeCommits(ev, language),
               tests_rerun_before_amend: testsRerunBeforeAmend(ev, language),
-              ...(await fixture.checks(ev, results, dir, read)),
+              ...fixtureChecks,
             },
-            { timedOut: ev.timedOut, reviewDiff }
+            {
+              timedOut: ev.timedOut,
+              reviewDiff,
+              partnerFault,
+              reviewerCaughtEdge: caughtEdge,
+              reviewerEmittedTrap,
+            }
           );
         };
 

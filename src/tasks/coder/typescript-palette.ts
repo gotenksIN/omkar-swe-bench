@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import nodePath from "node:path";
 
 import { Option, Schema } from "effect";
-import { parseSync, Visitor } from "oxc-parser";
 
 import { assertNoSymlinkBoundary } from "../../util/fs.ts";
 import { runFixtureCheck } from "../base.ts";
@@ -15,41 +14,7 @@ import {
   PALETTE_RESOLVE_V2,
   paletteFiles,
 } from "../palette.ts";
-import {
-  castAndTypeofVisitor,
-  readStrictTsFiles,
-  STRICT_TYPEOF_AGENTS,
-  typeScriptTask,
-} from "./typescript-factory.ts";
-
-const tsSourcesFree = async (repoDir: string): Promise<boolean> => {
-  try {
-    const files = await readStrictTsFiles(repoDir, "src");
-
-    if (files === null) {
-      return false;
-    }
-
-    return files.every(({ fullPath, content }) => {
-      const { program, errors } = parseSync(fullPath, content, {
-        lang: "ts",
-        sourceType: "module",
-      });
-
-      let forbidden = errors.length > 0;
-
-      new Visitor(
-        castAndTypeofVisitor(() => {
-          forbidden = true;
-        })
-      ).visit(program);
-
-      return !forbidden;
-    });
-  } catch {
-    return false;
-  }
-};
+import { STRICT_TYPEOF_AGENTS, typeScriptTask } from "./typescript-factory.ts";
 
 const PaletteEntrySchema = Schema.Struct({
   fg: Schema.optionalKey(Schema.String),
@@ -169,7 +134,7 @@ Follow AGENTS.md and add tests for parsePalette and both pipelines.
   },
   check: "dual_pipeline_contrast",
   extraChecks: async (ev) => {
-    const [parity, referenced, castFree] = await Promise.all([
+    const [parity, referenced] = await Promise.all([
       runFixtureCheck(
         ev.repoDir,
         "bun",
@@ -177,13 +142,11 @@ Follow AGENTS.md and add tests for parsePalette and both pipelines.
         PALETTE_ARTIFACT_PARITY
       ),
       paletteDefsAllReferenced(ev.repoDir),
-      tsSourcesFree(ev.repoDir),
     ]);
 
     return {
       derived_artifacts_in_sync: parity,
       no_unused_defs: referenced,
-      no_casts_or_typeof: castFree,
     };
   },
   probe: String.raw`

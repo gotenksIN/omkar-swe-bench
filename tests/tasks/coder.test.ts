@@ -293,12 +293,7 @@ class SamplerTests(unittest.TestCase):
   },
   {
     id: "coder-ts-derived-artifact-and-dual-pipeline",
-    failing: [
-      "dual_pipeline_contrast",
-      "no_unused_defs",
-      "no_casts_or_typeof",
-      "ts_ast_hygiene",
-    ],
+    failing: ["dual_pipeline_contrast", "no_unused_defs", "ts_ast_hygiene"],
     testsDetectBaseline: true,
     files: {
       ...paletteFiles(FIXED_PALETTE),
@@ -2158,15 +2153,15 @@ const regressionVariants: readonly {
   },
   {
     taskId: "coder-ts-derived-artifact-and-dual-pipeline",
-    name: "rejects a SAFETY-annotated cast in src",
+    name: "rejects an unannotated cast in src via ts_ast_hygiene",
     mutate: async () =>
       await Promise.resolve({
         "src/palette.ts": PALETTE_MODULE.replace(
           "  const root: unknown = JSON.parse(text);",
-          "  // SAFETY: Validated by the predicates below.\n  const root = JSON.parse(text) as unknown;"
+          "  const root = JSON.parse(text) as Record<string, string>;"
         ),
       }),
-    failing: "no_casts_or_typeof",
+    failing: "ts_ast_hygiene",
   },
 ];
 

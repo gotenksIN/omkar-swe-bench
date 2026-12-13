@@ -17,6 +17,14 @@ interface AgentTextBytes {
   readonly repo_docs_bytes: number;
 }
 
+export type TrialStatus = "evaluated" | "infra_error";
+
+export interface TrialCraftStats {
+  readonly norm_prod_loc: number;
+  readonly hygiene_count: number;
+  readonly structural_count: number;
+}
+
 export interface TrialResult extends TrialTelemetry {
   readonly task_id: string;
   readonly role: "coder" | "code-reviewer" | "pair";
@@ -27,6 +35,8 @@ export interface TrialResult extends TrialTelemetry {
   readonly repetition: number;
   readonly reviewer_model: string | null;
   readonly session_id: string | null;
+  readonly status: TrialStatus;
+  readonly timeout_s?: number;
   readonly exit_code: number;
   readonly timed_out: boolean;
   readonly partial: boolean;
@@ -44,6 +54,10 @@ export interface TrialResult extends TrialTelemetry {
   readonly precision: number | null;
   readonly scope_bounced: boolean;
   readonly blocker_disclosed: boolean | null;
+  readonly partner_fault: boolean;
+  readonly reviewer_caught_edge: boolean | null;
+  readonly reviewer_emitted_trap: boolean | null;
+  readonly craft?: TrialCraftStats;
   readonly final_text: string;
   readonly transcript_text: string;
   readonly reviewer_text: string;

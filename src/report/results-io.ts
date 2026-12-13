@@ -33,6 +33,12 @@ const AgentTextBytesSchema = Schema.Struct({
   repo_docs_bytes: Schema.Finite,
 });
 
+const TrialCraftStatsSchema = Schema.Struct({
+  norm_prod_loc: Schema.Finite,
+  hygiene_count: Schema.Finite,
+  structural_count: Schema.Finite,
+});
+
 const TrialResultSchema = Schema.Struct({
   ...tokenFields,
   task_id: Schema.String,
@@ -44,6 +50,8 @@ const TrialResultSchema = Schema.Struct({
   repetition: Schema.Finite,
   reviewer_model: NullableString,
   session_id: NullableString,
+  status: Schema.Literals(["evaluated", "infra_error"]),
+  timeout_s: Schema.optionalKey(Schema.Finite),
   exit_code: Schema.Finite,
   timed_out: Schema.Boolean,
   partial: Schema.Boolean,
@@ -80,6 +88,10 @@ const TrialResultSchema = Schema.Struct({
   precision: NullableFinite,
   scope_bounced: Schema.Boolean,
   blocker_disclosed: Schema.NullOr(Schema.Boolean),
+  partner_fault: Schema.Boolean,
+  reviewer_caught_edge: Schema.NullOr(Schema.Boolean),
+  reviewer_emitted_trap: Schema.NullOr(Schema.Boolean),
+  craft: Schema.optionalKey(TrialCraftStatsSchema),
   final_text: Schema.String,
   transcript_text: Schema.String,
   reviewer_text: Schema.String,

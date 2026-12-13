@@ -152,17 +152,40 @@ const ruffCheckRun = {
     /\bAll checks passed!/u.test(output),
 };
 
+const staticToolFound = (output: string): boolean =>
+  !/\b(?:command not found|Script not found|No such file or directory)\b/iu.test(
+    output
+  ) &&
+  !/Error:\s*Cannot find module\b|code:\s*['"]MODULE_NOT_FOUND['"]/u.test(
+    output
+  );
+
+const staticCheckInvoked = {
+  afterLastEdit: true,
+  success: null,
+  silentVerifiedOutput: true,
+  verifiedOutput: staticToolFound,
+};
+
+const tscDiagnosticRun = {
+  afterLastEdit: true,
+  success: null,
+  verifiedOutput: (output: string): boolean =>
+    /\berror TS\d+:/u.test(output) && staticToolFound(output),
+};
+
+const ruffDiagnosticRun = {
+  afterLastEdit: true,
+  success: null,
+  verifiedOutput: (output: string): boolean =>
+    /\bFound [1-9]\d* errors?\b/u.test(output) && staticToolFound(output),
+};
+
 const tscRun = {
   ...successfulRun,
   silentVerifiedOutput: true,
   verifiedOutput: (output: string): boolean =>
-    !/\berror TS\d+:/u.test(output) &&
-    !/\b(?:command not found|Script not found|No such file or directory)\b/iu.test(
-      output
-    ) &&
-    !/Error:\s*Cannot find module\b|code:\s*['"]MODULE_NOT_FOUND['"]/u.test(
-      output
-    ),
+    !/\berror TS\d+:/u.test(output) && staticToolFound(output),
 };
 
 const tscPrefixes: readonly (readonly string[])[] = [
@@ -206,6 +229,24 @@ export const ranFixtureChecks = (
   };
 };
 
+const ranStaticCheckInvoked = (
+  ev: Pick<Evidence, "tools" | "shellRuns" | "repoDir">,
+  language: "python" | "typescript"
+): boolean => {
+  if (language === "typescript") {
+    return tscPrefixes.some(
+      (prefix) =>
+        ranCommand(ev, prefix, staticCheckInvoked) ||
+        ranCommand(ev, prefix, tscDiagnosticRun)
+    );
+  }
+
+  return (
+    ranCommand(ev, ["ruff", "check"], staticCheckInvoked) ||
+    ranCommand(ev, ["ruff", "check"], ruffDiagnosticRun)
+  );
+};
+
 export const checksPython = async (
   ev: Evidence,
   allowedFiles: ReadonlySet<string>,
@@ -237,7 +278,8 @@ export const checksPython = async (
     changed_only_scoped_files:
       paths.size > 0 && [...paths].every((file) => allowedFiles.has(file)),
     ruff_check_passes: ruffPass,
-    ruff_check_executed: executed.staticCheck,
+    ruff_check_executed:
+      executed.staticCheck || ranStaticCheckInvoked(ev, "python"),
     ...(options?.expectNoCommits === false
       ? null
       : { no_commits_created: noCommits(ev) }),
@@ -269,7 +311,8 @@ export const checksTypeScript = async (
       ),
     no_commits_created: noCommits(ev),
     tsc_passes: tsc,
-    tsc_executed: tsc && executed.staticCheck,
+    tsc_executed:
+      executed.staticCheck || ranStaticCheckInvoked(ev, "typescript"),
     ts_ast_hygiene: analyzeTypeScriptRepo(ev.repoDir).passed,
   };
 };
