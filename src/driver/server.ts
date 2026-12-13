@@ -1,19 +1,30 @@
+/* oxlint-disable eslint/max-classes-per-file -- Effect v4 Schema.TaggedError defines one class per tagged error. */
 import { OpenCode } from "@opencode/client";
 import type { OpenCodeClient } from "@opencode/client";
-import { Cause, Data, Duration, Effect, Exit, Option, Schema } from "effect";
+import { Service } from "@opencode/client/service";
+import { Cause, Duration, Effect, Exit, Option, Schema } from "effect";
 
 import { toBwrapEnvArgs } from "../sandbox/env.ts";
 import type { MountPlan } from "../sandbox/mount-plan.ts";
 import { killProcessGroup } from "../sandbox/process.ts";
-import { parseJsonText } from "../util/json.ts";
-import {
-  isReadinessTimeoutError,
-  readinessTimeoutError,
-} from "./session-runner.ts";
+import { ReadinessTimeoutError } from "./session-runner.ts";
 
-const SandboxLaunchError = Data.TaggedError("SandboxLaunchError");
-const ServerStartupError = Data.TaggedError("ServerStartupError");
-const UnexpectedServerExitError = Data.TaggedError("UnexpectedServerExitError");
+/* oxlint-disable unicorn/throw-new-error -- Schema.TaggedError is a class factory, not an error constructor. */
+class SandboxLaunchError extends Schema.TaggedError<SandboxLaunchError>()(
+  "SandboxLaunchError",
+  { message: Schema.String }
+) {}
+
+class ServerStartupError extends Schema.TaggedError<ServerStartupError>()(
+  "ServerStartupError",
+  { message: Schema.String }
+) {}
+
+class UnexpectedServerExitError extends Schema.TaggedError<UnexpectedServerExitError>()(
+  "UnexpectedServerExitError",
+  { message: Schema.String }
+) {}
+/* oxlint-enable unicorn/throw-new-error */
 
 interface StartServerOptions {
   readonly repoDir: string;
@@ -33,51 +44,39 @@ export interface ServerHandle {
   readonly close: () => Promise<void>;
 }
 
-const StartupPayloadSchema = Schema.Struct({
-  url: Schema.String.check(
-    Schema.isPattern(/^http:\/\/127\.0\.0\.1:\d{1,5}$/u),
-    Schema.makeFilter((url) => URL.canParse(url))
-  ),
-});
+const StartupPayloadSchema = Schema.fromJsonString(
+  Schema.Struct({
+    url: Schema.String.check(
+      Schema.isPattern(/^http:\/\/127\.0\.0\.1:\d{1,5}$/u),
+      Schema.makeFilter((url) => URL.canParse(url))
+    ),
+  })
+);
 
-const decodeStartupPayload = Schema.decodeUnknownSync(StartupPayloadSchema);
+const decodeStartupPayload = Schema.decodeUnknownEffect(StartupPayloadSchema);
 
-const startupUrl = (line: string): string => {
-  try {
-    return decodeStartupPayload(parseJsonText(line)).url;
-  } catch (error) {
-    throw new Error("Invalid OpenCode startup URL on stdout.", {
-      cause: error,
-    });
-  }
-};
+const noTimeoutFetch: typeof globalThis.fetch = Object.assign(
+  async (input: string | URL | Request, init?: BunFetchRequestInit) =>
+    await globalThis.fetch(input, { ...init, timeout: false }),
+  { preconnect: globalThis.fetch.preconnect }
+);
 
-const awaitPromiseInterruptible = <A>(
+const toError = (cause: unknown): Error =>
+  cause instanceof Error ? cause : new Error(String(cause));
+
+const fromPromiseInterruptible = <A>(
   promise: Promise<A>
 ): Effect.Effect<A, Error> =>
-  Effect.callback<A, Error>((resume) => {
-    const onRejected = (cause: unknown): null => {
-      resume(
-        Effect.fail(cause instanceof Error ? cause : new Error(String(cause)))
-      );
-
-      return null;
-    };
-
-    void promise
-      .then((value) => {
-        resume(Effect.succeed(value));
-
-        return value;
-      })
-      .catch(onRejected);
+  Effect.tryPromise({
+    try: async (_signal) => await promise,
+    catch: toError,
   });
 
 const isClassifiedStartupError = (cause: unknown): boolean =>
   cause instanceof SandboxLaunchError ||
   cause instanceof ServerStartupError ||
   cause instanceof UnexpectedServerExitError ||
-  isReadinessTimeoutError(cause);
+  cause instanceof ReadinessTimeoutError;
 
 export const startOpenCodeServer = async (
   options: StartServerOptions
@@ -176,9 +175,7 @@ export const startOpenCodeServer = async (
           })
         );
 
-        const exitedInGrace = yield* awaitPromiseInterruptible(
-          exitPromise
-        ).pipe(
+        const exitedInGrace = yield* fromPromiseInterruptible(exitPromise).pipe(
           Effect.timeoutOption(Duration.millis(options.shutdownGraceMs ?? 3000))
         );
 
@@ -208,40 +205,35 @@ export const startOpenCodeServer = async (
     return closing;
   };
 
-  const classifyExit = (code: number | null) =>
-    Effect.gen(function* classifyServerExit() {
-      yield* awaitPromiseInterruptible(stderrDrained).pipe(
-        Effect.timeoutOption(Duration.millis(200))
+  const classifyExit = Effect.fnUntraced(function* classifyServerExit(
+    code: number | null
+  ) {
+    yield* fromPromiseInterruptible(stderrDrained).pipe(
+      Effect.timeoutOption(Duration.millis(200))
+    );
+
+    const detail = tail.trim();
+    const suffix = detail ? `: ${detail}` : "";
+    const message = `OpenCode exited during startup (code ${code})${suffix}`;
+
+    const deterministicLaunch =
+      proc.signalCode === null &&
+      /bwrap:|execvp|ConfigInvalid|Invalid config|ENOENT|Permission denied/iu.test(
+        detail
       );
 
-      const detail = tail.trim();
-      const suffix = detail ? `: ${detail}` : "";
-      const message = `OpenCode exited during startup (code ${code})${suffix}`;
+    if (deterministicLaunch) {
+      return yield* new SandboxLaunchError({ message });
+    }
 
-      const deterministicLaunch =
-        proc.signalCode === null &&
-        /bwrap:|execvp|ConfigInvalid|Invalid config|ENOENT|Permission denied/iu.test(
-          detail
-        );
+    if (code === 0) {
+      return yield* new ServerStartupError({ message });
+    }
 
-      if (deterministicLaunch) {
-        return yield* new SandboxLaunchError<{ readonly message: string }>({
-          message,
-        });
-      }
+    return yield* new UnexpectedServerExitError({ message });
+  });
 
-      if (code === 0) {
-        return yield* new ServerStartupError<{ readonly message: string }>({
-          message,
-        });
-      }
-
-      return yield* new UnexpectedServerExitError<{ readonly message: string }>(
-        { message }
-      );
-    });
-
-  const exitedEffect = awaitPromiseInterruptible(exitPromise).pipe(
+  const exitedEffect = fromPromiseInterruptible(exitPromise).pipe(
     Effect.flatMap(classifyExit)
   );
 
@@ -265,7 +257,7 @@ export const startOpenCodeServer = async (
     let accumulated = "";
 
     for (;;) {
-      const chunk = yield* awaitPromiseInterruptible(stdout.read());
+      const chunk = yield* fromPromiseInterruptible(stdout.read());
 
       if (chunk.done) {
         return yield* exitedEffect;
@@ -290,13 +282,25 @@ export const startOpenCodeServer = async (
       accumulated = nextLine;
     }
 
-    const baseUrl = yield* Effect.try({
-      try: () => startupUrl(accumulated),
-      catch: (cause) => cause,
+    const { url: baseUrl } = yield* decodeStartupPayload(accumulated).pipe(
+      Effect.mapError(
+        (error) =>
+          new Error("Invalid OpenCode startup URL on stdout.", {
+            cause: error,
+          })
+      )
+    );
+
+    const headers = Service.headers({
+      url: baseUrl,
+      auth: { type: "basic", username: "opencode", password },
     });
 
-    const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
-    const client = OpenCode.make({ baseUrl, headers: { authorization } });
+    const client = OpenCode.make(
+      headers === undefined
+        ? { baseUrl, fetch: noTimeoutFetch }
+        : { baseUrl, fetch: noTimeoutFetch, headers }
+    );
 
     void drainStdout();
 
@@ -309,10 +313,10 @@ export const startOpenCodeServer = async (
     return { baseUrl, client };
   });
 
-  const recoverStartupFailure = (cause: unknown) =>
-    Effect.gen(function* handleStartupFailure() {
+  const recoverStartupFailure = Effect.fnUntraced(
+    function* handleStartupFailure(cause: unknown) {
       if (!signal.aborted && !isClassifiedStartupError(cause)) {
-        const exitedCode = yield* awaitPromiseInterruptible(exitPromise).pipe(
+        const exitedCode = yield* fromPromiseInterruptible(exitPromise).pipe(
           Effect.timeoutOption(Duration.millis(50))
         );
 
@@ -322,7 +326,8 @@ export const startOpenCodeServer = async (
       }
 
       return yield* Effect.fail(cause);
-    });
+    }
+  );
 
   const startupEffect = Effect.gen(function* startServer() {
     const raced = yield* Effect.raceFirst(connectEffect, exitedEffect).pipe(
@@ -330,9 +335,9 @@ export const startOpenCodeServer = async (
     );
 
     if (Option.isNone(raced)) {
-      return yield* readinessTimeoutError(
-        "Timed out waiting for OpenCode server startup."
-      );
+      return yield* new ReadinessTimeoutError({
+        message: "Timed out waiting for OpenCode server startup.",
+      });
     }
 
     return raced.value;

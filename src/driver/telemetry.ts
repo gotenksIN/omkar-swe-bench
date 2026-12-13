@@ -1,10 +1,8 @@
 import type {
   SessionMessageAssistant,
   SessionMessageInfo,
-  SessionMessageAssistantTool,
 } from "@opencode/client";
 
-import { isFiniteNumber } from "../util/json.ts";
 import type { SessionRunResult } from "./session-runner.ts";
 
 interface SubagentTokenTotals {
@@ -37,23 +35,6 @@ export interface TrialTelemetry extends SubagentTokenTotals {
   readonly retries: number;
 }
 
-const toolStart = (part: SessionMessageAssistantTool): number | undefined => {
-  // The 2.3.2 REST type puts the run timestamp on the part.
-  if ("time" in part.state) {
-    const time = new Object(part.state.time);
-
-    if (
-      time === part.state.time &&
-      "start" in time &&
-      isFiniteNumber(time.start)
-    ) {
-      return time.start;
-    }
-  }
-
-  return part.time?.ran;
-};
-
 const visibleStart = (
   message: SessionMessageAssistant,
   sseVisible: number | undefined
@@ -71,7 +52,7 @@ const visibleStart = (
     } else {
       visible =
         part.type === "tool"
-          ? (toolStart(part) ?? part.time?.created ?? gate)
+          ? (part.time?.ran ?? part.time?.created ?? gate)
           : (sseVisible ?? gate);
       break;
     }

@@ -120,8 +120,7 @@ test("calculates root latencies, aggregate usage and throughput, and retry cost"
 
   const childTool = {
     ...toolError,
-    time: { created: 2100, ran: 2200 },
-    state: { ...toolError.state, time: { start: 2500 } },
+    time: { created: 2100, ran: 2500 },
   };
 
   const child: SessionMessageInfo[] = [
