@@ -3,6 +3,10 @@ import antiSlop from "ultracite/oxlint/anti-slop";
 import core from "ultracite/oxlint/core";
 
 export default defineConfig({
+  options: {
+    typeAware: true,
+    reportUnusedDisableDirectives: "error",
+  },
   env: {
     ...core.env,
     node: true,
@@ -31,8 +35,6 @@ export default defineConfig({
     "results/**",
   ],
   rules: {
-    "oxc/no-accumulating-spread": "error",
-    "anti-slop/no-runtime-typeof": "error",
     "repo/no-unknown-property-types": "error",
     "repo/no-direct-process-env-mutation": "error",
   },

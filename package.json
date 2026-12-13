@@ -8,9 +8,9 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --type-aware .",
+    "lint": "oxlint .",
     "format": "oxfmt --write .",
-    "check": "oxlint --type-aware . && oxfmt --check . && knip",
+    "check": "oxlint . && oxfmt --check . && knip",
     "test": "bun test --parallel"
   },
   "dependencies": {

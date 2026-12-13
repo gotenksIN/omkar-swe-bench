@@ -18,6 +18,16 @@
  *   elementTypes?: AstNode[];
  *   typeArguments?: { params?: AstNode[] };
  *   typeParameters?: { params?: AstNode[] };
+ *   typeParameter?: AstNode;
+ *   constraint?: AstNode;
+ *   default?: AstNode;
+ *   nameType?: AstNode;
+ *   params?: AstNode[];
+ *   returnType?: AstNode;
+ *   checkType?: AstNode;
+ *   extendsType?: AstNode;
+ *   trueType?: AstNode;
+ *   falseType?: AstNode;
  *   objectType?: AstNode;
  *   indexType?: AstNode;
  *   types?: AstNode[];
@@ -47,6 +57,63 @@ const isCauseProperty = (node) => {
   return false;
 };
 
+const SINGLE_ANNOTATION_TYPES = new Set([
+  "TSParenthesizedType",
+  "TSTypeOperator",
+  "TSOptionalType",
+  "TSRestType",
+  "TSTypeAnnotation",
+]);
+
+/** @param {AstNode} typeNode @returns {boolean} */
+const functionTypeContainsUnknown = (typeNode) => {
+  const paramHasUnknown =
+    Array.isArray(typeNode.params) &&
+    typeNode.params.some(
+      (param) =>
+        containsUnknown(param.typeAnnotation) ||
+        containsUnknown(param.left?.typeAnnotation) ||
+        containsUnknown(param.argument?.typeAnnotation)
+    );
+
+  const typeParamHasUnknown =
+    Array.isArray(typeNode.typeParameters?.params) &&
+    typeNode.typeParameters.params.some(
+      (param) =>
+        containsUnknown(param.constraint) || containsUnknown(param.default)
+    );
+
+  return (
+    paramHasUnknown ||
+    typeParamHasUnknown ||
+    containsUnknown(typeNode.returnType)
+  );
+};
+
+/** @param {AstNode} typeNode @returns {boolean} */
+const conditionalOrMappedContainsUnknown = (typeNode) => {
+  if (typeNode.type === "TSConditionalType") {
+    return (
+      containsUnknown(typeNode.checkType) ||
+      containsUnknown(typeNode.extendsType) ||
+      containsUnknown(typeNode.trueType) ||
+      containsUnknown(typeNode.falseType)
+    );
+  }
+
+  return (
+    containsUnknown(typeNode.typeAnnotation) ||
+    containsUnknown(typeNode.nameType) ||
+    containsUnknown(typeNode.constraint) ||
+    containsUnknown(typeNode.typeParameter?.constraint) ||
+    containsUnknown(typeNode.typeParameter?.default)
+  );
+};
+
+/** @param {AstNode[] | undefined} nodes @returns {boolean} */
+const someContainsUnknown = (nodes) =>
+  Array.isArray(nodes) && nodes.some((member) => containsUnknown(member));
+
 /** @param {AstNode | undefined} typeNode @returns {boolean} */
 const containsUnknown = (typeNode) => {
   if (!typeNode) {
@@ -57,32 +124,38 @@ const containsUnknown = (typeNode) => {
     return true;
   }
 
-  if (
-    typeNode.type === "TSParenthesizedType" ||
-    typeNode.type === "TSTypeOperator" ||
-    typeNode.type === "TSOptionalType" ||
-    typeNode.type === "TSRestType"
-  ) {
+  if (SINGLE_ANNOTATION_TYPES.has(typeNode.type)) {
     return containsUnknown(typeNode.typeAnnotation);
   }
 
-  if (typeNode.type === "TSArrayType") {
+  if (
+    typeNode.type === "TSArrayType" ||
+    typeNode.type === "TSNamedTupleMember"
+  ) {
     return containsUnknown(typeNode.elementType);
   }
 
   if (typeNode.type === "TSTupleType") {
-    return (
-      Array.isArray(typeNode.elementTypes) &&
-      typeNode.elementTypes.some((member) => containsUnknown(member))
-    );
+    return someContainsUnknown(typeNode.elementTypes);
+  }
+
+  if (
+    typeNode.type === "TSFunctionType" ||
+    typeNode.type === "TSConstructorType"
+  ) {
+    return functionTypeContainsUnknown(typeNode);
+  }
+
+  if (
+    typeNode.type === "TSConditionalType" ||
+    typeNode.type === "TSMappedType"
+  ) {
+    return conditionalOrMappedContainsUnknown(typeNode);
   }
 
   if (typeNode.type === "TSTypeReference") {
-    const params =
-      typeNode.typeArguments?.params ?? typeNode.typeParameters?.params;
-
-    return (
-      Array.isArray(params) && params.some((param) => containsUnknown(param))
+    return someContainsUnknown(
+      typeNode.typeArguments?.params ?? typeNode.typeParameters?.params
     );
   }
 
@@ -97,10 +170,7 @@ const containsUnknown = (typeNode) => {
     typeNode.type === "TSUnionType" ||
     typeNode.type === "TSIntersectionType"
   ) {
-    return (
-      Array.isArray(typeNode.types) &&
-      typeNode.types.some((member) => containsUnknown(member))
-    );
+    return someContainsUnknown(typeNode.types);
   }
 
   return false;
@@ -144,13 +214,32 @@ const isDirectTestCallback = (fnNode) => {
 };
 
 /** @param {AstNode | undefined | null} node @returns {boolean} */
+const isProcessObject = (node) => {
+  if (!node) {
+    return false;
+  }
+
+  if (node.type === "Identifier") {
+    return node.name === "process";
+  }
+
+  return (
+    node.type === "MemberExpression" &&
+    node.computed !== true &&
+    node.object?.type === "Identifier" &&
+    node.object.name === "globalThis" &&
+    node.property?.type === "Identifier" &&
+    node.property.name === "process"
+  );
+};
+
+/** @param {AstNode | undefined | null} node @returns {boolean} */
 const isProcessEnv = (node) =>
   Boolean(
     node &&
     node.type === "MemberExpression" &&
     node.computed !== true &&
-    node.object?.type === "Identifier" &&
-    node.object.name === "process" &&
+    isProcessObject(node.object) &&
     node.property?.type === "Identifier" &&
     node.property.name === "env"
   );
@@ -299,6 +388,15 @@ export default {
         /** @param {AstNode} node Unary expression node. */
         UnaryExpression: (node) => {
           if (node.operator === "delete" && isProcessEnvMember(node.argument)) {
+            context.report({
+              node,
+              messageId: "noDirectEnvMutation",
+            });
+          }
+        },
+        /** @param {AstNode} node Update expression node. */
+        UpdateExpression: (node) => {
+          if (isProcessEnvMember(node.argument)) {
             context.report({
               node,
               messageId: "noDirectEnvMutation",
