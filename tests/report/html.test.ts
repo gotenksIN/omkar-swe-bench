@@ -42,11 +42,16 @@ test("renders self-contained HTML dashboard and detailed LSAS Markdown report", 
   expect(html).toContain("GPT-6.2 Astra (medium)");
   expect(html).toContain("100.0");
   expect(html).toContain("$0.58");
+  expect(html).not.toContain("19 trials");
+  expect(html).not.toContain("LSAS");
+  expect(html).not.toContain("ZSDR");
   expect(html).not.toMatch(/\b(?:src|href)=["']https?:\/\//iu);
 
   expect(md).toContain("## Combined Autonomous Coder Index (Phases 1 + 3)");
   expect(md).toContain("Claude Opus 5.5 (medium)");
   expect(md).toContain("GPT-6.2 Astra (medium)");
+  expect(md).not.toContain("LSAS");
+  expect(md).not.toContain("ZSDR");
   expect(md).toMatch(/!\[[^\]]+\]\(charts\/coder-cost-pareto\.svg\)/u);
   expect(md).toMatch(/!\[[^\]]+\]\(charts\/pair-synergy-matrix\.svg\)/u);
   expect(md).toContain("report.html");

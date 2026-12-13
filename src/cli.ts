@@ -800,7 +800,7 @@ const reportCommand = Command.make(
     pruneMinDelta: scalarFlag(
       Flag.Finite("prune-min-delta").pipe(
         Flag.withDescription(
-          "Minimum median LSAS gain required to keep a larger ablation arm (default: 2.0)"
+          "Minimum paired mean ΔQ gain required to keep a larger ablation arm (default: 2.0)"
         )
       ),
       2
@@ -812,7 +812,14 @@ const reportCommand = Command.make(
     yield* Effect.try({
       try: () => {
         const results = readInputResults(values.input);
+        const summary = summarizeBenchmark(results);
         const ablation = evaluateAblation(results, values.pruneMinDelta);
+
+        if (summary.graderErrorCount > 0) {
+          progress(
+            `WARNING: ${summary.graderErrorCount} grader_error trial(s) (${summary.infraErrorCount} total infra_error) excluded from capability means (${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated).`
+          );
+        }
 
         const ablationSection =
           ablation === null ? "" : `\n${renderAblationMarkdown(ablation)}`;
@@ -829,7 +836,6 @@ const reportCommand = Command.make(
           const chartsDir = nodePath.join(outDir, "charts");
           mkdirSync(chartsDir, { recursive: true, mode: 0o700 });
 
-          const summary = summarizeBenchmark(results);
           const charts = renderBenchmarkCharts(summary);
 
           for (const chart of charts) {

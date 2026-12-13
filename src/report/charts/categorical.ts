@@ -163,12 +163,44 @@ const matrixAccentVar = (lsas: number): string => {
 };
 
 export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
-  const coders = summary.pairCoders;
   const reviewers = summary.pairReviewers;
+  const profiles = new Set(summary.pairMatrix.map((cell) => cell.agentProfile));
+  const multiProfile = profiles.size > 1;
+
+  const coderOrder = new Map(
+    summary.pairCoders.map((coder, index) => [coder, index])
+  );
+
+  const rowKeyMap = new Map<
+    string,
+    { readonly coder: string; readonly agentProfile: string }
+  >();
+
+  for (const cell of summary.pairMatrix) {
+    const key = `${cell.coderModel}\0${cell.agentProfile}`;
+
+    if (!rowKeyMap.has(key)) {
+      rowKeyMap.set(key, {
+        coder: cell.coderModel,
+        agentProfile: cell.agentProfile,
+      });
+    }
+  }
+
+  const coderRows = [...rowKeyMap.values()].toSorted((left, right) => {
+    const leftIdx = coderOrder.get(left.coder) ?? Number.MAX_SAFE_INTEGER;
+    const rightIdx = coderOrder.get(right.coder) ?? Number.MAX_SAFE_INTEGER;
+
+    return (
+      leftIdx - rightIdx ||
+      left.coder.localeCompare(right.coder) ||
+      left.agentProfile.localeCompare(right.agentProfile)
+    );
+  });
 
   const cellMap = new Map(
     summary.pairMatrix.map((cell) => [
-      `${cell.coderModel}\0${cell.reviewerModel}`,
+      `${cell.coderModel}\0${cell.agentProfile}\0${cell.reviewerModel}`,
       cell,
     ])
   );
@@ -183,14 +215,14 @@ export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
   );
 
   const top = 116;
-  const height = top + coders.length * rowH + 62;
+  const height = top + coderRows.length * rowH + 62;
 
   const parts: string[] = [
     svgHeader(
       width,
       height,
       "Phase 3 Coder × Reviewer Synergy Matrix",
-      "Status dot = Pair LSAS tier · Pair LSAS, strict Pass@1, cost, and median wall time per pairing"
+      "Status dot = Pair Q tier · Pair System Q, Pass@1, synergy delta, mean attempt cost/task, and PAR-1 wall time per pairing"
     ),
   ];
 
@@ -208,18 +240,24 @@ export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
     );
   }
 
-  for (let row = 0; row < coders.length; row += 1) {
-    const coder = coders[row];
+  for (let row = 0; row < coderRows.length; row += 1) {
+    const entry = coderRows[row];
 
-    if (coder === undefined) {
+    if (entry === undefined) {
       continue;
     }
 
+    const { coder, agentProfile } = entry;
     const y = top + row * rowH;
     const coderProvider = coder.split("/")[0] ?? "other";
+
+    const rowLabel = multiProfile
+      ? `${displayModelLabel(coder)} [${agentProfile}]`
+      : displayModelLabel(coder);
+
     parts.push(
       renderLabIcon(coderProvider, 32, y + 25, 13),
-      `<text x="52" y="${y + 36}" fill="var(--c-text)" font-family="${FONT_SANS}" font-size="12.5" font-weight="500">${esc(displayModelLabel(coder))}</text>`
+      `<text x="52" y="${y + 36}" fill="var(--c-text)" font-family="${FONT_SANS}" font-size="12.5" font-weight="500">${esc(rowLabel)}</text>`
     );
 
     for (let col = 0; col < reviewers.length; col += 1) {
@@ -229,7 +267,7 @@ export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
         continue;
       }
 
-      const cell = cellMap.get(`${coder}\0${reviewer}`);
+      const cell = cellMap.get(`${coder}\0${agentProfile}\0${reviewer}`);
       const x = colStart + col * colW;
 
       if (cell === undefined) {
@@ -247,20 +285,20 @@ export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
           ? ""
           : ` | Synergy ${cell.synergyDelta >= 0 ? "+" : ""}${(100 * cell.synergyDelta).toFixed(1)}pp`;
 
-      const tip = `${displayModelLabel(coder)} → ${displayModelLabel(reviewer)} | Pair Q ${cell.pairSystemQ.toFixed(1)} | Pass@1 ${cell.resolvedCount}/${cell.evaluatedTrials}${synergyStr} | Cost $${cell.totalCostUsd.toFixed(2)} | Med wall ${cell.medianWallS.toFixed(1)}s`;
+      const tip = `${displayModelLabel(coder)} → ${displayModelLabel(reviewer)} | Pair Q ${cell.pairSystemQ.toFixed(1)} | Pass@1 ${cell.resolvedCount}/${cell.evaluatedTrials}${synergyStr} | Mean attempt $${cell.meanAttemptCostUsd.toFixed(3)}/task | PAR-1 ${cell.par1WallS.toFixed(1)}s`;
       parts.push(
         `<g class="chart-point" data-tip="${esc(tip)}">`,
         `<rect x="${x + 6}" y="${y + 6}" width="${colW - 12}" height="${rowH - 12}" rx="8" fill="var(--c-muted-bg)" stroke="var(--c-border)" stroke-width="1"/>`,
         `<circle cx="${x + 20}" cy="${y + 24}" r="4" fill="${accent}"/>`,
         `<text x="${(x + colW / 2 + 6).toFixed(1)}" y="${y + 28}" text-anchor="middle" fill="var(--c-text)" font-family="${FONT_MONO}" font-size="13" font-weight="600">Q ${cell.pairSystemQ.toFixed(1)} · ${cell.resolvedCount}/${cell.evaluatedTrials}</text>`,
-        `<text x="${(x + colW / 2 + 6).toFixed(1)}" y="${y + 46}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_MONO}" font-size="11.5">$${cell.totalCostUsd.toFixed(2)} · med ${cell.medianWallS.toFixed(1)}s</text>`,
+        `<text x="${(x + colW / 2 + 6).toFixed(1)}" y="${y + 46}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_MONO}" font-size="11.5">$${cell.meanAttemptCostUsd.toFixed(3)}/t · PAR-1 ${cell.par1WallS.toFixed(0)}s</text>`,
         "</g>"
       );
     }
   }
 
   // Footer totals per reviewer.
-  const dividerY = top + coders.length * rowH + 10;
+  const dividerY = top + coderRows.length * rowH + 10;
   const footerY = dividerY + 26;
   parts.push(
     `<line x1="${colStart + 6}" y1="${dividerY}" x2="${width - 34}" y2="${dividerY}" stroke="var(--c-border)" stroke-width="1"/>`,
@@ -304,7 +342,7 @@ interface HeatmapPanel {
     {
       readonly tier: FailureTier;
       readonly wallS: number;
-      readonly lsas: number;
+      readonly quality: number;
       readonly passed: boolean;
     }
   >;
@@ -348,7 +386,7 @@ const buildHeatmapPanels = (
       {
         readonly tier: FailureTier;
         readonly wallS: number;
-        readonly lsas: number;
+        readonly quality: number;
         readonly passed: boolean;
       }
     >();
@@ -357,7 +395,7 @@ const buildHeatmapPanels = (
       lookup.set(`${cell.taskId}\0${cell.modelLabel}`, {
         tier: cell.tier,
         wallS: cell.wallS,
-        lsas: cell.quality,
+        quality: cell.quality,
         passed: cell.resolved,
       });
     }
@@ -466,7 +504,7 @@ export const renderTaskHeatmap = (summary: BenchmarkSummary): string => {
         }
 
         const tierColors = TIER_BY_KEY[outcome.tier];
-        const tip = `${taskId} | ${displayModelLabel(model)} | ${outcome.tier.replaceAll("_", " ")} | LSAS ${outcome.lsas.toFixed(1)} | ${outcome.wallS.toFixed(1)}s`;
+        const tip = `${taskId} | ${displayModelLabel(model)} | ${outcome.tier.replaceAll("_", " ")} | Q ${outcome.quality.toFixed(1)} | ${outcome.wallS.toFixed(1)}s`;
         parts.push(
           `<g class="chart-point" data-tip="${esc(tip)}">`,
           `<rect x="${cx + 1.5}" y="${y + 1.5}" width="${colW - 3}" height="${rowH - 3}" rx="4" fill="${tierColors.fillVar}"/>`
@@ -524,13 +562,13 @@ export const renderOverheadAndDiff = (summary: BenchmarkSummary): string => {
       width,
       height,
       "Inference Overhead & Diff Discipline (Coders)",
-      "Left: Active throughput (tok/s, shaded reasoning share, cold TTFT) · Right: Passing diff size vs. task median"
+      "Left: Active throughput (tok/s, shaded reasoning share, cold TTFT) · Right: Resolved production-only diff LOC vs. task median"
     ),
   ];
 
   parts.push(
     `<text x="${leftBarStart}" y="96" fill="var(--c-text)" font-family="${FONT_SANS}" font-size="12.5" font-weight="600">Throughput (tok/s) &amp; Reasoning Share</text>`,
-    `<text x="${rightBarStart}" y="96" fill="var(--c-text)" font-family="${FONT_SANS}" font-size="12.5" font-weight="600">Diff Size vs. Median</text>`
+    `<text x="${rightBarStart}" y="96" fill="var(--c-text)" font-family="${FONT_SANS}" font-size="12.5" font-weight="600">Prod Diff LOC vs. Median</text>`
   );
 
   // 1.0x reference line on right panel.

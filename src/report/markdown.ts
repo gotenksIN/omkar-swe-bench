@@ -85,6 +85,13 @@ export const renderMarkdownReport = (
   const lines = ["# OmkarSWE bench", ""];
   const summary = summarizeBenchmark(results);
 
+  if (summary.infraErrorCount > 0) {
+    lines.push(
+      `> **Coverage notice:** Excluded **${summary.infraErrorCount}** \`infra_error\` trial(s) (**${summary.graderErrorCount}** \`grader_error\`) from capability means (${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated).`,
+      ""
+    );
+  }
+
   const summaryRowsByRole: Readonly<
     Record<(typeof roles)[number], readonly ModelRoleSummary[]>
   > = {
@@ -221,7 +228,7 @@ const compactRoleTableLines = (
   if (isReviewer) {
     const lines = [
       ...tableHeader(
-        ["Rank", "Model", "LSAS", "Recall", "Alarms", "Cost"],
+        ["Rank", "Model", "Q_rev", "Micro-Recall", "Alarms", "Cost/task"],
         ["right", "left", "right", "right", "right", "right"]
       ),
     ];
@@ -239,7 +246,7 @@ const compactRoleTableLines = (
           row.quality.toFixed(1),
           row.defectRecall === null ? "—" : formatPct(row.defectRecall, 0),
           alarms,
-          formatUsd(row.totalAttemptCostUsd, 2),
+          formatUsd(row.meanAttemptCostUsd, 3),
         ])
       );
     }
@@ -251,7 +258,7 @@ const compactRoleTableLines = (
 
   const lines = [
     ...tableHeader(
-      ["Rank", "Model", "Q", "Pass@1", "Cost · Wall"],
+      ["Rank", "Model", "Q", "Pass@1", "Cost/task · PAR-1"],
       ["right", "left", "right", "right", "right"]
     ),
   ];
@@ -263,7 +270,7 @@ const compactRoleTableLines = (
         displayModelLabel(row.label),
         row.quality.toFixed(1),
         `${row.resolvedCount}/${row.evaluatedTrials} (${formatPct(row.passAt1, 0)})`,
-        `${formatUsd(row.totalAttemptCostUsd, 2)} · ${formatNumber(row.par1WallS, 0, "s")}`,
+        `${formatUsd(row.meanAttemptCostUsd, 3)} · ${formatNumber(row.par1WallS, 0, "s")}`,
       ])
     );
   }
@@ -281,14 +288,15 @@ const fullRoleTableLines = (
     ? [
         "Rank",
         "Model",
-        "LSAS",
+        "Q_rev",
         "Pass@1",
-        "Passed",
-        "Defect recall",
+        "Resolved",
+        "Micro-recall",
+        "Precision",
         "P0–P2 FPs",
         "P3 nits",
-        "Suite cost",
-        "Med wall",
+        "Cost/task",
+        "PAR-1 wall",
         "Cold TTFT",
         "Active tok/s",
         "Reasoning %",
@@ -296,34 +304,21 @@ const fullRoleTableLines = (
     : [
         "Rank",
         "Model",
-        "LSAS",
-        "ZSDR",
+        "Q",
         "Pass@1",
-        "Passed",
-        "Mean check",
-        "Diff ratio",
-        "Suite cost",
-        "Med wall",
+        "Resolved",
+        "95% CI ±",
+        "Prod diff ratio",
+        "Cost/task",
+        "PAR-1 wall",
         "Cold TTFT",
         "Active tok/s",
         "Reasoning %",
       ];
 
-  const alignments: Alignment[] = [
-    "right",
-    "left",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-    "right",
-  ];
+  const alignments: Alignment[] = header.map((_, idx) =>
+    idx === 1 ? "left" : "right"
+  );
 
   const lines = [...tableHeader(header, alignments)];
 
@@ -373,29 +368,33 @@ const fullRoleTableLines = (
 const highlightRows = (summary: BenchmarkSummary): string[] => {
   const items: string[][] = [];
 
-  if (summary.combinedCoderRows.length > 0) {
-    const [topCoder] = summary.combinedCoderRows;
+  const evaluatedCombined = summary.combinedCoderRows.filter(
+    (row) => row.evaluatedTrials > 0
+  );
+
+  if (evaluatedCombined.length > 0) {
+    const [topCoder] = evaluatedCombined;
 
     if (topCoder !== undefined) {
       items.push([
         "Best Overall Coder",
         displayModelLabel(topCoder.model),
         `ACI ${topCoder.aci.toFixed(1)}`,
-        `$${topCoder.totalCostUsd.toFixed(2)} · ${formatMinutes(topCoder.totalWallS)}`,
+        `$${topCoder.meanAttemptCostUsd.toFixed(3)}/task · PAR-1 ${formatMinutes(topCoder.par1WallS)}`,
       ]);
     }
 
     const costFrontier = computeParetoFrontier(
-      summary.combinedCoderRows.map((row) => ({
+      evaluatedCombined.map((row) => ({
         id: row.model,
         row,
-        x: row.totalCostUsd,
+        x: row.meanAttemptCostUsd,
         y: row.aci,
       }))
     );
 
     const bestValue = costFrontier.find(
-      (entry) => entry.row.model !== topCoder?.model && entry.row.aci >= 90
+      (entry) => entry.row.model !== topCoder?.model
     );
 
     if (bestValue !== undefined) {
@@ -403,15 +402,15 @@ const highlightRows = (summary: BenchmarkSummary): string[] => {
         "Best Value Coder",
         displayModelLabel(bestValue.row.model),
         `ACI ${bestValue.row.aci.toFixed(1)}`,
-        `$${bestValue.row.totalCostUsd.toFixed(2)} · ${formatMinutes(bestValue.row.totalWallS)}`,
+        `$${bestValue.row.meanAttemptCostUsd.toFixed(3)}/task · PAR-1 ${formatMinutes(bestValue.row.par1WallS)}`,
       ]);
     }
 
     const speedFrontier = computeParetoFrontier(
-      summary.combinedCoderRows.map((row) => ({
+      evaluatedCombined.map((row) => ({
         id: row.model,
         row,
-        x: row.totalWallS,
+        x: row.par1WallS,
         y: row.aci,
       }))
     );
@@ -419,8 +418,7 @@ const highlightRows = (summary: BenchmarkSummary): string[] => {
     const fastest = speedFrontier.find(
       (entry) =>
         entry.row.model !== topCoder?.model &&
-        entry.row.model !== bestValue?.row.model &&
-        entry.row.aci >= 90
+        entry.row.model !== bestValue?.row.model
     );
 
     if (fastest !== undefined) {
@@ -428,19 +426,21 @@ const highlightRows = (summary: BenchmarkSummary): string[] => {
         "Fastest Pareto Coder",
         displayModelLabel(fastest.row.model),
         `ACI ${fastest.row.aci.toFixed(1)}`,
-        `${formatMinutes(fastest.row.totalWallS)} · $${fastest.row.totalCostUsd.toFixed(2)}`,
+        `PAR-1 ${formatMinutes(fastest.row.par1WallS)} · $${fastest.row.meanAttemptCostUsd.toFixed(3)}/task`,
       ]);
     }
   }
 
-  const [topReviewer] = summary.reviewerRows;
+  const topReviewer = summary.reviewerRows.find(
+    (row) => row.evaluatedTrials > 0
+  );
 
   if (topReviewer !== undefined) {
     items.push([
       "Top Code Reviewer",
       displayModelLabel(topReviewer.model),
-      `Q ${topReviewer.quality.toFixed(1)}`,
-      `$${topReviewer.totalAttemptCostUsd.toFixed(2)} · med ${topReviewer.medianWallS.toFixed(0)}s`,
+      `Q_rev ${topReviewer.quality.toFixed(1)}`,
+      `$${topReviewer.meanAttemptCostUsd.toFixed(3)}/task · PAR-1 ${topReviewer.par1WallS.toFixed(0)}s`,
     ]);
   }
 
@@ -482,26 +482,36 @@ export const renderDetailedReport = (
       : summary.totalResolved / summary.evaluatedTrials
   );
 
+  const coverageWarning =
+    summary.infraErrorCount > 0
+      ? [
+          `> **Coverage notice:** Excluded **${summary.infraErrorCount}** \`infra_error\` trial(s) (**${summary.graderErrorCount}** \`grader_error\`) from capability means (${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated).`,
+          "",
+        ]
+      : [];
+
   const lines: string[] = [
     "# OmkarSWE bench — Evaluation Report",
     "",
     `**${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated trials** · **${summary.totalResolved}/${summary.evaluatedTrials}** Pass@1 (${passPct}) · **$${summary.totalAttemptCostUsd.toFixed(2)}** attempt API cost`,
     "",
+    ...coverageWarning,
     "Open [`report.html`](report.html) for interactive hover tooltips and phase tabs, or read [`craft.md`](craft.md) for host-side code craft metrics.",
     "",
     ...highlightRows(summary),
-    ...detailsBlock("Scoring methodology (LSAS, ZSDR, ACI)", [
-      "- **LSAS (Low-Steering Autonomy Score, 0–100):** Zeroes timeouts, crashes, and partial runs. Caps broken deliverables or scope violations at `<= 25`. Passing deliverables start at `100` minus `-35` per static/test hygiene miss, `-20` per skipped verification check, `-8` per self-healed in-session friction item (such as a commit-guard rejection recovered autonomously), and `-2` per root tool error (capped at `-8`). For code reviewers, LSAS starts at `100 × recall` (`100` on clean diffs) minus `-30` per blocking `P0–P2` false alarm and `-15` per `P3` nitpick. A missing clean-diff or scope-request verdict with no false alarms scores `15`.",
-      "- **ZSDR (Zero-Steering Deliverable Rate):** Share of trials needing zero human intervention after the session ends.",
-      "- **ACI (Autonomous Coder Index):** `0.6 × Solo LSAS + 0.4 × Pair LSAS` across all solo and pair coder trials (Phases 1 and 3).",
-      "- **Cost and Wall Time:** Reported on orthogonal Pareto axes rather than blended into capability scores.",
+    ...detailsBlock("Scoring methodology (Resolved, Q, ACI, Q_rev)", [
+      "- **Resolved (`Pass@1` / `Pass@k` / `Pass^k`):** Orthogonal binary deliverable gate requiring all Tier A outcome checks and Tier B hygiene/verification checks to pass. Self-healed Tier C in-session friction does not flip `resolved` to `false`.",
+      "- **Banded Quality Score (`Q`, 0–100):** Timeouts/crashes score `0`; broken deliverables (Tier A fail) live in `[0, 15]`; human-nudge deliverables (Tier B fail) live in `[30, 60]`; resolved deliverables live in `[75, 100]` minus per-trial friction (`P_fric`, with 1 free exploratory root tool error) and production-LOC-normalized craft (`P_craft`).",
+      "- **Task-Proportional ACI:** Equal weight per coder-evaluated task across Solo (`Q`) and Pair (`CoderCollabQ`, which excludes unstimulated `partner_fault` cells where the paired Reviewer missed `caughtEdge` or a planted trap).",
+      "- **Code Reviewer `Q_rev`:** Empty/malformed and failed bounce/exclusion verdicts score `0`. Seeded tasks use severity-weighted rational precision-recall decay (`w_P0=4, w_P1=3, w_P2=2, w_P3=1`) with micro-recall and finding precision.",
+      "- **Orthogonal Cost & PAR-1 Pareto Axes:** Cost plots mean attempt inference cost per evaluated task (excluding outer 429/5xx retries); speed plots PAR-1 timeout-penalized mean wall time per task.",
     ]),
   ];
 
   if (summary.combinedCoderRows.length > 0) {
     const compactCombined: string[] = [
       ...tableHeader(
-        ["Rank", "Coder", "ACI", "Pass@1", "Cost · Wall"],
+        ["Rank", "Coder", "ACI", "Pass@1", "Cost/task · PAR-1"],
         ["right", "left", "right", "right", "right"]
       ),
     ];
@@ -512,20 +522,18 @@ export const renderDetailedReport = (
           "Rank",
           "Coder",
           "ACI",
-          "Solo LSAS",
-          "Pair LSAS",
-          "ZSDR",
+          "Solo Q",
+          "Collab Q",
           "Pass@1",
-          "Suite cost",
-          "$/clean pass",
-          "Total wall",
+          "Cost/task",
+          "$/resolved",
+          "PAR-1 wall",
           "Active tok/s",
-          "Diff ratio",
+          "Prod diff ratio",
         ],
         [
           "right",
           "left",
-          "right",
           "right",
           "right",
           "right",
@@ -546,7 +554,7 @@ export const renderDetailedReport = (
           displayModelLabel(row.model),
           row.aci.toFixed(1),
           `${row.resolvedCount}/${row.evaluatedTrials} (${formatPct(row.passAt1, 0)})`,
-          `${formatUsd(row.totalAttemptCostUsd, 2)} · ${formatMinutes(row.par1WallS)}`,
+          `${formatUsd(row.meanAttemptCostUsd, 3)} · ${formatMinutes(row.par1WallS)}`,
         ])
       );
 
@@ -556,7 +564,7 @@ export const renderDetailedReport = (
           `\`${row.model}\``,
           row.aci.toFixed(1),
           row.solo.quality.toFixed(1),
-          row.coderCollabQ.toFixed(1),
+          formatNumber(row.coderCollabQ, 1),
           `${formatPct(row.passAt1)} (${row.resolvedCount}/${row.evaluatedTrials})`,
           formatUsd(row.meanAttemptCostUsd, 3),
           formatUsd(row.costPerResolvedUsd, 3),
@@ -576,7 +584,7 @@ export const renderDetailedReport = (
       ...embed("coder-speed-pareto"),
       ...embed("overhead-and-diff"),
       ...detailsBlock(
-        "Full coder telemetry (12 metrics, Phases 1 + 3)",
+        "Full coder telemetry (11 metrics, Phases 1 + 3)",
         fullCombined
       )
     );
@@ -631,9 +639,8 @@ export const renderDetailedReport = (
         "Role",
         "Model",
         "Tier",
-        "LSAS",
-        "Pass",
-        "Raw score",
+        "Q",
+        "Resolved",
         "Wall",
         "Cost",
         "Notes",
@@ -645,7 +652,6 @@ export const renderDetailedReport = (
         "left",
         "right",
         "center",
-        "right",
         "right",
         "right",
         "left",

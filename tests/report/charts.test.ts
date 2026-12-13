@@ -86,7 +86,14 @@ test("generates the full 8-chart SVG suite for multi-phase benchmark summaries",
     expect(chart.svg.trimEnd().endsWith("</svg>")).toBe(true);
     expect(chart.svg).toContain("<title>");
     expect(chart.svg).toContain("data-tip=");
+    expect(chart.svg).not.toContain("LSAS");
+    expect(chart.svg).not.toContain("ZSDR");
   }
+
+  const speedChart = charts.find((chart) => chart.id === "coder-speed-pareto");
+  const costChart = charts.find((chart) => chart.id === "coder-cost-pareto");
+  expect(speedChart?.svg).toContain("PAR-1 Mean Wall Time per Task");
+  expect(costChart?.svg).toContain("Mean Attempt Cost per Evaluated Task");
 });
 
 test("generates only role-relevant charts for single-phase coder runs", () => {

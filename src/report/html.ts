@@ -33,7 +33,7 @@ const renderCombinedCoderTable = (
       <td><span class="badge ${providerClass(row.provider)}"></span><span class="model-name" title="${esc(row.model)}">${esc(displayModelLabel(row.model))}</span></td>
       <td class="mono strong">${row.aci.toFixed(1)}</td>
       <td class="mono">${row.solo.quality.toFixed(1)}</td>
-      <td class="mono">${row.coderCollabQ.toFixed(1)}</td>
+      <td class="mono">${num(row.coderCollabQ, 1)}</td>
       <td class="mono">${pct(row.passAt1)} <span class="dim">(${row.resolvedCount}/${row.evaluatedTrials})</span></td>
       <td class="mono">${usd(row.totalAttemptCostUsd)}</td>
       <td class="mono">${usd(row.costPerResolvedUsd, 3)}</td>
@@ -261,10 +261,18 @@ export const renderHtmlReport = (
   charts: readonly GeneratedChart[]
 ): string => {
   const byId = new Map(charts.map((chart) => [chart.id, chart]));
-  const [topCoder] = summary.combinedCoderRows;
-  const [topSolo] = summary.coderRows;
-  const [topReviewer] = summary.reviewerRows;
-  const [topPair] = summary.pairRows;
+
+  const topCoder = summary.combinedCoderRows.find(
+    (row) => row.evaluatedTrials > 0
+  );
+
+  const topSolo = summary.coderRows.find((row) => row.evaluatedTrials > 0);
+
+  const topReviewer = summary.reviewerRows.find(
+    (row) => row.evaluatedTrials > 0
+  );
+
+  const topPair = summary.pairRows.find((row) => row.evaluatedTrials > 0);
 
   const kpis: {
     readonly label: string;
@@ -358,7 +366,8 @@ export const renderHtmlReport = (
   </nav>
 
   <section class="panel active" id="tab-overview">
-    ${summary.combinedCoderRows.length > 0 ? `<h2>Combined Autonomous Coder Index (ACI — 19 trials)</h2>${renderCombinedCoderTable(summary.combinedCoderRows)}` : ""}
+    ${summary.infraErrorCount > 0 ? `<div class="note"><div class="note-title">Coverage notice</div><p>Excluded <strong>${summary.infraErrorCount}</strong> <code>infra_error</code> trial(s) (<strong>${summary.graderErrorCount}</strong> <code>grader_error</code>) from capability means (${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated).</p></div>` : ""}
+    ${summary.combinedCoderRows.length > 0 ? `<h2>Combined Autonomous Coder Index (Task-Proportional ACI)</h2>${renderCombinedCoderTable(summary.combinedCoderRows)}` : ""}
     ${chartBlock(byId.get("coder-cost-pareto"))}
     ${chartBlock(byId.get("reviewer-calibration"))}
     ${chartBlock(byId.get("failure-taxonomy"))}
@@ -368,7 +377,7 @@ export const renderHtmlReport = (
     hasCoders
       ? `
   <section class="panel" id="tab-coders">
-    ${summary.combinedCoderRows.length > 0 ? `<h2>Combined Autonomous Coder Index (ACI = 0.6× Solo + 0.4× Pair)</h2>${renderCombinedCoderTable(summary.combinedCoderRows)}` : ""}
+    ${summary.combinedCoderRows.length > 0 ? `<h2>Combined Autonomous Coder Index (Task-Proportional ACI)</h2>${renderCombinedCoderTable(summary.combinedCoderRows)}` : ""}
     ${chartBlock(byId.get("coder-cost-pareto"))}
     ${chartBlock(byId.get("coder-speed-pareto"))}
     ${chartBlock(byId.get("overhead-and-diff"))}
@@ -409,9 +418,9 @@ export const renderHtmlReport = (
 
   <div class="note">
     <div class="note-title">Methodology</div>
-    <p><strong>LSAS (Low-Steering Autonomy Score, 0–100)</strong><br>Zeroes timeouts, crashes, and partial runs; caps broken deliverables or scope violations at ≤25; deducts 35 pts for static/test hygiene misses, 20 pts for skipped verification, and 8 pts for self-healed in-session friction (such as commit-guard rejections recovered autonomously).</p>
-    <p><strong>Code Reviewer LSAS</strong><br>Starts at 100× defect recall (100 on clean diffs), minus 30 pts per blocking P0–P2 false alarm and 15 pts per P3 nitpick.</p>
-    <p><strong>ZSDR (Zero-Steering Deliverable Rate)</strong><br>Share of trials requiring zero human intervention after the session ends. Cost and Wall Time stay on orthogonal Pareto axes.</p>
+    <p><strong>Resolved &amp; Banded Quality Score (Q, 0–100)</strong><br>Broken deliverables live in [0, 15], human-nudge deliverables in [30, 60], and resolved deliverables in [75, 100] minus per-trial friction (1 free exploratory root tool error) and production-LOC-normalized craft penalties.</p>
+    <p><strong>Task-Proportional ACI &amp; CoderCollabQ</strong><br>Equal weight per coder-evaluated task across Solo (Q) and Pair (CoderCollabQ, excluding unstimulated partner-fault cells). Pair System Q and Pair Synergy Delta are reported separately in Phase 3.</p>
+    <p><strong>Code Reviewer Q_rev &amp; Pareto Axes</strong><br>Empty/malformed and failed bounce/exclusion verdicts score 0; seeded tasks use severity-weighted rational precision-recall decay with micro-recall and finding precision. Cost (mean attempt USD/task) and speed (PAR-1 timeout-penalized wall time) stay on orthogonal Pareto axes.</p>
   </div>
 </div>
 <div id="tooltip"></div>
