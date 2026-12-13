@@ -35,6 +35,7 @@ export interface IsolatedJudgeServerOptions {
   readonly providersFile?: string;
   readonly providerConfig?: ReturnType<typeof loadProviderConfig>;
   readonly sandboxed?: boolean;
+  readonly refreshModelsCache?: boolean;
   readonly startupTimeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly startServer?: (
@@ -108,8 +109,18 @@ export const withIsolatedJudgeGenerator = async <T>(
     writeTrialConfig(judgeDir, config);
 
     const hostToolFiles = discoverHostToolFiles();
-    const { opencodeBinCacheDir } = discoverOpenCodeCaches();
-    const opencodeModelsCacheFile = await refreshOpenCodeModelsCache(signal);
+
+    const {
+      opencodeBinCacheDir,
+      opencodeModelsCacheFile: discoveredModelsCacheFile,
+    } = discoverOpenCodeCaches();
+
+    const shouldRefreshModelsCache =
+      options.refreshModelsCache ?? options.startServer === undefined;
+
+    const opencodeModelsCacheFile = shouldRefreshModelsCache
+      ? await refreshOpenCodeModelsCache(signal)
+      : discoveredModelsCacheFile;
 
     const resolvedHostToolDirs =
       hostToolFiles.length > 0 ? [nodePath.join(judgeDir, "host-bin")] : [];

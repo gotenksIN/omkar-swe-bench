@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, statSync } from "node:fs";
 import nodePath from "node:path";
 
@@ -6,6 +6,28 @@ import type { ExperimentalGenerateTextInput } from "@opencode/client";
 
 import { withIsolatedJudgeGenerator } from "../../src/driver/judge.ts";
 import { SANDBOX_REPO_DIR } from "../../src/sandbox/mount-plan.ts";
+import type { EnvSnapshot } from "../helpers/env.ts";
+import { overrideEnv } from "../helpers/env.ts";
+import {
+  createTempDir,
+  removeTempDir,
+  writeRelativeFile,
+} from "../helpers/fs.ts";
+
+let fixtureDir = "";
+let envSnapshot: EnvSnapshot | null = null;
+
+beforeEach(() => {
+  fixtureDir = createTempDir("judge-models-");
+  const modelsPath = writeRelativeFile(fixtureDir, "models.json", "{}");
+  envSnapshot = overrideEnv({ OPENCODE_MODELS_PATH: modelsPath });
+});
+
+afterEach(() => {
+  envSnapshot?.restore();
+  envSnapshot = null;
+  removeTempDir(fixtureDir);
+});
 
 test("withIsolatedJudgeGenerator isolates workspace, reuses one server, and cleans credentials on teardown", async () => {
   const calls: ExperimentalGenerateTextInput[] = [];
