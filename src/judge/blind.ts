@@ -4,10 +4,8 @@ import path from "node:path";
 import { Effect, Option, Schema } from "effect";
 
 import { parseModelSpec } from "../config/models.ts";
-import {
-  analyzeTrialCodeCraft,
-  splitGitDiffSections,
-} from "../graders/craft.ts";
+import { splitGitDiffSections } from "../graders/craft.ts";
+import { analyzeTrialCodeCraft } from "../report/craft.ts";
 import { parseDiffMetrics } from "../report/scoring.ts";
 import type { TrialResult } from "../runner/types.ts";
 import { SANDBOX_REPO_DIR } from "../sandbox/mount-plan.ts";

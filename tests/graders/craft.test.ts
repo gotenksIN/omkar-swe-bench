@@ -5,13 +5,13 @@ import nodePath from "node:path";
 import { Schema } from "effect";
 
 import { runCli } from "../../src/cli.ts";
+import { splitGitDiffSections } from "../../src/graders/craft.ts";
+import { captureGitState } from "../../src/graders/git.ts";
 import {
   analyzeTrialCodeCraft,
   analyzeTrialsCodeCraft,
-  splitGitDiffSections,
-} from "../../src/graders/craft.ts";
-import { captureGitState } from "../../src/graders/git.ts";
-import { renderCraftMarkdown } from "../../src/report/craft.ts";
+  renderCraftMarkdown,
+} from "../../src/report/craft.ts";
 import type { TrialResult } from "../../src/runner/types.ts";
 import { runTaskGit } from "../../src/tasks/base.ts";
 import { TASKS_BY_ID } from "../../src/tasks/index.ts";

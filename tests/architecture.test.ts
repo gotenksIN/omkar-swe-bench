@@ -28,13 +28,11 @@ const ALLOWED_MODULE_EDGES = new Map<string, readonly string[]>([
   ["config", ["sandbox", "util"]],
   ["driver", ["config", "graders", "sandbox", "util"]],
   ["tasks", ["ast", "graders", "sandbox", "util"]],
-  ["graders", ["ast", "driver", "runner", "sandbox", "tasks", "util"]],
+  ["graders", ["ast", "sandbox", "util"]],
   ["runner", ["config", "driver", "graders", "sandbox", "tasks", "util"]],
-  ["report", ["driver", "graders", "runner", "util"]],
+  ["report", ["driver", "graders", "runner", "tasks", "util"]],
   ["judge", ["config", "graders", "report", "runner", "sandbox", "util"]],
 ]);
-
-const NON_CRAFT_GRADER_EDGES = new Set(["ast", "sandbox", "util"]);
 
 const walkFiles = (root: string, base = root): string[] => {
   const results: string[] = [];
@@ -168,14 +166,6 @@ const checkModuleEdge = (
     resolved !== "graders/reviewer-policy.ts"
   ) {
     return `${rel} may only import graders/reviewer-policy.ts from graders (got ${resolved})`;
-  }
-
-  if (
-    sourceModule === "graders" &&
-    rel !== "graders/craft.ts" &&
-    !NON_CRAFT_GRADER_EDGES.has(targetModule)
-  ) {
-    return `${rel} (non-craft grader) -> ${resolved} (${targetModule}) is disallowed`;
   }
 
   return null;

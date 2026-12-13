@@ -32,7 +32,6 @@ import {
   validateModels,
 } from "./config/models.ts";
 import { withIsolatedJudgeGenerator } from "./driver/judge.ts";
-import { analyzeTrialsCodeCraft } from "./graders/craft.ts";
 import {
   buildPairwiseJudgeCases,
   exportBlindJudgePacket,
@@ -44,7 +43,7 @@ import {
 } from "./judge/blind.ts";
 import { evaluateAblation, renderAblationMarkdown } from "./report/ablation.ts";
 import { renderBenchmarkCharts } from "./report/charts.ts";
-import { renderCraftMarkdown } from "./report/craft.ts";
+import { analyzeTrialsCodeCraft, renderCraftMarkdown } from "./report/craft.ts";
 import { renderHtmlReport } from "./report/html.ts";
 import {
   renderDetailedReport,

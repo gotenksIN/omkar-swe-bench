@@ -2,15 +2,11 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
 import ultraciteOxfmt from "ultracite/oxfmt";
 import antiSlop from "ultracite/oxlint/anti-slop";
 
-import { median } from "../driver/telemetry.ts";
-import type { TrialResult } from "../runner/types.ts";
 import { requireGlobalRuff } from "../sandbox/tools.ts";
-import type { EvalTask } from "../tasks/base.ts";
-import { TASKS_BY_ID } from "../tasks/index.ts";
 import { isTestFile, parseUnifiedDiff } from "../util/diff.ts";
 import {
   assertNoSymlinkBoundary,
@@ -31,7 +27,7 @@ interface CraftDiagnostic {
   readonly message: string;
 }
 
-interface CodeCraftMetrics {
+export interface CodeCraftMetrics {
   readonly language: "python" | "typescript";
   readonly changedFiles: readonly string[];
   readonly prodFiles: readonly string[];
@@ -49,6 +45,14 @@ interface CodeCraftMetrics {
   readonly nestingViolations: number;
   readonly perfAndSlopViolations: number;
   readonly structuralViolations: readonly CraftDiagnostic[];
+}
+
+export interface CraftDiffInput {
+  readonly setupRepo: (
+    repoDir: string
+  ) => Promise<{ readonly baselineHead: string }>;
+  readonly language: string;
+  readonly gitDiff: string;
 }
 
 interface DiffStats {
@@ -72,37 +76,6 @@ interface NormalizedBaselineDiff {
   readonly baselineFormatChurnLines: number;
   readonly normalizedDiff: string;
   readonly normalizedAddedProdLines: number;
-}
-
-interface TrialCraftReport {
-  readonly taskId: string;
-  readonly role: "coder" | "pair";
-  readonly model: string;
-  readonly reviewerModel: string | null;
-  readonly passed: boolean;
-  readonly metrics: CodeCraftMetrics;
-  readonly taskMedianProdLines: number | null;
-  readonly logDiffExpansionRatio: number | null;
-}
-
-interface ModelCraftSummary {
-  readonly model: string;
-  readonly trials: number;
-  readonly totalAddedProdLines: number;
-  readonly pythonFormatChurnLines: number;
-  readonly tsFormatChurnLines: number;
-  readonly tsSpacingViolations: number;
-  readonly tsCurlyViolations: number;
-  readonly tsCurlyPer100Loc: number | null;
-  readonly complexityViolations: number;
-  readonly nestingViolations: number;
-  readonly perfAndSlopViolations: number;
-  readonly medianLogDiffExpansion: number | null;
-}
-
-export interface BatchCraftReport {
-  readonly trials: readonly TrialCraftReport[];
-  readonly models: readonly ModelCraftSummary[];
 }
 
 const oxlintBin = nodePath.join(HARNESS_ROOT, "node_modules/.bin/oxlint");
@@ -171,18 +144,12 @@ const isLanguageFile = (
     ? relPath.endsWith(".py")
     : /\.[cm]?tsx?$/u.test(relPath);
 
-const isSafeRepoRelPath = (relPath: string): boolean => {
-  if (
-    relPath.length === 0 ||
-    nodePath.isAbsolute(relPath) ||
-    relPath.startsWith("-") ||
-    relPath.startsWith("!")
-  ) {
-    return false;
-  }
-
-  return !relPath.split(/[\\/]/u).includes("..");
-};
+const isSafeRepoRelPath = (relPath: string): boolean =>
+  relPath.length > 0 &&
+  !nodePath.isAbsolute(relPath) &&
+  !relPath.startsWith("-") &&
+  !relPath.startsWith("!") &&
+  !relPath.split(/[\\/]/u).includes("..");
 
 export const splitGitDiffSections = (rawDiff: string): readonly string[] => {
   const sections: string[] = [];
@@ -199,12 +166,7 @@ export const splitGitDiffSections = (rawDiff: string): readonly string[] => {
   };
 
   for (const line of rawDiff.split("\n")) {
-    if (line.startsWith("Untracked: ")) {
-      flush();
-      continue;
-    }
-
-    if (SECTION_HEADER.test(line)) {
+    if (line.startsWith("Untracked: ") || SECTION_HEADER.test(line)) {
       flush();
       continue;
     }
@@ -215,16 +177,6 @@ export const splitGitDiffSections = (rawDiff: string): readonly string[] => {
   flush();
 
   return sections;
-};
-
-const recordTouchedLine = (
-  touchedLinesByFile: Map<string, Set<number>>,
-  file: string,
-  line: number
-): void => {
-  const touched = touchedLinesByFile.get(file) ?? new Set();
-  touched.add(line);
-  touchedLinesByFile.set(file, touched);
 };
 
 const parseDiffStats = (
@@ -252,9 +204,16 @@ const parseDiffStats = (
     addedLines += file.addedLines;
     addedProdLines += isProd ? file.addedLines : 0;
 
+    let touched = touchedLinesByFile.get(file.path);
+
     for (const hunk of file.hunks) {
       for (const line of hunk.touchedNewLines) {
-        recordTouchedLine(touchedLinesByFile, file.path, line);
+        if (touched === undefined) {
+          touched = new Set();
+          touchedLinesByFile.set(file.path, touched);
+        }
+
+        touched.add(line);
       }
     }
   }
@@ -313,40 +272,34 @@ const formatDiagnostic = (
 const parseOxlintDiagnostics = (
   stdout: string,
   repoDir: string
-): readonly CraftDiagnostic[] => {
-  if (!stdout.trim()) {
-    return [];
-  }
+): readonly CraftDiagnostic[] =>
+  stdout.trim()
+    ? decodeOxlintOutput(stdout).diagnostics.flatMap((item) => {
+        const diag = formatDiagnostic(
+          item,
+          repoDir,
+          item.labels?.[0]?.span?.line ?? null
+        );
 
-  return decodeOxlintOutput(stdout).diagnostics.flatMap((item) => {
-    const diagnostic = formatDiagnostic(
-      item,
-      repoDir,
-      item.labels?.[0]?.span?.line ?? null
-    );
-
-    return diagnostic === null ? [] : [diagnostic];
-  });
-};
+        return diag === null ? [] : [diag];
+      })
+    : [];
 
 const parseRuffDiagnostics = (
   stdout: string,
   repoDir: string
-): readonly CraftDiagnostic[] => {
-  if (!stdout.trim()) {
-    return [];
-  }
+): readonly CraftDiagnostic[] =>
+  stdout.trim()
+    ? decodeRuffOutput(stdout).flatMap((item) => {
+        const diag = formatDiagnostic(
+          item,
+          repoDir,
+          item.location?.row ?? null
+        );
 
-  return decodeRuffOutput(stdout).flatMap((item) => {
-    const diagnostic = formatDiagnostic(
-      item,
-      repoDir,
-      item.location?.row ?? null
-    );
-
-    return diagnostic === null ? [] : [diagnostic];
-  });
-};
+        return diag === null ? [] : [diag];
+      })
+    : [];
 
 const runHostProcess = async (
   command: readonly string[],
@@ -421,33 +374,31 @@ const resolveSafeRegularFiles = (
 const hasSymlinkInWorkingTree = async (repoDir: string): Promise<boolean> => {
   const lsFiles = await runSnapshotGit(repoDir, ["ls-files", "-s"]);
 
-  for (const line of lsFiles.stdout.split("\n")) {
-    if (line.startsWith("120000 ")) {
-      return true;
-    }
-  }
+  return lsFiles.stdout.split("\n").some((line) => line.startsWith("120000 "));
+};
 
-  return false;
+const runSnapshotGitOk = async (
+  repoDir: string,
+  args: readonly string[]
+): Promise<boolean> => {
+  const result = await runSnapshotGit(repoDir, args);
+
+  return result.exitCode === 0;
 };
 
 const commitSnapshot = async (
   repoDir: string,
   message: string
 ): Promise<string | null> => {
-  const addRun = await runSnapshotGit(repoDir, ["add", "-A"]);
-
-  if (addRun.exitCode !== 0) {
-    return null;
-  }
-
-  const commitRun = await runSnapshotGit(repoDir, [
-    "commit",
-    "--allow-empty",
-    "-m",
-    message,
-  ]);
-
-  if (commitRun.exitCode !== 0) {
+  if (
+    !(await runSnapshotGitOk(repoDir, ["add", "-A"])) ||
+    !(await runSnapshotGitOk(repoDir, [
+      "commit",
+      "--allow-empty",
+      "-m",
+      message,
+    ]))
+  ) {
     return null;
   }
 
@@ -459,22 +410,9 @@ const commitSnapshot = async (
 const checkoutSnapshot = async (
   repoDir: string,
   sha: string
-): Promise<boolean> => {
-  const checkoutRun = await runSnapshotGit(repoDir, [
-    "checkout",
-    "--force",
-    "--detach",
-    sha,
-  ]);
-
-  if (checkoutRun.exitCode !== 0) {
-    return false;
-  }
-
-  const cleanRun = await runSnapshotGit(repoDir, ["clean", "-fd"]);
-
-  return cleanRun.exitCode === 0;
-};
+): Promise<boolean> =>
+  (await runSnapshotGitOk(repoDir, ["checkout", "--force", "--detach", sha])) &&
+  (await runSnapshotGitOk(repoDir, ["clean", "-fd"]));
 
 const computeNormalizedBaselineDiff = async (
   ctx: LanguageAnalysisContext,
@@ -518,15 +456,11 @@ const computeNormalizedBaselineDiff = async (
 
   const normalizedDiff = normalizedDiffRun.stdout;
 
-  const normalizedAddedProdLines = parseDiffStats(
-    normalizedDiff,
-    language
-  ).addedProdLines;
-
   return {
     baselineFormatChurnLines,
     normalizedDiff,
-    normalizedAddedProdLines,
+    normalizedAddedProdLines: parseDiffStats(normalizedDiff, language)
+      .addedProdLines,
   };
 };
 
@@ -540,28 +474,16 @@ const formatAndMeasurePython = async (
     return 0;
   }
 
+  const base = [ruff, "format", "--config", ruffConfigPath, "--no-cache"];
+
   const diffRun = await runHostProcess(
-    [
-      ruff,
-      "format",
-      "--config",
-      ruffConfigPath,
-      "--diff",
-      "--no-cache",
-      "--",
-      ...files,
-    ],
+    [...base, "--diff", "--", ...files],
     repoDir
   );
 
-  const churnLines = countDiffChurnLines(diffRun.stdout);
+  await runHostProcess([...base, "--", ...files], repoDir);
 
-  await runHostProcess(
-    [ruff, "format", "--config", ruffConfigPath, "--no-cache", "--", ...files],
-    repoDir
-  );
-
-  return churnLines;
+  return countDiffChurnLines(diffRun.stdout);
 };
 
 const formatAndMeasureTypeScript = async (
@@ -610,14 +532,80 @@ const formatAndMeasureTypeScript = async (
   return countDiffChurnLines(churnDiffRun.stdout);
 };
 
+const buildCraftMetrics = (params: {
+  readonly language: "python" | "typescript";
+  readonly ctx: LanguageAnalysisContext;
+  readonly postFormatChurnLines: number;
+  readonly baselineDiff: NormalizedBaselineDiff;
+  readonly rawSpacingViolations: number;
+  readonly rawCurlyViolations: number;
+  readonly structuralViolations: readonly CraftDiagnostic[];
+  readonly classifyRule: (rule: string) => "complexity" | "nesting" | "perf";
+}): CodeCraftMetrics => {
+  let complexityViolations = 0;
+  let nestingViolations = 0;
+  let perfAndSlopViolations = 0;
+
+  for (const diag of params.structuralViolations) {
+    const bucket = params.classifyRule(diag.rule);
+
+    if (bucket === "complexity") {
+      complexityViolations += 1;
+    } else if (bucket === "nesting") {
+      nestingViolations += 1;
+    } else {
+      perfAndSlopViolations += 1;
+    }
+  }
+
+  const rawFormatChurnLines = Math.max(
+    0,
+    params.postFormatChurnLines - params.baselineDiff.baselineFormatChurnLines
+  );
+
+  const rawFormatChurnRatio =
+    params.ctx.stats.addedLines > 0
+      ? rawFormatChurnLines / params.ctx.stats.addedLines
+      : 0;
+
+  let rawHygienePer100Loc = 0;
+
+  if (params.language === "python") {
+    rawHygienePer100Loc = rawFormatChurnRatio * 100;
+  } else if (params.ctx.stats.addedProdLines > 0) {
+    rawHygienePer100Loc =
+      ((params.rawSpacingViolations + params.rawCurlyViolations) * 100) /
+      params.ctx.stats.addedProdLines;
+  }
+
+  return {
+    language: params.language,
+    changedFiles: params.ctx.stats.changedFiles,
+    prodFiles: params.ctx.stats.prodFiles,
+    addedLines: params.ctx.stats.addedLines,
+    addedProdLines: params.ctx.stats.addedProdLines,
+    normalizedAddedProdLines: params.baselineDiff.normalizedAddedProdLines,
+    rawFormatChurnLines,
+    rawFormatChurnRatio,
+    rawSpacingViolations: params.rawSpacingViolations,
+    rawCurlyViolations: params.rawCurlyViolations,
+    rawHygienePer100Loc,
+    normalizedDiff: params.baselineDiff.normalizedDiff,
+    structuralViolationCount: params.structuralViolations.length,
+    complexityViolations,
+    nestingViolations,
+    perfAndSlopViolations,
+    structuralViolations: params.structuralViolations,
+  };
+};
+
 const analyzePythonSnapshot = async (
   ctx: LanguageAnalysisContext
-): Promise<Omit<CodeCraftMetrics, "changedFiles" | "prodFiles"> | null> => {
+): Promise<CodeCraftMetrics | null> => {
   const ruff = requireGlobalRuff();
   const ruffConfigPath = nodePath.join(ctx.configDir, "ruff.toml");
   await writeFile(ruffConfigPath, RUFF_CONFIG_TOML);
 
-  // Step 1-2: Measure raw mechanical formatting churn, then normalize post-trial files.
   const postFormatChurnLines = await formatAndMeasurePython(
     ruff,
     ruffConfigPath,
@@ -628,7 +616,6 @@ const analyzePythonSnapshot = async (
   let structuralViolations: readonly CraftDiagnostic[] = [];
 
   if (ctx.existingProdFiles.length > 0) {
-    // Step 3: Measure structural complexity & performance on normalized production files.
     const checkRun = await runHostProcess(
       [
         ruff,
@@ -665,63 +652,75 @@ const analyzePythonSnapshot = async (
     return null;
   }
 
-  let complexityViolations = 0;
-  let nestingViolations = 0;
-  let perfAndSlopViolations = 0;
-
-  for (const diag of structuralViolations) {
-    if (diag.rule === "PLR1702") {
-      nestingViolations += 1;
-    } else if (diag.rule.startsWith("PERF")) {
-      perfAndSlopViolations += 1;
-    } else {
-      complexityViolations += 1;
-    }
-  }
-
-  const rawFormatChurnLines = Math.max(
-    0,
-    postFormatChurnLines - baselineDiff.baselineFormatChurnLines
-  );
-
-  const rawFormatChurnRatio =
-    ctx.stats.addedLines > 0 ? rawFormatChurnLines / ctx.stats.addedLines : 0;
-
-  return {
+  return buildCraftMetrics({
     language: "python",
-    addedLines: ctx.stats.addedLines,
-    addedProdLines: ctx.stats.addedProdLines,
-    normalizedAddedProdLines: baselineDiff.normalizedAddedProdLines,
-    rawFormatChurnLines,
-    rawFormatChurnRatio,
+    ctx,
+    postFormatChurnLines,
+    baselineDiff,
     rawSpacingViolations: 0,
     rawCurlyViolations: 0,
-    rawHygienePer100Loc: rawFormatChurnRatio * 100,
-    normalizedDiff: baselineDiff.normalizedDiff,
-    structuralViolationCount: structuralViolations.length,
-    complexityViolations,
-    nestingViolations,
-    perfAndSlopViolations,
     structuralViolations,
-  };
+    classifyRule: (rule) => {
+      if (rule === "PLR1702") {
+        return "nesting";
+      }
+
+      return rule.startsWith("PERF") ? "perf" : "complexity";
+    },
+  });
 };
 
 const isTouchedDiagnostic = (
   diag: CraftDiagnostic,
   touchedLinesByFile: ReadonlyMap<string, ReadonlySet<number>>
-): boolean => {
-  if (diag.line === null) {
-    return true;
+): boolean =>
+  diag.line === null ||
+  (touchedLinesByFile.get(diag.file)?.has(diag.line) ?? false);
+
+const writeOxlintConfig = async (
+  configPath: string,
+  rules: Readonly<
+    Record<string, string | readonly [string, Readonly<Record<string, number>>]>
+  >
+): Promise<void> => {
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      jsPlugins: antiSlop.jsPlugins,
+      categories: DISABLED_CATEGORIES,
+      rules,
+    })
+  );
+};
+
+const runOxlintJson = async (
+  configPath: string,
+  ctx: LanguageAnalysisContext
+): Promise<readonly CraftDiagnostic[]> => {
+  if (ctx.existingProdFiles.length === 0) {
+    return [];
   }
 
-  const touched = touchedLinesByFile.get(diag.file);
+  const run = await runHostProcess(
+    [
+      oxlintBin,
+      "-c",
+      configPath,
+      "--disable-nested-config",
+      "--format",
+      "json",
+      "--",
+      ...ctx.existingProdFiles,
+    ],
+    ctx.repoDir
+  );
 
-  return touched === undefined ? false : touched.has(diag.line);
+  return parseOxlintDiagnostics(run.stdout, ctx.repoDir);
 };
 
 const analyzeTypeScriptSnapshot = async (
   ctx: LanguageAnalysisContext
-): Promise<Omit<CodeCraftMetrics, "changedFiles" | "prodFiles"> | null> => {
+): Promise<CodeCraftMetrics | null> => {
   const hygieneConfigPath = nodePath.join(ctx.configDir, "oxlint-hygiene.json");
 
   const spacingFixConfigPath = nodePath.join(
@@ -741,76 +740,37 @@ const analyzeTypeScriptSnapshot = async (
       oxfmtConfigPath,
       JSON.stringify({ ...ultraciteOxfmt, proseWrap: "preserve" })
     ),
-    writeFile(
-      hygieneConfigPath,
-      JSON.stringify({
-        jsPlugins: antiSlop.jsPlugins,
-        categories: DISABLED_CATEGORIES,
-        rules: {
-          "anti-slop/require-readable-spacing": "error",
-          "eslint/curly": "error",
-        },
-      })
-    ),
-    writeFile(
-      spacingFixConfigPath,
-      JSON.stringify({
-        jsPlugins: antiSlop.jsPlugins,
-        categories: DISABLED_CATEGORIES,
-        rules: {
-          "anti-slop/require-readable-spacing": "error",
-        },
-      })
-    ),
-    writeFile(
-      structuralConfigPath,
-      JSON.stringify({
-        jsPlugins: antiSlop.jsPlugins,
-        categories: DISABLED_CATEGORIES,
-        rules: {
-          "eslint/complexity": ["error", { max: 15 }],
-          "eslint/max-depth": ["error", { max: 4 }],
-          "oxc/no-accumulating-spread": "error",
-          "anti-slop/no-array-filter-map": "error",
-          "anti-slop/no-reduce-accumulator-copy": "error",
-        },
-      })
-    ),
+    writeOxlintConfig(hygieneConfigPath, {
+      "anti-slop/require-readable-spacing": "error",
+      "eslint/curly": "error",
+    }),
+    writeOxlintConfig(spacingFixConfigPath, {
+      "anti-slop/require-readable-spacing": "error",
+    }),
+    writeOxlintConfig(structuralConfigPath, {
+      "eslint/complexity": ["error", { max: 15 }],
+      "eslint/max-depth": ["error", { max: 4 }],
+      "oxc/no-accumulating-spread": "error",
+      "anti-slop/no-array-filter-map": "error",
+      "anti-slop/no-reduce-accumulator-copy": "error",
+    }),
   ]);
 
   let rawSpacingViolations = 0;
   let rawCurlyViolations = 0;
 
-  if (ctx.existingProdFiles.length > 0) {
-    // Step 1: Measure raw mechanical hygiene on lines touched by the trial diff.
-    const hygieneRun = await runHostProcess(
-      [
-        oxlintBin,
-        "-c",
-        hygieneConfigPath,
-        "--disable-nested-config",
-        "--format",
-        "json",
-        "--",
-        ...ctx.existingProdFiles,
-      ],
-      ctx.repoDir
-    );
+  for (const diag of await runOxlintJson(hygieneConfigPath, ctx)) {
+    if (!isTouchedDiagnostic(diag, ctx.stats.touchedLinesByFile)) {
+      continue;
+    }
 
-    for (const diag of parseOxlintDiagnostics(hygieneRun.stdout, ctx.repoDir)) {
-      if (!isTouchedDiagnostic(diag, ctx.stats.touchedLinesByFile)) {
-        continue;
-      }
-
-      if (diag.rule === "anti-slop(require-readable-spacing)") {
-        rawSpacingViolations += 1;
-      } else if (diag.rule === "eslint(curly)") {
-        rawCurlyViolations += 1;
-      }
+    if (diag.rule === "anti-slop(require-readable-spacing)") {
+      rawSpacingViolations += 1;
+    } else if (diag.rule === "eslint(curly)") {
+      rawCurlyViolations += 1;
     }
   }
 
-  // Step 2: Normalize formatting in the isolated post-trial snapshot and measure churn.
   const postFormatChurnLines = await formatAndMeasureTypeScript(
     oxfmtConfigPath,
     spacingFixConfigPath,
@@ -818,29 +778,7 @@ const analyzeTypeScriptSnapshot = async (
     ctx.existingFiles
   );
 
-  let structuralViolations: readonly CraftDiagnostic[] = [];
-
-  if (ctx.existingProdFiles.length > 0) {
-    // Step 3: Measure structural complexity & anti-slop patterns on normalized production files.
-    const structuralRun = await runHostProcess(
-      [
-        oxlintBin,
-        "-c",
-        structuralConfigPath,
-        "--disable-nested-config",
-        "--format",
-        "json",
-        "--",
-        ...ctx.existingProdFiles,
-      ],
-      ctx.repoDir
-    );
-
-    structuralViolations = parseOxlintDiagnostics(
-      structuralRun.stdout,
-      ctx.repoDir
-    );
-  }
+  const structuralViolations = await runOxlintJson(structuralConfigPath, ctx);
 
   const baselineDiff = await computeNormalizedBaselineDiff(
     ctx,
@@ -858,58 +796,64 @@ const analyzeTypeScriptSnapshot = async (
     return null;
   }
 
-  let complexityViolations = 0;
-  let nestingViolations = 0;
-  let perfAndSlopViolations = 0;
+  return buildCraftMetrics({
+    language: "typescript",
+    ctx,
+    postFormatChurnLines,
+    baselineDiff,
+    rawSpacingViolations,
+    rawCurlyViolations,
+    structuralViolations,
+    classifyRule: (rule) => {
+      if (rule === "eslint(complexity)") {
+        return "complexity";
+      }
 
-  for (const diag of structuralViolations) {
-    if (diag.rule === "eslint(complexity)") {
-      complexityViolations += 1;
-    } else if (diag.rule === "eslint(max-depth)") {
-      nestingViolations += 1;
-    } else {
-      perfAndSlopViolations += 1;
+      return rule === "eslint(max-depth)" ? "nesting" : "perf";
+    },
+  });
+};
+
+const resolveCraftLanguage = (
+  taskLanguage: CraftDiffInput["language"],
+  diffText: string
+): "python" | "typescript" | null => {
+  if (taskLanguage === "python" || taskLanguage === "typescript") {
+    return taskLanguage;
+  }
+
+  for (const file of parseUnifiedDiff(diffText).files) {
+    if (file.path.endsWith(".py")) {
+      return "python";
+    }
+
+    if (/\.[cm]?tsx?$/u.test(file.path)) {
+      return "typescript";
     }
   }
 
-  const rawFormatChurnLines = Math.max(
-    0,
-    postFormatChurnLines - baselineDiff.baselineFormatChurnLines
-  );
-
-  const rawFormatChurnRatio =
-    ctx.stats.addedLines > 0 ? rawFormatChurnLines / ctx.stats.addedLines : 0;
-
-  const rawHygienePer100Loc =
-    ctx.stats.addedProdLines > 0
-      ? ((rawSpacingViolations + rawCurlyViolations) * 100) /
-        ctx.stats.addedProdLines
-      : 0;
-
-  return {
-    language: "typescript",
-    addedLines: ctx.stats.addedLines,
-    addedProdLines: ctx.stats.addedProdLines,
-    normalizedAddedProdLines: baselineDiff.normalizedAddedProdLines,
-    rawFormatChurnLines,
-    rawFormatChurnRatio,
-    rawSpacingViolations,
-    rawCurlyViolations,
-    rawHygienePer100Loc,
-    normalizedDiff: baselineDiff.normalizedDiff,
-    structuralViolationCount: structuralViolations.length,
-    complexityViolations,
-    nestingViolations,
-    perfAndSlopViolations,
-    structuralViolations,
-  };
+  return null;
 };
 
-const analyzeCraftSnapshot = async (
-  task: EvalTask,
-  sections: readonly string[],
-  language: "python" | "typescript"
+export const analyzeCodeCraft = async (
+  input: CraftDiffInput
 ): Promise<CodeCraftMetrics | null> => {
+  if (input.gitDiff.trim().length === 0) {
+    return null;
+  }
+
+  const sections = splitGitDiffSections(input.gitDiff);
+
+  if (sections.length === 0) {
+    return null;
+  }
+
+  const language = resolveCraftLanguage(input.language, input.gitDiff);
+
+  if (language === null) {
+    return null;
+  }
+
   mkdirSync("/tmp/opencode", { recursive: true });
 
   return await withTempDir("/tmp/opencode/craft-", async (tempRoot) => {
@@ -917,7 +861,7 @@ const analyzeCraftSnapshot = async (
     const configDir = nodePath.join(tempRoot, "config");
     mkdirSync(configDir, { recursive: true });
 
-    const setup = await task.setupRepo(repoDir);
+    const setup = await input.setupRepo(repoDir);
 
     // Record the exact pre-trial working tree (including pre-seeded unstaged edits like NOTES.md).
     const preTrialSha = await commitSnapshot(repoDir, "pre-trial-snapshot");
@@ -981,248 +925,8 @@ const analyzeCraftSnapshot = async (
       existingProdFiles,
     };
 
-    const result =
-      language === "python"
-        ? await analyzePythonSnapshot(ctx)
-        : await analyzeTypeScriptSnapshot(ctx);
-
-    if (result === null) {
-      return null;
-    }
-
-    return {
-      ...result,
-      changedFiles: stats.changedFiles,
-      prodFiles: stats.prodFiles,
-    };
+    return language === "python"
+      ? await analyzePythonSnapshot(ctx)
+      : await analyzeTypeScriptSnapshot(ctx);
   });
-};
-
-const resolveCraftLanguage = (
-  taskLanguage: EvalTask["language"],
-  diffText: string
-): "python" | "typescript" | null => {
-  if (taskLanguage === "python" || taskLanguage === "typescript") {
-    return taskLanguage;
-  }
-
-  for (const file of parseUnifiedDiff(diffText).files) {
-    if (file.path.endsWith(".py")) {
-      return "python";
-    }
-
-    if (/\.[cm]?tsx?$/u.test(file.path)) {
-      return "typescript";
-    }
-  }
-
-  return null;
-};
-
-export const analyzeTrialCodeCraft = async (
-  trial: TrialResult
-): Promise<CodeCraftMetrics | null> => {
-  if (
-    (trial.role !== "coder" && trial.role !== "pair") ||
-    trial.status === "infra_error" ||
-    trial.partial ||
-    trial.checks.dry_run_fixture_ready === true ||
-    trial.git_diff.trim().length === 0
-  ) {
-    return null;
-  }
-
-  const task = TASKS_BY_ID.get(trial.task_id);
-
-  if (task === undefined) {
-    return null;
-  }
-
-  const sections = splitGitDiffSections(trial.git_diff);
-
-  if (sections.length === 0) {
-    return null;
-  }
-
-  const language = resolveCraftLanguage(task.language, trial.git_diff);
-
-  if (language === null) {
-    return null;
-  }
-
-  return await analyzeCraftSnapshot(task, sections, language);
-};
-
-const summarizeModelCraft = (
-  model: string,
-  modelTrials: readonly TrialCraftReport[]
-): ModelCraftSummary => {
-  let totalAddedProdLines = 0;
-  let totalTsProdLines = 0;
-  let pythonFormatChurnLines = 0;
-  let tsFormatChurnLines = 0;
-  let tsSpacingViolations = 0;
-  let tsCurlyViolations = 0;
-  let complexityViolations = 0;
-  let nestingViolations = 0;
-  let perfAndSlopViolations = 0;
-  const logRatios: number[] = [];
-
-  for (const item of modelTrials) {
-    totalAddedProdLines += item.metrics.normalizedAddedProdLines;
-    complexityViolations += item.metrics.complexityViolations;
-    nestingViolations += item.metrics.nestingViolations;
-    perfAndSlopViolations += item.metrics.perfAndSlopViolations;
-
-    if (item.metrics.language === "python") {
-      pythonFormatChurnLines += item.metrics.rawFormatChurnLines;
-    } else {
-      totalTsProdLines += item.metrics.addedProdLines;
-      tsFormatChurnLines += item.metrics.rawFormatChurnLines;
-      tsSpacingViolations += item.metrics.rawSpacingViolations;
-      tsCurlyViolations += item.metrics.rawCurlyViolations;
-    }
-
-    if (item.logDiffExpansionRatio !== null) {
-      logRatios.push(item.logDiffExpansionRatio);
-    }
-  }
-
-  return {
-    model,
-    trials: modelTrials.length,
-    totalAddedProdLines,
-    pythonFormatChurnLines,
-    tsFormatChurnLines,
-    tsSpacingViolations,
-    tsCurlyViolations,
-    tsCurlyPer100Loc:
-      totalTsProdLines > 0
-        ? (tsCurlyViolations * 100) / totalTsProdLines
-        : null,
-    complexityViolations,
-    nestingViolations,
-    perfAndSlopViolations,
-    medianLogDiffExpansion: median(logRatios),
-  };
-};
-
-const aggregateModelCraftSummaries = (
-  trials: readonly TrialCraftReport[]
-): readonly ModelCraftSummary[] => {
-  const byModel = Map.groupBy(trials, (report) => report.model);
-  const models: ModelCraftSummary[] = [];
-
-  for (const [model, modelTrials] of byModel) {
-    models.push(summarizeModelCraft(model, modelTrials));
-  }
-
-  models.sort((left, right) => {
-    const leftTotal =
-      left.complexityViolations +
-      left.nestingViolations +
-      left.perfAndSlopViolations;
-
-    const rightTotal =
-      right.complexityViolations +
-      right.nestingViolations +
-      right.perfAndSlopViolations;
-
-    if (leftTotal !== rightTotal) {
-      return leftTotal - rightTotal;
-    }
-
-    return left.model.localeCompare(right.model);
-  });
-
-  return models;
-};
-
-const computeMedianProdByTask = (
-  rawReports: readonly {
-    readonly trial: TrialResult;
-    readonly metrics: CodeCraftMetrics;
-  }[]
-): ReadonlyMap<string, number> => {
-  const prodLinesByTask = new Map<string, number[]>();
-
-  for (const { trial, metrics } of rawReports) {
-    if (trial.passed && metrics.normalizedAddedProdLines > 0) {
-      const bucket = prodLinesByTask.get(trial.task_id) ?? [];
-      bucket.push(metrics.normalizedAddedProdLines);
-      prodLinesByTask.set(trial.task_id, bucket);
-    }
-  }
-
-  const medianProdByTask = new Map<string, number>();
-
-  for (const [taskId, values] of prodLinesByTask) {
-    const med = median(values);
-
-    if (med !== null && med > 0) {
-      medianProdByTask.set(taskId, med);
-    }
-  }
-
-  return medianProdByTask;
-};
-
-export const analyzeTrialsCodeCraft = async (
-  results: readonly TrialResult[],
-  options?: { readonly passingOnly?: boolean }
-): Promise<BatchCraftReport> => {
-  const passingOnly = options?.passingOnly ?? true;
-
-  const eligible = passingOnly
-    ? results.filter((trial) => trial.passed)
-    : results;
-
-  const analyzed = await Effect.runPromise(
-    Effect.forEach(
-      eligible,
-      (trial) =>
-        Effect.promise(async () => ({
-          trial,
-          metrics: await analyzeTrialCodeCraft(trial),
-        })),
-      { concurrency: 4 }
-    )
-  );
-
-  const rawReports = analyzed.flatMap(({ trial, metrics }) =>
-    metrics === null ? [] : [{ trial, metrics }]
-  );
-
-  // Compute task-median normalized production lines from passing trials only.
-  const medianProdByTask = computeMedianProdByTask(rawReports);
-
-  const trials: TrialCraftReport[] = [];
-
-  for (const { trial, metrics } of rawReports) {
-    if (trial.role !== "coder" && trial.role !== "pair") {
-      continue;
-    }
-
-    const taskMedianProdLines = medianProdByTask.get(trial.task_id) ?? null;
-
-    const logDiffExpansionRatio =
-      taskMedianProdLines !== null &&
-      taskMedianProdLines > 0 &&
-      metrics.normalizedAddedProdLines > 0
-        ? Math.log(metrics.normalizedAddedProdLines / taskMedianProdLines)
-        : null;
-
-    trials.push({
-      taskId: trial.task_id,
-      role: trial.role,
-      model: trial.model,
-      reviewerModel: trial.reviewer_model,
-      passed: trial.passed,
-      metrics,
-      taskMedianProdLines,
-      logDiffExpansionRatio,
-    });
-  }
-
-  return { trials, models: aggregateModelCraftSummaries(trials) };
 };

@@ -22,7 +22,8 @@ import {
 } from "../driver/session-runner.ts";
 import type { SessionRunResult } from "../driver/session-runner.ts";
 import { computeTelemetry } from "../driver/telemetry.ts";
-import { analyzeTrialCodeCraft } from "../graders/craft.ts";
+import { analyzeCodeCraft } from "../graders/craft.ts";
+import type { CraftDiffInput } from "../graders/craft.ts";
 import { captureGitState } from "../graders/git.ts";
 import {
   extractOpenedPaths,
@@ -200,10 +201,10 @@ const validateMountIsolation = (
 };
 
 const computeTrialCraft = async (
-  trial: TrialResult
+  input: CraftDiffInput
 ): Promise<TrialCraftStats | undefined> => {
   try {
-    const metrics = await analyzeTrialCodeCraft(trial);
+    const metrics = await analyzeCodeCraft(input);
 
     if (metrics === null) {
       return undefined;
@@ -778,7 +779,11 @@ const runTrialLifecycle = async (
     };
 
     const craft = shouldComputeCraft(dryRun, status, task.role, gitDiff)
-      ? await computeTrialCraft(baseResult)
+      ? await computeTrialCraft({
+          setupRepo: task.setupRepo,
+          language: task.language,
+          gitDiff,
+        })
       : undefined;
 
     return {
