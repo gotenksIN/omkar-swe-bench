@@ -12,16 +12,16 @@ By default, each trial runs inside an isolated `bwrap` sandbox and grades output
 
 ## Latest results
 
-The v0.1 baseline snapshot records **295/392** strict Pass@1 (**75.3%**) across the initial 42-task suite (`neutral` profile, `--sandbox require`, **$64.24** API spend).
-Rankings use **Low-Steering Autonomy Score (`LSAS`, 0–100)**, **Zero-Steering Deliverable Rate (`ZSDR`)**, and **Autonomous Coder Index (`ACI = 0.6 × Solo LSAS + 0.4 × Pair LSAS`)**.
-Cost and wall time stay on separate Pareto axes.
+Current harness scoring ranks models by **Banded Quality Score (`Q`, 0–100)**, **Code Reviewer `Q_rev`**, **Task-Proportional `ACI`** (combining solo `Q` and pair `CoderCollabQ`), and **Resolved** (`Pass@1`), while reporting replicate reliability as `Pass@k` and `Pass^k`.
+Mean attempt cost and `PAR-1` timeout-penalized wall time stay on separate Pareto axes.
+The v0.1 baseline snapshot below records **295/392** strict Pass@1 (**75.3%**) across the initial 42-task suite (`neutral` profile, `--sandbox require`, **$64.24** API spend).
 
-| Category           | Top model                                         |     Score | Pass@1 / Recall |   Cost · Time |
-| ------------------ | ------------------------------------------------- | --------: | --------------: | ------------: |
-| **Overall coder**  | Gemini 4 Hydrogen (high)                          |  ACI 96.7 |     29/30 (97%) | $7.29 · 76.2m |
-| **Value coder**    | GPT-6.2 Sol (medium)                              |  ACI 94.1 |     25/30 (83%) | $3.08 · 38.0m |
-| **Code reviewer**  | Gemini 4 Neon (high)                              | LSAS 95.7 |     100% (2 FP) |   $3.22 · 81s |
-| **Pair workflows** | Claude Opus 5.5 (medium) → Gemini 4 Neon (medium) |  LSAS 100 |      7/7 (100%) |   $1.78 · 79s |
+| Category           | Top model                                         |    Score | Pass@1 / Recall |   Cost · Time |
+| ------------------ | ------------------------------------------------- | -------: | --------------: | ------------: |
+| **Overall coder**  | Gemini 4 Hydrogen (high)                          | ACI 96.7 |     29/30 (97%) | $7.29 · 76.2m |
+| **Value coder**    | GPT-6.2 Sol (medium)                              | ACI 94.1 |     25/30 (83%) | $3.08 · 38.0m |
+| **Code reviewer**  | Gemini 4 Neon (high)                              |     95.7 |     100% (2 FP) |   $3.22 · 81s |
+| **Pair workflows** | Claude Opus 5.5 (medium) → Gemini 4 Neon (medium) |      100 |      7/7 (100%) |   $1.78 · 79s |
 
 View full leaderboards and per-trial breakdowns in [`results/report.html`](results/report.html), [`results/summary.md`](results/summary.md), and [`results/craft.md`](results/craft.md).
 Charts: [coder cost Pareto](results/charts/coder-cost-pareto.svg) · [coder speed Pareto](results/charts/coder-speed-pareto.svg) · [reviewer calibration](results/charts/reviewer-calibration.svg) · [pair synergy](results/charts/pair-synergy-matrix.svg) · [failure taxonomy](results/charts/failure-taxonomy.svg).
