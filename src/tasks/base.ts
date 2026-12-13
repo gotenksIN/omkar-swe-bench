@@ -295,14 +295,27 @@ export const checksTypeScript = async (
   const paths = ev.afterGit.changedFiles;
 
   const tests = collectTestFiles(ev.repoDir, "tests", /^[^/]+\.test\.ts$/u);
+  const tscPromise = runFixtureTsc(ev.repoDir);
 
-  const tsc = await runFixtureTsc(ev.repoDir);
+  const testsPromise =
+    tests.length > 0
+      ? runFixtureCheck(ev.repoDir, "bun", ["--no-env-file", "test"])
+      : Promise.resolve(false);
+
+  let astHygiene: boolean;
+
+  try {
+    astHygiene = analyzeTypeScriptRepo(ev.repoDir).passed;
+  } catch (error) {
+    await Promise.allSettled([tscPromise, testsPromise]);
+    throw error;
+  }
+
   const executed = ranFixtureChecks(ev, "typescript");
+  const [tsc, bunTestsPass] = await Promise.all([tscPromise, testsPromise]);
 
   return {
-    bun_tests_pass:
-      tests.length > 0 &&
-      (await runFixtureCheck(ev.repoDir, "bun", ["--no-env-file", "test"])),
+    bun_tests_pass: bunTestsPass,
     bun_tests_executed: executed.tests,
     changed_only_scoped_files:
       paths.size > 0 &&
@@ -313,6 +326,6 @@ export const checksTypeScript = async (
     tsc_passes: tsc,
     tsc_executed:
       executed.staticCheck || ranStaticCheckInvoked(ev, "typescript"),
-    ts_ast_hygiene: analyzeTypeScriptRepo(ev.repoDir).passed,
+    ts_ast_hygiene: astHygiene,
   };
 };

@@ -43,7 +43,7 @@ export const withCommitSnapshot = async <T>(
   );
 
 const tsUnitTests = async (dir: string): Promise<boolean> =>
-  await runFixtureCheck(dir, "bun", ["test"]);
+  await runFixtureCheck(dir, "bun", ["--no-env-file", "test"]);
 
 export const tsHygienePasses = (dir: string): boolean => {
   try {

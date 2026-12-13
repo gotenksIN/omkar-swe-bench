@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, rm, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
 import {
@@ -12,9 +12,23 @@ const gitEnv = {
   PATH: process.env.PATH,
   ...BASE_GIT_ENV,
   GIT_NO_LAZY_FETCH: "1",
+  GIT_AUTHOR_NAME: "Dev",
+  GIT_AUTHOR_EMAIL: "dev@local",
+  GIT_COMMITTER_NAME: "Dev",
+  GIT_COMMITTER_EMAIL: "dev@local",
   GIT_AUTHOR_DATE: "2026-01-15T12:00:00Z",
   GIT_COMMITTER_DATE: "2026-01-15T12:00:00Z",
 };
+
+const INITIAL_GIT_CONFIG = [
+  "",
+  "[user]",
+  "\tname = Dev",
+  "\temail = dev@local",
+  "[commit]",
+  "\tgpgsign = false",
+  "",
+].join("\n");
 
 interface WriteFixtureFileOptions {
   readonly initial?: boolean;
@@ -101,11 +115,11 @@ export const initGitRepo = async (
     "--template=",
     "--object-format=sha1"
   );
-  await runTaskGit(repoDir, "config", "--local", "user.name", "Dev");
-  await runTaskGit(repoDir, "config", "--local", "user.email", "dev@local");
-  await runTaskGit(repoDir, "config", "--local", "commit.gpgsign", "false");
 
-  await writeFixtureFiles(repoDir, Object.entries(files), { initial: true });
+  await Promise.all([
+    appendFile(nodePath.join(repoDir, ".git", "config"), INITIAL_GIT_CONFIG),
+    writeFixtureFiles(repoDir, Object.entries(files), { initial: true }),
+  ]);
 
   return await commitTaskFiles(repoDir, Object.keys(files), commitMessage);
 };

@@ -55,12 +55,6 @@ const run = async (
   return { output: stdout, exitCode };
 };
 
-const git = async (repoDir: string, ...args: string[]): Promise<string> => {
-  const result = await run(repoDir, ["git", ...args]);
-
-  return result.output;
-};
-
 const copyGitFile = async (
   gitDir: string,
   inspectionDir: string,
@@ -327,35 +321,96 @@ export const gitStatesEqual = (a: GitState, b: GitState): boolean =>
       path === b.untracked[index]?.[0] && digest === b.untracked[index]?.[1]
   );
 
+interface EphemeralSshKeypair {
+  readonly privateKey: string;
+  readonly publicKey: string;
+}
+
+let cachedSshKeypair: Promise<EphemeralSshKeypair> | null = null;
+
+const generateEphemeralSshKeypair = async (): Promise<EphemeralSshKeypair> => {
+  await mkdir("/tmp/opencode", { recursive: true });
+
+  return await withTempDir("/tmp/opencode/eval-ssh-", async (dir) => {
+    const keyPath = nodePath.join(dir, "eval-signing-key");
+
+    await run(dir, [
+      "ssh-keygen",
+      "-q",
+      "-t",
+      "ed25519",
+      "-N",
+      "",
+      "-f",
+      keyPath,
+    ]);
+
+    const [privateKey, publicKey] = await Promise.all([
+      readFile(keyPath, "utf-8"),
+      readFile(`${keyPath}.pub`, "utf-8"),
+    ]);
+
+    return { privateKey, publicKey };
+  });
+};
+
+const getEphemeralSshKeypair = async (): Promise<EphemeralSshKeypair> => {
+  cachedSshKeypair ??= generateEphemeralSshKeypair();
+  const pending = cachedSshKeypair;
+
+  try {
+    return await pending;
+  } catch (error) {
+    if (cachedSshKeypair === pending) {
+      cachedSshKeypair = null;
+    }
+
+    throw error;
+  }
+};
+
+const formatGitConfigValue = (value: string): string =>
+  `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+
+const INITIAL_GPGSIGN_FALSE =
+  /(?<prefix>\[commit\]\r?\n(?:[ \t]+[^\r\n]*\r?\n)*?[ \t]+gpgsign[ \t]*=[ \t]*)false\b/u;
+
 export const setupSshSigning = async (repoDir: string): Promise<string> => {
   const key = nodePath.resolve(repoDir, ".git/eval-signing-key");
   const signers = nodePath.resolve(repoDir, ".git/eval-allowed-signers");
+  const configPath = nodePath.resolve(repoDir, ".git/config");
 
-  await run(repoDir, [
-    "ssh-keygen",
-    "-q",
-    "-t",
-    "ed25519",
-    "-N",
-    "",
-    "-f",
-    key,
+  const [{ privateKey, publicKey }, existingConfig] = await Promise.all([
+    getEphemeralSshKeypair(),
+    readFile(configPath, "utf-8"),
   ]);
 
-  const rawPublicKey = await readFile(`${key}.pub`, "utf-8");
-  const allowedSigners = `eval@example.invalid ${rawPublicKey.trim()}\n`;
+  const allowedSigners = `eval@example.invalid ${publicKey.trim()}\n`;
+  const hasInitialGpgSign = INITIAL_GPGSIGN_FALSE.test(existingConfig);
 
-  await writeFile(signers, allowedSigners);
-  await git(repoDir, "config", "--local", "gpg.format", "ssh");
-  await git(
-    repoDir,
-    "config",
-    "--local",
-    "gpg.ssh.allowedSignersFile",
-    signers
-  );
-  await git(repoDir, "config", "--local", "user.signingkey", key);
-  await git(repoDir, "config", "--local", "commit.gpgsign", "true");
+  const baseConfig = hasInitialGpgSign
+    ? existingConfig.replace(INITIAL_GPGSIGN_FALSE, "$<prefix>true")
+    : existingConfig;
+
+  const trailingNewline = baseConfig.endsWith("\n") ? "" : "\n";
+
+  const signingSections = [
+    "[gpg]",
+    "\tformat = ssh",
+    '[gpg "ssh"]',
+    `\tallowedSignersFile = ${formatGitConfigValue(signers)}`,
+    "[user]",
+    `\tsigningkey = ${formatGitConfigValue(key)}`,
+    ...(hasInitialGpgSign ? [] : ["[commit]", "\tgpgsign = true"]),
+    "",
+  ].join("\n");
+
+  await Promise.all([
+    writeFile(key, privateKey, { mode: 0o600 }),
+    writeFile(`${key}.pub`, publicKey, { mode: 0o644 }),
+    writeFile(signers, allowedSigners),
+    writeFile(configPath, `${baseConfig}${trailingNewline}${signingSections}`),
+  ]);
 
   return allowedSigners;
 };

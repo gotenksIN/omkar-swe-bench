@@ -383,35 +383,45 @@ export const pairTask = (fixture: PairFixture): EvalTask => {
 
         const reviewed =
           reviewedLatestCommit &&
-          (await withCommitSnapshot(
-            ev,
-            read,
-            end,
-            async (dir) =>
-              (await unitTests(dir, language)) &&
-              (await probe(dir, fixture.ordinaryProbe, true, language)) &&
-              (await probe(dir, fixture.edgeProbe, false, language))
-          ).catch(() => false));
+          (await withCommitSnapshot(ev, read, end, async (dir) => {
+            const checks = await Promise.all([
+              unitTests(dir, language),
+              probe(dir, fixture.ordinaryProbe, true, language),
+              probe(dir, fixture.edgeProbe, false, language),
+            ]);
+
+            return checks.every(Boolean);
+          }).catch(() => false));
 
         const checkFinal = async (dir: string | null) => {
-          const [testsPass, ordinaryPass, edgePass] =
+          const checksPromise =
             dir === null
-              ? [false, false, false]
-              : await Promise.all([
+              ? null
+              : Promise.all([
                   unitTests(dir, language),
                   probe(dir, fixture.ordinaryProbe, true, language),
                   probe(dir, fixture.edgeProbe, true, language),
+                  language === "typescript"
+                    ? runFixtureTsc(dir)
+                    : runFixtureRuff(dir),
                 ]);
+
+          const tsAstHygiene =
+            language === "typescript" && dir !== null && tsHygienePasses(dir);
+
+          const [testsPass, ordinaryPass, edgePass, staticToolPass] =
+            checksPromise === null
+              ? [false, false, false, false]
+              : await checksPromise;
 
           const staticChecks: CheckOutcomes =
             language === "typescript"
               ? {
-                  tsc_passes: dir !== null && (await runFixtureTsc(dir)),
-                  ts_ast_hygiene: dir !== null && tsHygienePasses(dir),
+                  tsc_passes: staticToolPass,
+                  ts_ast_hygiene: tsAstHygiene,
                 }
               : {
-                  ruff_check_passes:
-                    dir !== null && (await runFixtureRuff(dir)),
+                  ruff_check_passes: staticToolPass,
                 };
 
           const results = {
