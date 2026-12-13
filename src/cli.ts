@@ -30,6 +30,7 @@ import {
   REVIEWER_MODELS,
   validateModels,
 } from "./config/models.ts";
+import { withIsolatedJudgeGenerator } from "./driver/judge.ts";
 import { analyzeTrialsCodeCraft } from "./graders/craft.ts";
 import {
   buildPairwiseJudgeCases,
@@ -64,7 +65,6 @@ import type { EvalTask } from "./tasks/base.ts";
 import { TASKS_BY_ID, tasksForPhase } from "./tasks/index.ts";
 import { atomicWriteFile } from "./util/fs.ts";
 import { parseJsonText } from "./util/json.ts";
-import { runBufferedProcess } from "./util/process.ts";
 
 type SandboxMode = "require" | "auto" | "off";
 
@@ -1117,26 +1117,27 @@ const buildRootCommand = (setExitCode: (code: number) => void) => {
               normalize: !values.noNormalize,
             });
 
-            const summary = await runOrderSwappedPairwiseJudge(
-              judgeModel,
-              pairs,
-              async (pair, order) => {
-                const prompt = formatPairwiseJudgePrompt(pair, order);
-
-                const { stdout, stderr, exitCode } = await runBufferedProcess(
-                  ["opencode", "run", "--model", judgeModel, prompt],
-                  { cwd: process.cwd(), env: process.env }
-                );
-
-                if (exitCode !== 0) {
-                  throw new Error(
-                    `Judge model "${judgeModel}" exited with status ${exitCode}: ${stderr.trim()}`
+            const summary =
+              pairs.length === 0
+                ? await runOrderSwappedPairwiseJudge(
+                    judgeModel,
+                    pairs,
+                    () => "tie"
+                  )
+                : await withIsolatedJudgeGenerator(
+                    { judgeModel },
+                    async (generateText) =>
+                      await runOrderSwappedPairwiseJudge(
+                        judgeModel,
+                        pairs,
+                        async (pair, order) =>
+                          parsePairwiseChoice(
+                            await generateText(
+                              formatPairwiseJudgePrompt(pair, order)
+                            )
+                          )
+                      )
                   );
-                }
-
-                return parsePairwiseChoice(stdout);
-              }
-            );
 
             output(
               `${JSON.stringify(summary, null, 2)}\n`,

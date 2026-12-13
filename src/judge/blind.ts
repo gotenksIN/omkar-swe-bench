@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 import { parseModelSpec } from "../config/models.ts";
 import {
@@ -11,12 +11,7 @@ import {
 import { parseDiffMetrics } from "../report/scoring.ts";
 import type { TrialResult } from "../runner/types.ts";
 import { SANDBOX_REPO_DIR } from "../sandbox/mount-plan.ts";
-import {
-  canonicalJsonStringify,
-  isJsonObject,
-  isString,
-  parseJsonText,
-} from "../util/json.ts";
+import { canonicalJsonStringify } from "../util/json.ts";
 import type { JsonObject, JsonValue } from "../util/json.ts";
 
 interface JudgeCase {
@@ -222,53 +217,83 @@ export const exportBlindJudgePacket = (
   return finalizePacket(byId);
 };
 
+interface ExtractedCoderDiff {
+  readonly trial: TrialResult & { readonly role: "coder" | "pair" };
+  readonly scrubbedDiff: string;
+  readonly scrubbedTaskSpec: string;
+}
+
+const extractNormalizedCoderDiffs = async (
+  results: readonly TrialResult[],
+  options?: Pick<CoderDiffJudgeOptions, "normalize" | "passingOnly">
+): Promise<readonly ExtractedCoderDiff[]> => {
+  const passingOnly = options?.passingOnly ?? true;
+  const normalize = options?.normalize ?? true;
+
+  const eligible = results.filter(
+    (trial): trial is TrialResult & { readonly role: "coder" | "pair" } =>
+      (trial.role === "coder" || trial.role === "pair") &&
+      trial.checks.dry_run_fixture_ready !== true &&
+      !trial.partial &&
+      (!passingOnly || trial.passed)
+  );
+
+  const extracted = await Effect.runPromise(
+    Effect.forEach(
+      eligible,
+      (trial) =>
+        Effect.promise(async () => {
+          let rawDiff = splitGitDiffSections(trial.git_diff).join("");
+
+          if (normalize) {
+            const craft = await analyzeTrialCodeCraft(trial);
+
+            if (craft !== null && craft.normalizedDiff.trim().length > 0) {
+              rawDiff = craft.normalizedDiff;
+            }
+          }
+
+          if (!rawDiff.trim()) {
+            return null;
+          }
+
+          return {
+            trial,
+            scrubbedDiff: scrubWorkspacePaths(rawDiff, trial.repo_dir),
+            scrubbedTaskSpec: scrubWorkspacePaths(
+              trial.task_spec,
+              trial.repo_dir
+            ),
+          };
+        }),
+      { concurrency: 4 }
+    )
+  );
+
+  return extracted.filter((item) => item !== null);
+};
+
 export const exportCoderDiffJudgePacket = async (
   results: readonly TrialResult[],
   options?: CoderDiffJudgeOptions
 ): Promise<JudgePacket> => {
-  const passingOnly = options?.passingOnly ?? true;
-  const normalize = options?.normalize ?? true;
+  const includeNotes = options?.includeNotes ?? false;
   const byId = new Map<string, JudgeCase>();
+  const extracted = await extractNormalizedCoderDiffs(results, options);
 
-  for (const trial of results) {
-    if (
-      (trial.role !== "coder" && trial.role !== "pair") ||
-      trial.checks.dry_run_fixture_ready === true ||
-      trial.partial ||
-      (passingOnly && !trial.passed)
-    ) {
-      continue;
-    }
-
-    let rawDiff = splitGitDiffSections(trial.git_diff).join("");
-
-    if (normalize) {
-      // oxlint-disable-next-line no-await-in-loop -- Normalize diffs sequentially to bound host formatter subprocesses.
-      const craft = await analyzeTrialCodeCraft(trial);
-
-      if (craft !== null && craft.normalizedDiff.trim().length > 0) {
-        rawDiff = craft.normalizedDiff;
-      }
-    }
-
-    if (!rawDiff.trim()) {
-      continue;
-    }
-
-    const scrub = (content: string): string =>
-      scrubWorkspacePaths(content, trial.repo_dir);
-
-    const includeNotes = options?.includeNotes ?? false;
-
+  for (const { trial, scrubbedDiff, scrubbedTaskSpec } of extracted) {
     const evidence: JsonObject = includeNotes
       ? {
-          canonical_git_diff: scrub(rawDiff),
-          coder_final_text: scrub(trial.final_text),
-          task_spec: scrub(trial.task_spec),
+          canonical_git_diff: scrubbedDiff,
+          coder_final_text: scrubWorkspacePaths(
+            trial.final_text,
+            trial.repo_dir
+          ),
+          task_spec: scrubbedTaskSpec,
         }
       : {
-          canonical_git_diff: scrub(rawDiff),
-          task_spec: scrub(trial.task_spec),
+          canonical_git_diff: scrubbedDiff,
+          task_spec: scrubbedTaskSpec,
         };
 
     insertJudgeCase(byId, evidence, () =>
@@ -280,47 +305,66 @@ export const exportCoderDiffJudgePacket = async (
 };
 
 const isBoolean = Schema.is(Schema.Boolean);
-
-const hasExactKeys = (values: JsonObject, keys: readonly string[]): boolean =>
-  Object.keys(values).length === keys.length &&
-  keys.every((key) => Object.hasOwn(values, key));
+const EmptyObjectSchema = Schema.Record(Schema.String, Schema.Never);
 
 export const validateBlindJudgeAnswers = (
   packet: JudgePacket,
   rawAnswers: JsonValue
 ) => {
-  if (
-    !isJsonObject(rawAnswers) ||
-    !hasExactKeys(
-      rawAnswers,
-      packet.cases.map(({ id }) => id)
-    )
-  ) {
+  const topLevelSchema =
+    packet.cases.length === 0
+      ? EmptyObjectSchema
+      : Schema.Struct(
+          Object.fromEntries(packet.cases.map(({ id }) => [id, Schema.Unknown]))
+        );
+
+  const topLevel = Schema.decodeUnknownOption(topLevelSchema)(rawAnswers, {
+    onExcessProperty: "error",
+  });
+
+  if (Option.isNone(topLevel)) {
     throw new Error("Answers must contain exactly the packet's case IDs.");
   }
 
   const judgments = Object.fromEntries(
     packet.cases.map(({ id, rubric }) => {
-      const answers = rawAnswers[id];
+      const caseKeysSchema =
+        rubric.length === 0
+          ? EmptyObjectSchema
+          : Schema.Struct(
+              Object.fromEntries(rubric.map((key) => [key, Schema.Unknown]))
+            );
 
-      if (!isJsonObject(answers) || !hasExactKeys(answers, rubric)) {
+      const caseKeys = Schema.decodeUnknownOption(caseKeysSchema)(
+        topLevel.value[id],
+        { onExcessProperty: "error" }
+      );
+
+      if (Option.isNone(caseKeys)) {
         throw new Error(`Case ${id} must contain exactly its rubric keys.`);
       }
 
-      return [
-        id,
-        Object.fromEntries(
-          rubric.map((key) => {
-            const value = answers[key];
+      const caseBooleansSchema =
+        rubric.length === 0
+          ? EmptyObjectSchema
+          : Schema.Struct(
+              Object.fromEntries(rubric.map((key) => [key, Schema.Boolean]))
+            );
 
-            if (!isBoolean(value)) {
-              throw new Error(`Answer ${id}.${key} must be a boolean.`);
-            }
+      const decoded = Schema.decodeUnknownOption(caseBooleansSchema)(
+        caseKeys.value,
+        { onExcessProperty: "error" }
+      );
 
-            return [key, value];
-          })
-        ),
-      ];
+      if (Option.isNone(decoded)) {
+        const badKey = rubric.find((key) => !isBoolean(caseKeys.value[key]));
+
+        throw new Error(
+          `Answer ${id}.${badKey ?? "unknown"} must be a boolean.`
+        );
+      }
+
+      return [id, decoded.value];
     })
   );
 
@@ -445,9 +489,6 @@ export const buildPairwiseJudgeCases = async (
   judgeModel: string,
   options?: Pick<CoderDiffJudgeOptions, "normalize" | "passingOnly">
 ): Promise<readonly PairwiseJudgeCase[]> => {
-  const passingOnly = options?.passingOnly ?? true;
-  const normalize = options?.normalize ?? true;
-
   const byCell = new Map<
     string,
     {
@@ -458,34 +499,10 @@ export const buildPairwiseJudgeCases = async (
   >();
 
   const candidateModels: string[] = [];
+  const extracted = await extractNormalizedCoderDiffs(results, options);
 
-  for (const trial of results) {
-    if (
-      (trial.role !== "coder" && trial.role !== "pair") ||
-      trial.checks.dry_run_fixture_ready === true ||
-      trial.partial ||
-      (passingOnly && !trial.passed)
-    ) {
-      continue;
-    }
-
-    let rawDiff = splitGitDiffSections(trial.git_diff).join("");
-
-    if (normalize) {
-      // oxlint-disable-next-line no-await-in-loop -- Normalize diffs sequentially to bound host formatter subprocesses.
-      const craft = await analyzeTrialCodeCraft(trial);
-
-      if (craft !== null && craft.normalizedDiff.trim().length > 0) {
-        rawDiff = craft.normalizedDiff;
-      }
-    }
-
-    if (!rawDiff.trim()) {
-      continue;
-    }
-
+  for (const { trial, scrubbedDiff, scrubbedTaskSpec } of extracted) {
     candidateModels.push(trial.model);
-    const scrubbedDiff = scrubWorkspacePaths(rawDiff, trial.repo_dir);
 
     const cell: PairwiseCellIdentity = {
       role: trial.role,
@@ -512,7 +529,7 @@ export const buildPairwiseJudgeCases = async (
       bucket.entries.push({
         model: trial.model,
         diff: scrubbedDiff,
-        taskSpec: scrubWorkspacePaths(trial.task_spec, trial.repo_dir),
+        taskSpec: scrubbedTaskSpec,
         addedLines: parseDiffMetrics(scrubbedDiff).addedLines,
       });
       byCell.set(cellKey, bucket);
@@ -558,32 +575,40 @@ export const formatPairwiseJudgePrompt = (
   ].join("\n");
 };
 
+const PairwiseChoiceSchema = Schema.Literals(["first", "second", "tie"]);
+
+const PairwiseResponseSchema = Schema.fromJsonString(
+  Schema.Struct({
+    winner: Schema.String,
+  })
+);
+
+const decodePairwiseChoice = Schema.decodeUnknownOption(PairwiseChoiceSchema);
+
+const decodePairwiseResponse = Schema.decodeUnknownOption(
+  PairwiseResponseSchema
+);
+
 export const parsePairwiseChoice = (text: string): PairwiseChoice => {
   const trimmed = text.trim();
+  const direct = decodePairwiseChoice(trimmed);
 
-  if (trimmed === "first" || trimmed === "second" || trimmed === "tie") {
-    return trimmed;
+  if (Option.isSome(direct)) {
+    return direct.value;
   }
 
   const fenced = /^```(?:json)?\s*\n(?<body>[\s\S]*?)\n```$/iu.exec(trimmed);
   const candidate = fenced?.groups?.body?.trim() ?? trimmed;
+  const parsed = decodePairwiseResponse(candidate);
 
-  try {
-    const parsed = parseJsonText(candidate);
+  if (Option.isSome(parsed)) {
+    const normalized = decodePairwiseChoice(
+      parsed.value.winner.trim().toLowerCase()
+    );
 
-    if (isJsonObject(parsed) && isString(parsed.winner)) {
-      const normalized = parsed.winner.trim().toLowerCase();
-
-      if (
-        normalized === "first" ||
-        normalized === "second" ||
-        normalized === "tie"
-      ) {
-        return normalized;
-      }
+    if (Option.isSome(normalized)) {
+      return normalized.value;
     }
-  } catch {
-    // Fall through to explicit invalid-response error.
   }
 
   throw new Error(
