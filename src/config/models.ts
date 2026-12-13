@@ -11,7 +11,7 @@ export const CODER_MODELS: readonly string[] = [
   "google/gemini-4-neon#medium",
   "anthropic/claude-sonnet-5-5#high",
   "anthropic/claude-opus-5-5#medium",
-  "anthropic/claude-fable-5-2#low",
+  "anthropic/claude-fable-5-2#medium",
   "deepseek/deepseek-flash#high",
 ];
 
@@ -23,7 +23,7 @@ export const REVIEWER_MODELS: readonly string[] = [
   "google/gemini-4-neon#high",
   "anthropic/claude-opus-5-5#medium",
   "anthropic/claude-opus-5-5#high",
-  "anthropic/claude-fable-5-2#low",
+  "anthropic/claude-fable-5-2#medium",
 ];
 
 export const PAIR_REVIEWER_MODELS: readonly string[] = [
