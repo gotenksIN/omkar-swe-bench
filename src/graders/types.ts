@@ -107,13 +107,15 @@ export interface CheckOutcomes {
 
 export interface GradeResult {
   readonly passed: boolean;
-  readonly score: number;
   readonly checks: CheckOutcomes;
   readonly notes: readonly string[];
-  readonly pedantryFlags: number;
   readonly falsePositiveP0P2: number;
+  readonly falsePositiveP0P1: number;
+  readonly falsePositiveP2: number;
   readonly nitpickP3: number;
   readonly severityOverstated: number;
+  readonly emittedFindings: number;
+  readonly validFindings: number;
   readonly defectRecall: number | null;
   readonly precision: number | null;
   readonly scopeBounced: boolean;
@@ -124,20 +126,21 @@ export interface GradeResult {
   readonly reviewerEmittedTrap: boolean | null;
 }
 
-interface GradeOptions extends Partial<
-  Omit<GradeResult, "passed" | "score" | "checks">
-> {
+interface GradeOptions extends Partial<Omit<GradeResult, "passed" | "checks">> {
   readonly timedOut: boolean;
   readonly exitCode?: number | null;
   readonly partial?: boolean;
 }
 
-const DEFAULT_GRADE_META: Omit<GradeResult, "passed" | "score" | "checks"> = {
+const DEFAULT_GRADE_META: Omit<GradeResult, "passed" | "checks"> = {
   notes: [],
-  pedantryFlags: 0,
   falsePositiveP0P2: 0,
+  falsePositiveP0P1: 0,
+  falsePositiveP2: 0,
   nitpickP3: 0,
   severityOverstated: 0,
+  emittedFindings: 0,
+  validFindings: 0,
   defectRecall: null,
   precision: null,
   scopeBounced: false,
@@ -162,10 +165,6 @@ export const computeGradeResult = (
     ...DEFAULT_GRADE_META,
     ...rest,
     checks,
-    score:
-      checkNames.length === 0 || invalidRun
-        ? 0
-        : passedCount / checkNames.length,
     passed:
       checkNames.length > 0 && passedCount === checkNames.length && !invalidRun,
   };

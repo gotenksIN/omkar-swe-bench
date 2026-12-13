@@ -67,16 +67,16 @@ const leaderboardRow = (summary: ModelRoleSummary): string =>
   tableRow([
     summary.label,
     summary.agentProfile,
-    formatPct(summary.passRate),
-    formatPct(summary.meanRawScore),
-    formatPct(summary.rawScoreSd),
+    summary.quality.toFixed(1),
+    formatPct(summary.passAt1),
+    formatNumber(summary.qualitySd, 1),
     formatNumber(summary.coldVisibleS, 2, "s"),
     formatNumber(summary.warmVisibleS, 2, "s"),
     formatNumber(summary.medianDecodeTokPerS, 0),
     formatNumber(summary.medianTotalTokPerS, 0),
     formatPct(summary.medianCacheHitRatio, 0),
     formatNumber(summary.medianWallS, 1, "s"),
-    formatUsd(summary.medianCostUsd, 4),
+    formatUsd(summary.meanAttemptCostUsd, 4),
   ]);
 
 export const renderMarkdownReport = (
@@ -100,32 +100,26 @@ export const renderMarkdownReport = (
       continue;
     }
 
-    const rows = groups.toSorted(
-      (left, right) =>
-        right.meanRawScore - left.meanRawScore ||
-        left.medianWallS - right.medianWallS
-    );
-
     lines.push(
       `## ${role} leaderboard`,
       "",
       ...tableHeader([
         "Model",
         "Profile",
+        "Q",
         "Pass@1",
-        "Mean score",
-        "Score SD",
+        "Q SD",
         "Cold visible",
         "Warm visible",
         "Decode tok/s",
         "Total tok/s",
         "Cache hit",
         "Wall",
-        "Cost",
+        "Cost/task",
       ])
     );
 
-    for (const row of rows) {
+    for (const row of groups) {
       lines.push(leaderboardRow(row));
     }
 
@@ -140,23 +134,25 @@ export const renderMarkdownReport = (
       "Model",
       "Profile",
       "Rep",
-      "Pass",
-      "Score",
+      "Resolved",
+      "Q",
       "Wall",
       "Cold visible",
       "Notes",
     ])
   );
 
-  for (const trial of results) {
+  for (const item of summary.scoredTrials) {
+    const { trial } = item;
+
     lines.push(
       tableRow([
         trial.task_id,
         modelLabelForTrial(trial),
         trial.agent_profile,
         String(trial.repetition),
-        trial.passed ? "Yes" : "No",
-        formatPct(trial.score),
+        item.resolved ? "Yes" : "No",
+        item.quality.toFixed(1),
         formatNumber(trial.wall_s, 1, "s"),
         formatNumber(trial.first_ttfvt_s, 2, "s"),
         trial.notes.join("; "),
@@ -175,7 +171,7 @@ const replicateAndTieNotes = (rows: readonly ModelRoleSummary[]): string[] => {
     const summary = rows
       .map(
         (row) =>
-          `${displayModelLabel(row.label)}: med ${row.lsasMedian.toFixed(1)} (${row.lsasMin.toFixed(1)}–${row.lsasMax.toFixed(1)}), pass^k ${row.passAllKCount}/${row.cellCount}`
+          `${displayModelLabel(row.label)}: cell-med ${row.meanOfCellMedians.toFixed(1)} (${row.meanOfCellMins.toFixed(1)}–${row.meanOfCellMaxes.toFixed(1)}), Pass@k ${formatPct(row.passAtK, 0)}, Pass^k ${row.passAllKCount}/${row.cellCount}`
       )
       .join("; ");
 
@@ -200,10 +196,10 @@ const replicateAndTieNotes = (rows: readonly ModelRoleSummary[]): string[] => {
     if (
       upper !== undefined &&
       lower !== undefined &&
-      upper.lsas - lower.lsas <= tieBand
+      upper.quality - lower.quality <= tieBand
     ) {
       ties.push(
-        `${displayModelLabel(upper.label)} vs ${displayModelLabel(lower.label)} (Δ ${(upper.lsas - lower.lsas).toFixed(1)})`
+        `${displayModelLabel(upper.label)} vs ${displayModelLabel(lower.label)} (Δ ${(upper.quality - lower.quality).toFixed(1)})`
       );
     }
   }
@@ -211,7 +207,7 @@ const replicateAndTieNotes = (rows: readonly ModelRoleSummary[]): string[] => {
   if (ties.length > 0) {
     notes.push(
       "",
-      `Close-score ties (within ${tieBand.toFixed(1)} LSAS): ${ties.join("; ")}.`
+      `Close-score ties (within ${tieBand.toFixed(1)} Q): ${ties.join("; ")}.`
     );
   }
 
@@ -240,10 +236,10 @@ const compactRoleTableLines = (
         tableRow([
           String(index + 1),
           displayModelLabel(row.label),
-          row.lsas.toFixed(1),
+          row.quality.toFixed(1),
           row.defectRecall === null ? "—" : formatPct(row.defectRecall, 0),
           alarms,
-          formatUsd(row.totalCostUsd, 2),
+          formatUsd(row.totalAttemptCostUsd, 2),
         ])
       );
     }
@@ -255,7 +251,7 @@ const compactRoleTableLines = (
 
   const lines = [
     ...tableHeader(
-      ["Rank", "Model", "LSAS", "Pass@1", "Cost · Wall"],
+      ["Rank", "Model", "Q", "Pass@1", "Cost · Wall"],
       ["right", "left", "right", "right", "right"]
     ),
   ];
@@ -265,9 +261,9 @@ const compactRoleTableLines = (
       tableRow([
         String(index + 1),
         displayModelLabel(row.label),
-        row.lsas.toFixed(1),
-        `${row.passedCount}/${row.trials} (${formatPct(row.passRate, 0)})`,
-        `${formatUsd(row.totalCostUsd, 2)} · ${formatNumber(row.medianWallS, 0, "s")}`,
+        row.quality.toFixed(1),
+        `${row.resolvedCount}/${row.evaluatedTrials} (${formatPct(row.passAt1, 0)})`,
+        `${formatUsd(row.totalAttemptCostUsd, 2)} · ${formatNumber(row.par1WallS, 0, "s")}`,
       ])
     );
   }
@@ -338,14 +334,17 @@ const fullRoleTableLines = (
           ? [
               String(index + 1),
               `\`${row.label}\``,
-              row.lsas.toFixed(1),
-              formatPct(row.passRate),
-              `${row.passedCount}/${row.trials}`,
+              row.quality.toFixed(1),
+              formatPct(row.passAt1),
+              `${row.resolvedCount}/${row.evaluatedTrials}`,
               row.defectRecall === null ? "—" : formatPct(row.defectRecall),
+              row.findingPrecision === null
+                ? "—"
+                : formatPct(row.findingPrecision),
               String(row.falsePositiveP0P2),
               String(row.nitpickP3),
-              formatUsd(row.totalCostUsd, 2),
-              formatNumber(row.medianWallS, 1, "s"),
+              formatUsd(row.meanAttemptCostUsd, 3),
+              formatNumber(row.par1WallS, 1, "s"),
               formatNumber(row.coldVisibleS, 2, "s"),
               formatNumber(row.medianTotalTokPerS, 0),
               formatPct(row.medianReasoningShare, 0),
@@ -353,14 +352,13 @@ const fullRoleTableLines = (
           : [
               String(index + 1),
               `\`${row.label}\``,
-              row.lsas.toFixed(1),
-              formatPct(row.zsdrRate),
-              formatPct(row.passRate),
-              `${row.passedCount}/${row.trials}`,
-              formatPct(row.meanRawScore),
+              row.quality.toFixed(1),
+              formatPct(row.passAt1),
+              `${row.resolvedCount}/${row.evaluatedTrials}`,
+              formatNumber(row.ci95HalfWidth, 1),
               formatNumber(row.medianDiffRatio, 2, "×"),
-              formatUsd(row.totalCostUsd, 2),
-              formatNumber(row.medianWallS, 1, "s"),
+              formatUsd(row.meanAttemptCostUsd, 3),
+              formatNumber(row.par1WallS, 1, "s"),
               formatNumber(row.coldVisibleS, 2, "s"),
               formatNumber(row.medianTotalTokPerS, 0),
               formatPct(row.medianReasoningShare, 0),
@@ -441,8 +439,8 @@ const highlightRows = (summary: BenchmarkSummary): string[] => {
     items.push([
       "Top Code Reviewer",
       displayModelLabel(topReviewer.model),
-      `LSAS ${topReviewer.lsas.toFixed(1)}`,
-      `$${topReviewer.totalCostUsd.toFixed(2)} · med ${topReviewer.medianWallS.toFixed(0)}s`,
+      `Q ${topReviewer.quality.toFixed(1)}`,
+      `$${topReviewer.totalAttemptCostUsd.toFixed(2)} · med ${topReviewer.medianWallS.toFixed(0)}s`,
     ]);
   }
 
@@ -479,13 +477,15 @@ export const renderDetailedReport = (
   };
 
   const passPct = formatPct(
-    summary.totalTrials === 0 ? 0 : summary.totalPassed / summary.totalTrials
+    summary.evaluatedTrials === 0
+      ? 0
+      : summary.totalResolved / summary.evaluatedTrials
   );
 
   const lines: string[] = [
     "# OmkarSWE bench — Evaluation Report",
     "",
-    `**${summary.totalTrials} trials** · **${summary.totalPassed}/${summary.totalTrials}** strict Pass@1 (${passPct}) · **$${summary.totalCostUsd.toFixed(2)}** total API cost`,
+    `**${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated trials** · **${summary.totalResolved}/${summary.evaluatedTrials}** Pass@1 (${passPct}) · **$${summary.totalAttemptCostUsd.toFixed(2)}** attempt API cost`,
     "",
     "Open [`report.html`](report.html) for interactive hover tooltips and phase tabs, or read [`craft.md`](craft.md) for host-side code craft metrics.",
     "",
@@ -545,8 +545,8 @@ export const renderDetailedReport = (
           String(index + 1),
           displayModelLabel(row.model),
           row.aci.toFixed(1),
-          `${row.passedCount}/${row.totalTrials} (${formatPct(row.passRate, 0)})`,
-          `${formatUsd(row.totalCostUsd, 2)} · ${formatMinutes(row.totalWallS)}`,
+          `${row.resolvedCount}/${row.evaluatedTrials} (${formatPct(row.passAt1, 0)})`,
+          `${formatUsd(row.totalAttemptCostUsd, 2)} · ${formatMinutes(row.par1WallS)}`,
         ])
       );
 
@@ -555,13 +555,12 @@ export const renderDetailedReport = (
           String(index + 1),
           `\`${row.model}\``,
           row.aci.toFixed(1),
-          row.solo.lsas.toFixed(1),
-          row.pair.lsas.toFixed(1),
-          `${formatPct(row.zsdrRate)} (${row.zsdrCount}/${row.totalTrials})`,
-          `${formatPct(row.passRate)} (${row.passedCount}/${row.totalTrials})`,
-          formatUsd(row.totalCostUsd, 2),
-          formatUsd(row.costPerCleanPassUsd, 3),
-          `${Math.round(row.totalWallS)}s`,
+          row.solo.quality.toFixed(1),
+          row.coderCollabQ.toFixed(1),
+          `${formatPct(row.passAt1)} (${row.resolvedCount}/${row.evaluatedTrials})`,
+          formatUsd(row.meanAttemptCostUsd, 3),
+          formatUsd(row.costPerResolvedUsd, 3),
+          `${Math.round(row.par1WallS)}s`,
           formatNumber(row.medianTotalTokPerS, 0),
           formatNumber(row.medianDiffRatio, 2, "×"),
         ])
@@ -674,9 +673,8 @@ export const renderDetailedReport = (
         trial.role,
         modelLabelForTrial(trial),
         item.tier,
-        item.lsas.toFixed(1),
-        trial.passed ? "Yes" : "No",
-        formatPct(trial.score),
+        item.quality.toFixed(1),
+        item.resolved ? "Yes" : "No",
         formatNumber(trial.wall_s, 1, "s"),
         formatUsd(trial.total_cost_usd, 4),
         detail,

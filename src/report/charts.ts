@@ -35,7 +35,7 @@ export const renderBenchmarkCharts = (
   const charts: GeneratedChart[] = [];
 
   if (summary.combinedCoderRows.length > 0) {
-    const trialCount = summary.combinedCoderRows[0]?.totalTrials ?? 0;
+    const trialCount = summary.combinedCoderRows[0]?.evaluatedTrials ?? 0;
 
     const costItems: ScatterItem[] = summary.combinedCoderRows.map((row) => ({
       id: row.model,
@@ -44,7 +44,7 @@ export const renderBenchmarkCharts = (
       provider: row.provider,
       x: row.totalCostUsd,
       y: row.aci,
-      tip: `${displayModelLabel(row.model)} | ACI ${row.aci.toFixed(1)} (Solo ${row.solo.lsas.toFixed(1)}, Pair ${row.pair.lsas.toFixed(1)}) | Pass ${row.passedCount}/${row.totalTrials} | ZSDR ${(100 * row.zsdrRate).toFixed(1)}% | Cost $${row.totalCostUsd.toFixed(2)} | Wall ${Math.round(row.totalWallS)}s`,
+      tip: `${displayModelLabel(row.model)} | ACI ${row.aci.toFixed(1)} (Solo ${row.solo.quality.toFixed(1)}, Collab ${row.coderCollabQ.toFixed(1)}) | Pass@1 ${row.resolvedCount}/${row.evaluatedTrials} (${(100 * row.passAt1).toFixed(1)}%) | Cost $${row.totalCostUsd.toFixed(2)} | Wall ${Math.round(row.totalWallS)}s`,
     }));
 
     charts.push(
@@ -99,11 +99,11 @@ export const renderBenchmarkCharts = (
     const costItems: ScatterItem[] = summary.coderRows.map((row) => ({
       id: row.label,
       label: displayModelLabel(row.model),
-      keyMetric: `${row.lsas.toFixed(1)} · $${row.totalCostUsd.toFixed(2)}`,
+      keyMetric: `${row.quality.toFixed(1)} · $${row.totalCostUsd.toFixed(2)}`,
       provider: row.provider,
       x: row.totalCostUsd,
-      y: row.lsas,
-      tip: `${displayModelLabel(row.model)} | Solo LSAS ${row.lsas.toFixed(1)} | Pass ${row.passedCount}/${row.trials} | ZSDR ${(100 * row.zsdrRate).toFixed(1)}% | Cost $${row.totalCostUsd.toFixed(2)} | Med wall ${row.medianWallS.toFixed(1)}s`,
+      y: row.quality,
+      tip: `${displayModelLabel(row.model)} | Solo Q ${row.quality.toFixed(1)} | Pass@1 ${row.resolvedCount}/${row.evaluatedTrials} (${(100 * row.passAt1).toFixed(1)}%) | Cost $${row.totalCostUsd.toFixed(2)} | Med wall ${row.medianWallS.toFixed(1)}s`,
     }));
 
     charts.push(
@@ -129,17 +129,17 @@ export const renderBenchmarkCharts = (
   }
 
   if (summary.reviewerRows.length > 0) {
-    const calNote = `${summary.reviewerRows[0]?.trials ?? 0} tasks`;
+    const calNote = `${summary.reviewerRows[0]?.evaluatedTrials ?? 0} tasks`;
 
     const reviewerCostItems: ScatterItem[] = summary.reviewerRows.map(
       (row) => ({
         id: row.label,
         label: displayModelLabel(row.model),
-        keyMetric: `${row.lsas.toFixed(1)} · $${row.totalCostUsd.toFixed(2)}`,
+        keyMetric: `${row.quality.toFixed(1)} · $${row.totalCostUsd.toFixed(2)}`,
         provider: row.provider,
         x: row.totalCostUsd,
-        y: row.lsas,
-        tip: `${displayModelLabel(row.model)} | Reviewer LSAS ${row.lsas.toFixed(1)} | Pass ${row.passedCount}/${row.trials} | FP ${row.falsePositiveP0P2}, P3 ${row.nitpickP3} | Cost $${row.totalCostUsd.toFixed(2)} | Med wall ${row.medianWallS.toFixed(1)}s`,
+        y: row.quality,
+        tip: `${displayModelLabel(row.model)} | Reviewer Q ${row.quality.toFixed(1)} | Pass@1 ${row.resolvedCount}/${row.evaluatedTrials} | FP ${row.falsePositiveP0P2}, P3 ${row.nitpickP3} | Cost $${row.totalCostUsd.toFixed(2)} | Med wall ${row.medianWallS.toFixed(1)}s`,
       })
     );
 

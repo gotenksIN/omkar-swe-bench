@@ -32,13 +32,12 @@ const renderCombinedCoderTable = (
       <td class="mono dim">${index + 1}</td>
       <td><span class="badge ${providerClass(row.provider)}"></span><span class="model-name" title="${esc(row.model)}">${esc(displayModelLabel(row.model))}</span></td>
       <td class="mono strong">${row.aci.toFixed(1)}</td>
-      <td class="mono">${row.solo.lsas.toFixed(1)}</td>
-      <td class="mono">${row.pair.lsas.toFixed(1)}</td>
-      <td class="mono">${pct(row.zsdrRate)} <span class="dim">(${row.zsdrCount}/${row.totalTrials})</span></td>
-      <td class="mono">${pct(row.passRate)} <span class="dim">(${row.passedCount}/${row.totalTrials})</span></td>
-      <td class="mono">${usd(row.totalCostUsd)}</td>
-      <td class="mono">${usd(row.costPerCleanPassUsd, 3)}</td>
-      <td class="mono">${Math.round(row.totalWallS)}s</td>
+      <td class="mono">${row.solo.quality.toFixed(1)}</td>
+      <td class="mono">${row.coderCollabQ.toFixed(1)}</td>
+      <td class="mono">${pct(row.passAt1)} <span class="dim">(${row.resolvedCount}/${row.evaluatedTrials})</span></td>
+      <td class="mono">${usd(row.totalAttemptCostUsd)}</td>
+      <td class="mono">${usd(row.costPerResolvedUsd, 3)}</td>
+      <td class="mono">${Math.round(row.par1WallS)}s</td>
       <td class="mono">${num(row.medianTotalTokPerS, 0)}</td>
       <td class="mono">${num(row.medianDiffRatio, 2, "×")}</td>
     </tr>`
@@ -50,9 +49,9 @@ const renderCombinedCoderTable = (
       <table>
         <thead>
           <tr>
-            <th>#</th><th>Coder Model</th><th>ACI</th><th>Solo LSAS</th><th>Pair LSAS</th>
-            <th>ZSDR</th><th>Pass@1</th><th>Total Cost</th><th>$/Clean Pass</th>
-            <th>Total Wall</th><th>Active tok/s</th><th>Diff Ratio</th>
+            <th>#</th><th>Coder Model</th><th>ACI</th><th>Solo Q</th><th>Collab Q</th>
+            <th>Pass@1</th><th>Attempt Cost</th><th>$/Resolved</th>
+            <th>PAR-1 Wall</th><th>Active tok/s</th><th>Prod Diff Ratio</th>
           </tr>
         </thead>
         <tbody>${body}</tbody>
@@ -74,19 +73,18 @@ const renderRoleTable = (
     <tr>
       <td class="mono dim">${index + 1}</td>
       <td><span class="badge ${providerClass(row.provider)}"></span><span class="model-name" title="${esc(row.label)}">${esc(displayModelLabel(row.label))}</span></td>
-      <td class="mono strong">${row.lsas.toFixed(1)}</td>
-      <td class="mono">${pct(row.passRate)} <span class="dim">(${row.passedCount}/${row.trials})</span></td>
+      <td class="mono strong">${row.quality.toFixed(1)}</td>
+      <td class="mono">${pct(row.passAt1)} <span class="dim">(${row.resolvedCount}/${row.evaluatedTrials})</span></td>
       ${
         isReviewer
           ? `<td class="mono">${row.defectRecall === null ? "—" : pct(row.defectRecall)}</td>
-           <td class="mono">${row.falsePositiveP0P2}</td>
-           <td class="mono">${row.nitpickP3}</td>`
-          : `<td class="mono">${pct(row.zsdrRate)} <span class="dim">(${row.zsdrCount}/${row.trials})</span></td>
-           <td class="mono">${pct(row.meanRawScore)}</td>
+           <td class="mono">${row.findingPrecision === null ? "—" : pct(row.findingPrecision)}</td>
+           <td class="mono">${row.falsePositiveP0P2} / ${row.nitpickP3}</td>`
+          : `<td class="mono">${num(row.ci95HalfWidth, 1, " ±")}</td>
            <td class="mono">${num(row.medianDiffRatio, 2, "×")}</td>`
       }
-      <td class="mono">${usd(row.totalCostUsd)}</td>
-      <td class="mono">${num(row.medianWallS, 1, "s")}</td>
+      <td class="mono">${usd(row.meanAttemptCostUsd, 3)}</td>
+      <td class="mono">${num(row.par1WallS, 1, "s")}</td>
       <td class="mono">${num(row.coldVisibleS, 2, "s")}</td>
       <td class="mono">${num(row.medianTotalTokPerS, 0)}</td>
       <td class="mono">${pct(row.medianReasoningShare, 0)}</td>
@@ -99,13 +97,13 @@ const renderRoleTable = (
       <table>
         <thead>
           <tr>
-            <th>#</th><th>Model</th><th>LSAS</th><th>Pass@1</th>
+            <th>#</th><th>Model</th><th>Q</th><th>Pass@1</th>
             ${
               isReviewer
-                ? "<th>Defect Recall</th><th>P0–P2 FPs</th><th>P3 Nits</th>"
-                : "<th>ZSDR</th><th>Mean Check</th><th>Diff Ratio</th>"
+                ? "<th>Micro-Recall</th><th>Precision</th><th>FP / P3</th>"
+                : "<th>95% CI</th><th>Prod Diff Ratio</th>"
             }
-            <th>Suite Cost</th><th>Med Wall</th><th>Cold TTFT</th><th>Active tok/s</th><th>Reasoning %</th>
+            <th>Cost / Task</th><th>PAR-1 Wall</th><th>Cold TTFT</th><th>Active tok/s</th><th>Reasoning %</th>
           </tr>
         </thead>
         <tbody>${body}</tbody>
@@ -275,8 +273,8 @@ export const renderHtmlReport = (
   }[] = [
     {
       label: "Evaluated Trials",
-      value: `${summary.totalPassed}/${summary.totalTrials}`,
-      sub: `${pct(summary.totalTrials === 0 ? 0 : summary.totalPassed / summary.totalTrials)} strict Pass@1 · $${summary.totalCostUsd.toFixed(2)} total`,
+      value: `${summary.totalResolved}/${summary.evaluatedTrials}`,
+      sub: `${pct(summary.evaluatedTrials === 0 ? 0 : summary.totalResolved / summary.evaluatedTrials)} Pass@1 · ${summary.evaluatedTrials}/${summary.scheduledTrials} coverage · $${summary.totalAttemptCostUsd.toFixed(2)}`,
     },
   ];
 
@@ -284,21 +282,21 @@ export const renderHtmlReport = (
     kpis.push({
       label: "Top Autonomous Coder (ACI)",
       value: displayModelLabel(topCoder.model),
-      sub: `ACI ${topCoder.aci.toFixed(1)} · ZSDR ${pct(topCoder.zsdrRate)} · $${topCoder.totalCostUsd.toFixed(2)}`,
+      sub: `ACI ${topCoder.aci.toFixed(1)} · Pass@1 ${pct(topCoder.passAt1)} · $${topCoder.meanAttemptCostUsd.toFixed(3)}/task`,
     });
   } else if (topSolo !== undefined) {
     kpis.push({
-      label: "Top Standalone Coder (LSAS)",
+      label: "Top Standalone Coder (Q)",
       value: displayModelLabel(topSolo.model),
-      sub: `LSAS ${topSolo.lsas.toFixed(1)} · Pass ${topSolo.passedCount}/${topSolo.trials} · $${topSolo.totalCostUsd.toFixed(2)}`,
+      sub: `Q ${topSolo.quality.toFixed(1)} · Pass@1 ${topSolo.resolvedCount}/${topSolo.evaluatedTrials} · $${topSolo.meanAttemptCostUsd.toFixed(3)}/task`,
     });
   }
 
   if (topReviewer !== undefined) {
     kpis.push({
-      label: "Top Code Reviewer (LSAS)",
+      label: "Top Code Reviewer (Q)",
       value: displayModelLabel(topReviewer.model),
-      sub: `LSAS ${topReviewer.lsas.toFixed(1)} · ${topReviewer.passedCount}/${topReviewer.trials} pass · med ${topReviewer.medianWallS.toFixed(1)}s`,
+      sub: `Q ${topReviewer.quality.toFixed(1)} · ${topReviewer.resolvedCount}/${topReviewer.evaluatedTrials} pass · med ${topReviewer.medianWallS.toFixed(1)}s`,
     });
   }
 
@@ -306,7 +304,7 @@ export const renderHtmlReport = (
     kpis.push({
       label: "Top Pair Cell",
       value: displayModelLabel(topPair.label),
-      sub: `LSAS ${topPair.lsas.toFixed(1)} · ${topPair.passedCount}/${topPair.trials} · med ${topPair.medianWallS.toFixed(1)}s`,
+      sub: `Pair Q ${topPair.quality.toFixed(1)} · ${topPair.resolvedCount}/${topPair.evaluatedTrials} · med ${topPair.medianWallS.toFixed(1)}s`,
     });
   }
 

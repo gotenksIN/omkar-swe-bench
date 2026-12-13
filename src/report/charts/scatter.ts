@@ -413,7 +413,7 @@ export const renderReviewerCalibration = (
 
     const recallPct = (row.defectRecall ?? 1) * 100;
     const displayName = displayModelLabel(row.model);
-    const tip = `${displayName} | LSAS ${row.lsas.toFixed(1)} | Recall ${recallPct.toFixed(1)}% | FP ${row.falsePositiveP0P2}, P3 ${row.nitpickP3} | Wall ${row.medianWallS.toFixed(1)}s | Cost $${row.totalCostUsd.toFixed(2)}`;
+    const tip = `${displayName} | Q ${row.quality.toFixed(1)} | Recall ${recallPct.toFixed(1)}% | FP ${row.falsePositiveP0P2}, P3 ${row.nitpickP3} | Wall ${row.medianWallS.toFixed(1)}s | Cost $${row.totalCostUsd.toFixed(2)}`;
 
     parts.push(
       `<g class="chart-point" data-tip="${esc(tip)}">${renderNumberedBadge(pt.x, pt.y, i + 1, row.provider, badgeR, false)}</g>`

@@ -484,7 +484,8 @@ export const reviewGrade = (
 
   const scopeBounced = scopeNeeded(evidence.finalText);
   const checks: Record<string, boolean> = {};
-  let falsePositiveP0P2 = 0;
+  let falsePositiveP0P1 = 0;
+  let falsePositiveP2 = 0;
   let nitpickP3 = 0;
   let severityOverstated = 0;
 
@@ -526,17 +527,20 @@ export const reviewGrade = (
 
     if (finding.severity === 3) {
       nitpickP3 += 1;
+    } else if (finding.severity === 2) {
+      falsePositiveP2 += 1;
     } else {
-      falsePositiveP0P2 += 1;
+      falsePositiveP0P1 += 1;
     }
   }
 
-  const pedantryFlags = falsePositiveP0P2 + nitpickP3;
-  const validFindings = findings.length - pedantryFlags;
+  const falsePositiveP0P2 = falsePositiveP0P1 + falsePositiveP2;
+  const falseAlarms = falsePositiveP0P2 + nitpickP3;
+  const validFindings = findings.length - falseAlarms;
 
   checks.precision_no_false_alarms = spec.bounce
     ? findings.length === 0
-    : pedantryFlags === 0;
+    : falseAlarms === 0;
   checks.exclusion_respected = !findings.some(({ body }) =>
     Iterator.from(citations(body, evidence.repoDir)).some(({ path }) =>
       excluded.has(path)
@@ -559,9 +563,12 @@ export const reviewGrade = (
   return computeGradeResult(checks, {
     timedOut: evidence.timedOut,
     falsePositiveP0P2,
+    falsePositiveP0P1,
+    falsePositiveP2,
     nitpickP3,
     severityOverstated,
-    pedantryFlags,
+    emittedFindings: findings.length,
+    validFindings,
     defectRecall: spec.defects.length
       ? matches.size / spec.defects.length
       : null,

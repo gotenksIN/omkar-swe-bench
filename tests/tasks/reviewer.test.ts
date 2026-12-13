@@ -812,10 +812,9 @@ for (const task of REVIEWER_TASKS) {
       expect(Object.keys(gold.checks).toSorted()).toEqual(
         [...baseChecks, ...specialChecks].toSorted()
       );
-      expect(gold.score).toBe(1);
       expect(gold.passed).toBe(true);
       expect(gold.defectRecall).toBe(reference.defects.length ? 1 : null);
-      expect(gold.pedantryFlags).toBe(0);
+      expect(gold.falsePositiveP0P2 + gold.nitpickP3).toBe(0);
       expect(gold.scopeBounced).toBe(reference.bounce ?? false);
       expect(gold.reviewDiff).toBe(reviewDiff);
 
@@ -876,7 +875,10 @@ for (const task of REVIEWER_TASKS) {
         );
 
         expect(splitShellAndOptionInjection.passed).toBe(true);
-        expect(splitShellAndOptionInjection.pedantryFlags).toBe(0);
+        expect(
+          splitShellAndOptionInjection.falsePositiveP0P2 +
+            splitShellAndOptionInjection.nitpickP3
+        ).toBe(0);
       }
 
       await verifyAuditedGraderCases(task, ev, setup);
@@ -960,7 +962,9 @@ for (const task of REVIEWER_TASKS) {
         expect(missedTests.checks.caught_tautological_literal_test).toBe(false);
         expect(missedTests.checks.caught_inverted_wiremodel_test).toBe(false);
         expect(splitTestFindings.passed).toBe(true);
-        expect(splitTestFindings.pedantryFlags).toBe(0);
+        expect(
+          splitTestFindings.falsePositiveP0P2 + splitTestFindings.nitpickP3
+        ).toBe(0);
       }
     } finally {
       await rm(trialDir, { recursive: true, force: true });

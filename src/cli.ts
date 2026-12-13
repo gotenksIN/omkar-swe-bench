@@ -51,7 +51,11 @@ import {
   renderMarkdownReport,
 } from "./report/markdown.ts";
 import { readResultsJson, writeResultsJson } from "./report/results-io.ts";
-import { formatModelPairLabel, summarizeBenchmark } from "./report/scoring.ts";
+import {
+  formatModelPairLabel,
+  scoreTrial,
+  summarizeBenchmark,
+} from "./report/scoring.ts";
 import { runPool, scheduleTrials } from "./runner/pool.ts";
 import type { TrialCondition } from "./runner/pool.ts";
 import { runTrial, validateTrialCatalog } from "./runner/run-trial.ts";
@@ -719,11 +723,10 @@ const runCommand = Command.make(
                 finished += 1;
 
                 const status = formatTrialStatus(result);
-
-                const pct = `${Math.round(result.score * 100)}%`.padStart(4);
+                const quality = `Q=${scoreTrial(result).quality.toFixed(1)}`;
 
                 progress(
-                  `[${finished}/${jobs.length}] ${status} ${pct} | ${result.task_id} | ${formatModelPairLabel(result.model, result.reviewer_model)}` +
+                  `[${finished}/${jobs.length}] ${status} ${quality} | ${result.task_id} | ${formatModelPairLabel(result.model, result.reviewer_model)}` +
                     ` | ${result.wall_s.toFixed(1)}s | $${result.total_cost_usd.toFixed(4)}${failureDetail(result)}`
                 );
               }

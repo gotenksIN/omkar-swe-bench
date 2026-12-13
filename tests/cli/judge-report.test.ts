@@ -111,7 +111,12 @@ test("renders role leaderboards, population variation, medians and ordered trial
       wall_s: 4,
       total_cost_usd: 0.04,
       passed: false,
-      score: 0.5,
+      checks: {
+        caught_bug: false,
+        precision_no_false_alarms: true,
+        bounce_correctness: true,
+        read_only_clean_repo: true,
+      },
       notes: ["Pipes | and\nlines"],
     }),
     trial({
@@ -119,16 +124,26 @@ test("renders role leaderboards, population variation, medians and ordered trial
       model: "quicker",
       agent_profile: "neutral",
       wall_s: 2,
-      score: 0.75,
       passed: false,
+      checks: {
+        caught_bug: false,
+        precision_no_false_alarms: true,
+        bounce_correctness: true,
+        read_only_clean_repo: true,
+      },
     }),
     trial({ task_id: "fifth", role: "coder", model: "standalone" }),
     trial({
       task_id: "sixth",
       model: "variable",
       agent_profile: "file:alternate",
-      score: 0.25,
       passed: false,
+      checks: {
+        caught_bug: false,
+        precision_no_false_alarms: true,
+        bounce_correctness: true,
+        read_only_clean_repo: true,
+      },
     }),
   ]);
 
@@ -141,18 +156,18 @@ test("renders role leaderboards, population variation, medians and ordered trial
     "## Per-trial breakdown",
   ]);
   expect(markdown).toContain(
-    "| Model | Profile | Pass@1 | Mean score | Score SD | Cold visible | Warm visible | Decode tok/s | Total tok/s | Cache hit | Wall | Cost |"
+    "| Model | Profile | Q | Pass@1 | Q SD | Cold visible | Warm visible | Decode tok/s | Total tok/s | Cache hit | Wall | Cost/task |"
   );
   expect(markdown).toContain(
-    "| variable | neutral | 50.0% | 75.0% | 25.0% | 2.25s | 2.50s | 50 | 200 | 25% | 6.0s | $0.0300 |"
+    "| variable | neutral | 100.0 | 50.0% | 0.0 | 2.25s | 2.50s | 50 | 200 | 25% | 6.0s | $0.0000 |"
   );
   expect(markdown).toContain(
-    "| quicker | neutral | 0.0% | 75.0% | 0.0% | — | — | — | — | 0% | 2.0s | $0.0000 |"
+    "| quicker | neutral | 100.0 | 0.0% | 0.0 | — | — | — | — | 0% | 2.0s | $0.0000 |"
   );
-  expect(markdown.indexOf("| quicker | neutral")).toBeLessThan(
-    markdown.indexOf("| variable | neutral")
+  expect(markdown.indexOf("| variable | neutral")).toBeLessThan(
+    markdown.indexOf("| quicker | neutral")
   );
-  expect(markdown).toContain("| variable | file:alternate | 0.0% | 25.0% |");
+  expect(markdown).toContain("| variable | file:alternate | 100.0 | 0.0% |");
   expect(markdown).toContain("| coder -> reviewer |");
   expect(markdown).toContain("Pipes \\| and lines");
   expect(
@@ -1096,7 +1111,7 @@ await server.stop(true);
     expect(checkpoints).toEqual([1, 2]);
     expect(results[0]).toMatchObject({
       passed: true,
-      score: 1,
+      status: "evaluated",
       outer_retries: 1,
       retry_cost_usd: 0.05,
       root_cost_usd: 0.03,
@@ -1105,7 +1120,7 @@ await server.stop(true);
     });
     expect(results[1]).toMatchObject({
       passed: false,
-      score: 0,
+      status: "infra_error",
       exit_code: 0,
       partial: false,
       checks: { grader_error: false },

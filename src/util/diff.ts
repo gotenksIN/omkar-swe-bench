@@ -147,6 +147,11 @@ const applyHunkLine = (state: DiffParseState, line: string): void => {
   }
 };
 
+export const isTestFile = (relPath: string): boolean =>
+  /(?:^|\/)tests?\//u.test(relPath) ||
+  /(?:^|\/)test_[^/]+\.py$/u.test(relPath) ||
+  /\.test\.[cm]?[jt]sx?$/u.test(relPath);
+
 export const parseUnifiedDiff = (diffText: string): ParsedUnifiedDiff => {
   const files: MutableDiffFile[] = [];
 

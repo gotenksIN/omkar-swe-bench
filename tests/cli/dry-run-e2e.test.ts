@@ -98,7 +98,7 @@ test("dry-runs all tasks and rebuilds the Markdown report identically", async ()
   for (const result of results) {
     expect(result).toMatchObject({
       passed: true,
-      score: 1,
+      status: "evaluated",
       checks: { dry_run_fixture_ready: true },
       agent_profile: "neutral",
       exit_code: 0,

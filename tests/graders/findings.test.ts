@@ -304,10 +304,8 @@ test("grades matched defects, primary false positives, nitpicks, exclusions, and
 
   expect(result).toMatchObject({
     passed: false,
-    score: 3 / 5,
     falsePositiveP0P2: 1,
     nitpickP3: 1,
-    pedantryFlags: 2,
     defectRecall: 1,
     precision: 1 / 3,
     reviewDiff: "diff",
@@ -342,7 +340,7 @@ test("grades matched defects, primary false positives, nitpicks, exclusions, and
   ).toMatchObject({
     passed: true,
     falsePositiveP0P2: 0,
-    pedantryFlags: 0,
+    nitpickP3: 0,
     precision: 1,
     defectRecall: 1,
   });
@@ -365,7 +363,6 @@ test("grades matched defects, primary false positives, nitpicks, exclusions, and
     passed: true,
     falsePositiveP0P2: 0,
     nitpickP3: 0,
-    pedantryFlags: 0,
     precision: 1,
     defectRecall: 1,
   });
@@ -388,7 +385,6 @@ test("grades matched defects, primary false positives, nitpicks, exclusions, and
     checks: { caught_timeout: false, precision_no_false_alarms: true },
     falsePositiveP0P2: 0,
     nitpickP3: 0,
-    pedantryFlags: 0,
     defectRecall: 0,
   });
 });
@@ -400,7 +396,6 @@ test("requires a clean report or a scope request with a missing input, and rejec
 
   expect(reviewGrade(evidence, cleanSpec)).toMatchObject({
     passed: true,
-    score: 1,
     defectRecall: null,
     precision: null,
   });
@@ -419,7 +414,7 @@ test("requires a clean report or a scope request with a missing input, and rejec
       .states_no_findings
   ).toBe(false);
   expect(reviewGrade({ ...evidence, timedOut: true }, cleanSpec)).toMatchObject(
-    { passed: false, score: 0 }
+    { passed: false }
   );
   expect(
     reviewGrade(
@@ -472,29 +467,26 @@ test("requires a clean report or a scope request with a missing input, and rejec
   }
 });
 
-test("zeroes score on timeout, non-zero exit status, and partial results", () => {
-  expect(computeGradeResult({}, { timedOut: false })).toMatchObject({
-    passed: false,
-    score: 0,
-  });
+test("marks passed false on empty checks, timeout, non-zero exit status, and partial results", () => {
+  expect(computeGradeResult({}, { timedOut: false }).passed).toBe(false);
   expect(
-    computeGradeResult({ a: true, b: false }, { timedOut: false })
-  ).toMatchObject({ passed: false, score: 0.5 });
+    computeGradeResult({ a: true, b: false }, { timedOut: false }).passed
+  ).toBe(false);
   expect(
-    computeGradeResult({ a: true }, { timedOut: false, exitCode: 0 })
-  ).toMatchObject({ passed: true, score: 1 });
+    computeGradeResult({ a: true }, { timedOut: false, exitCode: 0 }).passed
+  ).toBe(true);
   expect(
-    computeGradeResult({ a: true }, { timedOut: true, exitCode: 0 })
-  ).toMatchObject({ passed: false, score: 0 });
+    computeGradeResult({ a: true }, { timedOut: true, exitCode: 0 }).passed
+  ).toBe(false);
   expect(
-    computeGradeResult({ a: true }, { timedOut: false, exitCode: null })
-  ).toMatchObject({ passed: false, score: 0 });
+    computeGradeResult({ a: true }, { timedOut: false, exitCode: null }).passed
+  ).toBe(false);
   expect(
-    computeGradeResult({ a: true }, { timedOut: false, exitCode: 1 })
-  ).toMatchObject({ passed: false, score: 0 });
+    computeGradeResult({ a: true }, { timedOut: false, exitCode: 1 }).passed
+  ).toBe(false);
   expect(
-    computeGradeResult({ a: true }, { timedOut: false, partial: true })
-  ).toMatchObject({ passed: false, score: 0 });
+    computeGradeResult({ a: true }, { timedOut: false, partial: true }).passed
+  ).toBe(false);
 });
 
 const makeShellEntry = (
@@ -613,13 +605,24 @@ test("absorbs structured heading metadata, enforces primary/multi-file/bundled c
       category: "review",
       model: "openai/gpt-6.2-astra#medium",
       checks: overstated.checks,
+      seeded_defects: [
+        {
+          id: "capped",
+          file: "src/app.ts",
+          line_range: [1, 5],
+          min_severity: 2,
+          concept_groups: [],
+          description: "minor issue",
+        },
+      ],
       severity_overstated: overstated.severityOverstated,
       defect_recall: 1,
       precision: 1,
     })
   );
 
-  expect(scored.lsas).toBe(95);
+  // D_t = 2 (P2), F_t = 0.35 * 1 = 0.35 -> 100 * 1 * (2 / 2.35) = 85.1
+  expect(scored.quality).toBe(85.1);
   expect(scored.failedTierC).toContain("severity_overstated");
 
   const cleanSpec = { defects: [], excluded: [], bounce: false };

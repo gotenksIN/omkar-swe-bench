@@ -31,7 +31,7 @@ export const renderFailureTaxonomy = (summary: BenchmarkSummary): string => {
         provider: row.provider,
         label: displayModelLabel(row.model),
         scoreLabel: `ACI ${row.aci.toFixed(1)}`,
-        total: row.totalTrials,
+        total: row.scheduledTrials,
         counts: row.tierCounts,
       });
     }
@@ -41,8 +41,8 @@ export const renderFailureTaxonomy = (summary: BenchmarkSummary): string => {
         section: "Standalone Coders",
         provider: row.provider,
         label: displayModelLabel(row.model),
-        scoreLabel: `LSAS ${row.lsas.toFixed(1)}`,
-        total: row.trials,
+        scoreLabel: `Q ${row.quality.toFixed(1)}`,
+        total: row.scheduledTrials,
         counts: row.tierCounts,
       });
     }
@@ -53,8 +53,8 @@ export const renderFailureTaxonomy = (summary: BenchmarkSummary): string => {
       section: "Code Reviewers",
       provider: row.provider,
       label: displayModelLabel(row.model),
-      scoreLabel: `LSAS ${row.lsas.toFixed(1)}`,
-      total: row.trials,
+      scoreLabel: `Q ${row.quality.toFixed(1)}`,
+      total: row.scheduledTrials,
       counts: row.tierCounts,
     });
   }
@@ -240,13 +240,19 @@ export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
         continue;
       }
 
-      const accent = matrixAccentVar(cell.lsas);
-      const tip = `${displayModelLabel(coder)} → ${displayModelLabel(reviewer)} | LSAS ${cell.lsas.toFixed(1)} | Pass ${cell.passedCount}/${cell.trials} | ZSDR ${(100 * cell.zsdrRate).toFixed(0)}% | Cost $${cell.totalCostUsd.toFixed(2)} | Med wall ${cell.medianWallS.toFixed(1)}s`;
+      const accent = matrixAccentVar(cell.pairSystemQ);
+
+      const synergyStr =
+        cell.synergyDelta === null
+          ? ""
+          : ` | Synergy ${cell.synergyDelta >= 0 ? "+" : ""}${(100 * cell.synergyDelta).toFixed(1)}pp`;
+
+      const tip = `${displayModelLabel(coder)} → ${displayModelLabel(reviewer)} | Pair Q ${cell.pairSystemQ.toFixed(1)} | Pass@1 ${cell.resolvedCount}/${cell.evaluatedTrials}${synergyStr} | Cost $${cell.totalCostUsd.toFixed(2)} | Med wall ${cell.medianWallS.toFixed(1)}s`;
       parts.push(
         `<g class="chart-point" data-tip="${esc(tip)}">`,
         `<rect x="${x + 6}" y="${y + 6}" width="${colW - 12}" height="${rowH - 12}" rx="8" fill="var(--c-muted-bg)" stroke="var(--c-border)" stroke-width="1"/>`,
         `<circle cx="${x + 20}" cy="${y + 24}" r="4" fill="${accent}"/>`,
-        `<text x="${(x + colW / 2 + 6).toFixed(1)}" y="${y + 28}" text-anchor="middle" fill="var(--c-text)" font-family="${FONT_MONO}" font-size="13" font-weight="600">LSAS ${cell.lsas.toFixed(1)} · ${cell.passedCount}/${cell.trials}</text>`,
+        `<text x="${(x + colW / 2 + 6).toFixed(1)}" y="${y + 28}" text-anchor="middle" fill="var(--c-text)" font-family="${FONT_MONO}" font-size="13" font-weight="600">Q ${cell.pairSystemQ.toFixed(1)} · ${cell.resolvedCount}/${cell.evaluatedTrials}</text>`,
         `<text x="${(x + colW / 2 + 6).toFixed(1)}" y="${y + 46}" text-anchor="middle" fill="var(--c-muted)" font-family="${FONT_MONO}" font-size="11.5">$${cell.totalCostUsd.toFixed(2)} · med ${cell.medianWallS.toFixed(1)}s</text>`,
         "</g>"
       );
@@ -272,8 +278,8 @@ export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
       (cell) => cell.reviewerModel === reviewer
     );
 
-    const passed = cells.reduce((sum, cell) => sum + cell.passedCount, 0);
-    const total = cells.reduce((sum, cell) => sum + cell.trials, 0);
+    const passed = cells.reduce((sum, cell) => sum + cell.resolvedCount, 0);
+    const total = cells.reduce((sum, cell) => sum + cell.evaluatedTrials, 0);
     const cost = cells.reduce((sum, cell) => sum + cell.totalCostUsd, 0);
     const wall = cells.reduce((sum, cell) => sum + cell.totalWallS, 0);
     const x = colStart + col * colW + colW / 2;
@@ -351,8 +357,8 @@ const buildHeatmapPanels = (
       lookup.set(`${cell.taskId}\0${cell.modelLabel}`, {
         tier: cell.tier,
         wallS: cell.wallS,
-        lsas: cell.lsas,
-        passed: cell.passed,
+        lsas: cell.quality,
+        passed: cell.resolved,
       });
     }
 

@@ -11,6 +11,7 @@ test("renders self-contained HTML dashboard and detailed LSAS Markdown report", 
   const trials: TrialResult[] = [
     makeTrial({
       model: "anthropic/claude-opus-5-5#medium",
+      root_cost_usd: 0.2,
       total_cost_usd: 0.2,
     }),
     makeTrial({
@@ -18,6 +19,7 @@ test("renders self-contained HTML dashboard and detailed LSAS Markdown report", 
       role: "pair",
       model: "anthropic/claude-opus-5-5#medium",
       reviewer_model: "openai/gpt-6.2-astra#medium",
+      root_cost_usd: 0.3,
       total_cost_usd: 0.3,
     }),
     makeTrial({
@@ -25,6 +27,7 @@ test("renders self-contained HTML dashboard and detailed LSAS Markdown report", 
       role: "code-reviewer",
       model: "openai/gpt-6.2-astra#medium",
       defect_recall: 1,
+      root_cost_usd: 0.08,
       total_cost_usd: 0.08,
     }),
   ];

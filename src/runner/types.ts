@@ -43,13 +43,15 @@ export interface TrialResult extends TrialTelemetry {
   readonly sandboxed: boolean;
   readonly wall_s: number;
   readonly passed: boolean;
-  readonly score: number;
   readonly checks: CheckOutcomes;
   readonly notes: readonly string[];
-  readonly pedantry_flags: number;
   readonly false_positive_p0_p2: number;
+  readonly false_positive_p0_p1?: number;
+  readonly false_positive_p2?: number;
   readonly nitpick_p3: number;
   readonly severity_overstated?: number;
+  readonly emitted_findings?: number;
+  readonly valid_findings?: number;
   readonly defect_recall: number | null;
   readonly precision: number | null;
   readonly scope_bounced: boolean;

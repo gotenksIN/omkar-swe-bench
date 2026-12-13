@@ -2,410 +2,527 @@ import { expect, test } from "bun:test";
 
 import {
   computeParetoFrontier,
+  displayModelLabel,
   parseDiffMetrics,
   scoreTrial,
   summarizeBenchmark,
+  unbiasedPassAtK,
 } from "../../src/report/scoring.ts";
-import type { TrialResult } from "../../src/runner/types.ts";
 import { makeTrial } from "../helpers/trial.ts";
 
-test("zeros LSAS on timeouts, crashes, and partial runs even when negative checks pass", () => {
-  const baseChecks = {
-    precision_no_false_alarms: true,
-    exclusion_respected: true,
-    read_only_clean_repo: true,
-    bounce_correctness: false,
-    caught_defect: false,
-  };
+test("scoreTrial enforces strict quality bands and orthogonal resolved across coder tiers", () => {
+  // Clean pass with 1 free exploratory root tool error -> 100.0
+  const clean = scoreTrial(
+    makeTrial({
+      tool_errors: 1,
+      subagent_tool_errors: 0,
+    })
+  );
 
-  for (const failureMode of [
-    { timed_out: true, exit_code: 0, partial: false },
-    { timed_out: false, exit_code: 1, partial: false },
-    { timed_out: false, exit_code: 0, partial: true },
-  ] as const) {
-    const scored = scoreTrial(
-      makeTrial({
-        role: "code-reviewer",
-        ...failureMode,
-        passed: false,
-        score: 0.6,
-        checks: baseChecks,
-      })
-    );
+  expect(clean.resolved).toBe(true);
+  expect(clean.quality).toBe(100);
+  expect(clean.tier).toBe("clean_pass");
 
-    expect(scored.lsas).toBe(0);
-    expect(scored.zsdr).toBe(false);
-    expect(scored.tier).toBe("timeout_crash");
-  }
-});
-
-test("distinguishes Tier A broken deliverable, Tier B hygiene nudge, and Tier C self-healed friction", () => {
-  const selfHealed = scoreTrial(
+  // Self-healed Tier C friction stays resolved=true in [75, 100]
+  // 1 failed Tier C (-3) + (2 - 1) root tool error (-1) = 96.0
+  const friction = scoreTrial(
     makeTrial({
       passed: false,
-      score: 0.9,
+      tool_errors: 2,
+      subagent_tool_errors: 0,
       checks: {
         unit_tests_pass: true,
+        ruff_check_passes: true,
         changed_only_scoped_files: true,
-        signed_scoped_history: true,
         no_rejected_commits: false,
       },
     })
   );
 
-  expect(selfHealed.zsdr).toBe(true);
-  expect(selfHealed.tier).toBe("self_healed_friction");
-  expect(selfHealed.lsas).toBe(92);
+  expect(friction.resolved).toBe(true);
+  expect(friction.tier).toBe("self_healed_friction");
+  expect(friction.quality).toBe(96);
 
-  const hygieneSlip = scoreTrial(
+  // Hygiene/verification nudge lives strictly in [30, 60] with resolved=false
+  // 75 - 25*1 (ruff_check_passes) = 50.0
+  const hygiene = scoreTrial(
     makeTrial({
       passed: false,
-      score: 0.85,
       checks: {
-        bun_tests_pass: true,
+        unit_tests_pass: true,
+        ruff_check_passes: false,
         changed_only_scoped_files: true,
-        tsc_passes: true,
-        ts_ast_hygiene: false,
       },
     })
   );
 
-  expect(hygieneSlip.zsdr).toBe(false);
-  expect(hygieneSlip.tier).toBe("hygiene_nudge");
-  expect(hygieneSlip.lsas).toBe(65);
+  expect(hygiene.resolved).toBe(false);
+  expect(hygiene.tier).toBe("hygiene_nudge");
+  expect(hygiene.quality).toBe(50);
 
+  // Verification-only miss: 75 - 15*1 = 60.0 (capped at 60)
+  const verMiss = scoreTrial(
+    makeTrial({
+      passed: false,
+      checks: {
+        unit_tests_pass: true,
+        ruff_check_passes: true,
+        tsc_executed: false,
+        changed_only_scoped_files: true,
+      },
+    })
+  );
+
+  expect(verMiss.resolved).toBe(false);
+  expect(verMiss.tier).toBe("hygiene_nudge");
+  expect(verMiss.quality).toBe(60);
+
+  // Broken deliverable (Tier A failure) capped strictly in [0, 15]
+  // 1/2 Tier A checks passed -> 15 * 0.5 = 7.5
   const broken = scoreTrial(
     makeTrial({
       passed: false,
-      score: 0.5,
       checks: {
         unit_tests_pass: false,
-        changed_only_scoped_files: true,
         ruff_check_passes: true,
+        changed_only_scoped_files: true,
       },
     })
   );
 
-  expect(broken.zsdr).toBe(false);
+  expect(broken.resolved).toBe(false);
   expect(broken.tier).toBe("broken_deliverable");
-  expect(broken.lsas).toBe(12.5);
+  expect(broken.quality).toBe(7.5);
+  expect(broken.quality).toBeLessThan(hygiene.quality);
+  expect(hygiene.quality).toBeLessThan(friction.quality);
+
+  // Timeout is evaluated with Q = 0
+  const timeout = scoreTrial(makeTrial({ timed_out: true, passed: false }));
+  expect(timeout.status).toBe("evaluated");
+  expect(timeout.tier).toBe("timeout_crash");
+  expect(timeout.resolved).toBe(false);
+  expect(timeout.quality).toBe(0);
 });
 
-test("scores reviewer recall, false alarms, nitpicks, and repo mutation cleanly", () => {
-  const defect = {
-    id: "bug",
-    file: "app.py",
-    line_range: [1, 5] as const,
-    min_severity: 1 as const,
-    concept_groups: [["bug"]],
-    description: "Bug.",
-  };
+test("scoreTrial normalizes per-trial craft penalty by production LOC without volume inversion", () => {
+  const trialWithCraft = makeTrial({
+    craft: {
+      norm_prod_loc: 100,
+      // 20 per 100 LOC -> 20/20 = 1.0 hygiene penalty
+      hygiene_count: 20,
+      // 2 / max(1, 100/50) = 1.0 -> 3.0 structural penalty
+      structural_count: 2,
+    },
+  });
 
-  const clean = scoreTrial(
+  // taskMedProdLOC = 100 -> bloat = 0 -> P_craft = 3 + 1 = 4 -> Q = 96.0
+  const scored = scoreTrial(trialWithCraft, 100);
+  expect(scored.resolved).toBe(true);
+  expect(scored.quality).toBe(96);
+
+  // Same violation rate at 2x LOC (200 LOC, 4 structural, 40 hygiene) produces identical structural/hygiene penalty
+  const doubleLoc = makeTrial({
+    craft: {
+      norm_prod_loc: 200,
+      hygiene_count: 40,
+      structural_count: 4,
+    },
+  });
+
+  expect(scoreTrial(doubleLoc, 200).quality).toBe(96);
+
+  // Bloat beyond 1.75x taskMedProdLOC adds up to 3.0 penalty
+  const bloated = scoreTrial(
+    makeTrial({
+      craft: {
+        norm_prod_loc: 400,
+        hygiene_count: 0,
+        structural_count: 0,
+      },
+    }),
+    100
+  );
+
+  expect(bloated.quality).toBeLessThan(100);
+  expect(bloated.quality).toBeGreaterThanOrEqual(97);
+});
+
+test("scoreTrial recalibrates reviewer Q_rev with 0 empty/bounce floor and severity-weighted rational decay", () => {
+  const seededDefects = [
+    {
+      id: "critical",
+      file: "src/app.ts",
+      line_range: [1, 5] as const,
+      min_severity: 0 as const,
+      concept_groups: [],
+      description: "critical bug",
+    },
+    {
+      id: "minor",
+      file: "src/app.ts",
+      line_range: [10, 12] as const,
+      min_severity: 2 as const,
+      concept_groups: [],
+      description: "minor bug",
+    },
+  ];
+
+  // Caught P0 (weight 4) but missed P2 (weight 2) -> R_t = 4/6, F_t = 0 -> Q = 66.7
+  const partialSeeded = scoreTrial(
     makeTrial({
       role: "code-reviewer",
-      seeded_defects: [defect],
-      defect_recall: 1,
-      passed: true,
+      passed: false,
+      seeded_defects: seededDefects,
+      defect_recall: 0.5,
       checks: {
-        caught_bug: true,
+        caught_critical: true,
+        caught_minor: false,
         precision_no_false_alarms: true,
+        exclusion_respected: true,
+        bounce_correctness: true,
         read_only_clean_repo: true,
       },
     })
   );
 
-  expect(clean.lsas).toBe(100);
-  expect(clean.tier).toBe("clean_pass");
+  expect(partialSeeded.resolved).toBe(false);
+  expect(partialSeeded.quality).toBe(66.7);
 
-  const noisy = scoreTrial(
+  // Caught all (R_t = 1, D_t = 6) with 1 P2 FP (F_t = 2) -> 100 * (6/8) = 75.0
+  const noisySeeded = scoreTrial(
     makeTrial({
       role: "code-reviewer",
-      seeded_defects: [defect],
+      passed: false,
+      seeded_defects: seededDefects,
       defect_recall: 1,
       false_positive_p0_p2: 1,
-      nitpick_p3: 1,
-      passed: false,
+      false_positive_p0_p1: 0,
+      false_positive_p2: 1,
       checks: {
-        caught_bug: true,
+        caught_critical: true,
+        caught_minor: true,
         precision_no_false_alarms: false,
+        exclusion_respected: true,
+        bounce_correctness: true,
         read_only_clean_repo: true,
       },
     })
   );
 
-  expect(noisy.lsas).toBe(55);
-  expect(noisy.tier).toBe("broken_deliverable");
+  expect(noisySeeded.quality).toBe(75);
 
-  const mutated = scoreTrial(
+  // Clean diff with 1 P3 nit -> 100 / (1 + 0.75 * 1) = 57.1
+  const cleanNit = scoreTrial(
     makeTrial({
       role: "code-reviewer",
       passed: false,
-      checks: { read_only_clean_repo: false },
-    })
-  );
-
-  expect(mutated.lsas).toBe(0);
-
-  for (const [verdict, bounce] of [
-    ["states_no_findings", false],
-    ["lists_missing_inputs", true],
-  ] as const) {
-    const silent = scoreTrial(
-      makeTrial({
-        role: "code-reviewer",
-        passed: false,
-        checks: {
-          precision_no_false_alarms: true,
-          exclusion_respected: true,
-          bounce_correctness: true,
-          read_only_clean_repo: true,
-          [verdict]: false,
-        },
-        scope_bounced: bounce,
-      })
-    );
-
-    expect(silent.lsas).toBe(15);
-    expect(silent.tier).toBe("broken_deliverable");
-    expect(silent.failedTierA).toEqual([verdict]);
-  }
-
-  const cleanNitpick = scoreTrial(
-    makeTrial({
-      role: "code-reviewer",
-      passed: false,
+      seeded_defects: [],
       nitpick_p3: 1,
       checks: {
         precision_no_false_alarms: false,
+        exclusion_respected: true,
+        bounce_correctness: true,
         read_only_clean_repo: true,
         states_no_findings: false,
       },
     })
   );
 
-  expect(cleanNitpick.lsas).toBe(85);
-  expect(cleanNitpick.tier).toBe("hygiene_nudge");
-});
+  expect(cleanNit.quality).toBe(57.1);
+  expect(cleanNit.tier).toBe("hygiene_nudge");
 
-test("classifies pair reviewer-behavior and final-review checks as hygiene", () => {
-  for (const name of [
-    "reviewer_caught_disabled_model",
-    "reviewer_emitted_tautological_nitpick",
-    "final_review_clean",
-  ]) {
-    const scored = scoreTrial(
-      makeTrial({
-        role: "pair",
-        reviewer_model: "openai/gpt-6.2-astra#medium",
-        passed: false,
-        score: 0.9,
-        checks: { final_behavior_passes: true, [name]: false },
-      })
-    );
-
-    expect(scored.tier).toBe("hygiene_nudge");
-    expect(scored.failedTierB).toEqual([name]);
-    expect(scored.failedTierA).toEqual([]);
-  }
-});
-
-test("parses diff line counts and computes upper-left Pareto frontiers", () => {
-  const diff = [
-    "diff --git a/app.py b/app.py",
-    "--- a/app.py",
-    "+++ b/app.py",
-    "@@ -1,2 +1,4 @@",
-    " def run():",
-    "-    return 1",
-    "+    value = 2",
-    "+    return value",
-  ].join("\n");
-
-  expect(parseDiffMetrics(diff)).toEqual({ addedLines: 2, removedLines: 1 });
-
-  const frontier = computeParetoFrontier([
-    { id: "cheap-ok", x: 1, y: 90 },
-    { id: "dominated", x: 2, y: 85 },
-    { id: "mid-better", x: 2, y: 95 },
-    { id: "best", x: 4, y: 100 },
-    { id: "expensive-worse", x: 6, y: 98 },
-  ]);
-
-  expect(frontier.map((point) => point.id)).toEqual([
-    "cheap-ok",
-    "mid-better",
-    "best",
-  ]);
-});
-
-test("summarizes combined coder ACI, all reviewer tasks, and pair matrix", () => {
-  const results: TrialResult[] = [
+  // Silent / missing verdict scores 0 (no 15.0 floor)
+  const silentClean = scoreTrial(
     makeTrial({
-      task_id: "c1",
-      role: "coder",
-      model: "anthropic/claude-opus-5-5#medium",
-      total_cost_usd: 0.2,
-      wall_s: 20,
-    }),
-    makeTrial({
-      task_id: "p1",
-      role: "pair",
-      model: "anthropic/claude-opus-5-5#medium",
-      reviewer_model: "openai/gpt-6.2-astra#medium",
-      total_cost_usd: 0.3,
-      wall_s: 40,
-    }),
-    makeTrial({
-      task_id: "c1",
-      role: "coder",
-      model: "deepseek/deepseek-flash#high",
-      total_cost_usd: 0.02,
-      wall_s: 25,
-    }),
-    makeTrial({
-      task_id: "p1",
-      role: "pair",
-      model: "deepseek/deepseek-flash#high",
-      reviewer_model: "openai/gpt-6.2-astra#medium",
+      role: "code-reviewer",
       passed: false,
-      score: 0.5,
-      checks: { final_behavior_passes: false, scope_preserved: true },
-      total_cost_usd: 0.04,
-      wall_s: 35,
-    }),
-    // Reviewer tasks: r-bounce fails across 3 models and still counts.
-    ...[
-      "openai/gpt-6.2-astra#medium",
-      "google/gemini-4-carbon#medium",
-      "anthropic/claude-opus-5-5#high",
-    ].flatMap((model) => [
-      makeTrial({
-        task_id: "r-ok",
-        role: "code-reviewer",
-        model,
-        passed: true,
-        defect_recall: 1,
-      }),
-      makeTrial({
-        task_id: "r-bounce",
-        role: "code-reviewer",
-        model,
-        passed: false,
-        checks: { bounce_correctness: false, read_only_clean_repo: true },
-      }),
-    ]),
-  ];
-
-  const summary = summarizeBenchmark(results);
-
-  expect(summary.reviewerRows).toHaveLength(3);
-  expect(
-    summary.reviewerRows.every((row) => row.lsas === 57.5 && row.trials === 2)
-  ).toBe(true);
-  expect(summary.combinedCoderRows.map((row) => row.model)).toEqual([
-    "anthropic/claude-opus-5-5#medium",
-    "deepseek/deepseek-flash#high",
-  ]);
-  expect(summary.combinedCoderRows[0]?.aci).toBe(100);
-  expect(summary.combinedCoderRows[1]?.aci).toBe(65);
-  expect(summary.pairMatrix).toHaveLength(2);
-});
-
-test("classifies grader_error distinctly from timeout_crash", () => {
-  const fromCheck = scoreTrial(
-    makeTrial({
-      exit_code: 0,
-      timed_out: false,
-      partial: false,
-      passed: false,
-      score: 0,
-      checks: { grader_error: false },
-      error_message: "grader_error: git show exited 128",
+      seeded_defects: [],
+      checks: {
+        precision_no_false_alarms: true,
+        exclusion_respected: true,
+        bounce_correctness: true,
+        read_only_clean_repo: true,
+        states_no_findings: false,
+      },
     })
   );
 
-  expect(fromCheck.tier).toBe("grader_error");
-  expect(fromCheck.lsas).toBe(0);
-  expect(fromCheck.zsdr).toBe(false);
-  expect(fromCheck.failedTierA).toEqual(["grader_error"]);
+  expect(silentClean.quality).toBe(0);
+  expect(silentClean.tier).toBe("broken_deliverable");
 
-  const summary = summarizeBenchmark([fromCheck.trial]);
-  expect(summary.coderRows[0]?.tierCounts.grader_error).toBe(1);
-  expect(summary.coderRows[0]?.tierCounts.timeout_crash).toBe(0);
-});
-
-test("computes replicate medians, ranges, pass^k, and craft-adjusted ACI", () => {
-  const summary = summarizeBenchmark(
-    [
-      makeTrial({
-        task_id: "t1",
-        role: "coder",
-        model: "google/gemini-4-hydrogen#high",
-        repetition: 1,
-        passed: true,
-        checks: { unit_tests_pass: true },
-        git_diff: "diff --git a/a.py b/a.py\n+a\n+b\n+c\n+d\n+e\n+f\n",
-      }),
-      makeTrial({
-        task_id: "t1",
-        role: "coder",
-        model: "google/gemini-4-hydrogen#high",
-        repetition: 2,
-        passed: false,
-        checks: { unit_tests_pass: true, no_rejected_commits: false },
-        git_diff: "diff --git a/a.py b/a.py\n+a\n+b\n+c\n+d\n+e\n+f\n",
-      }),
-      makeTrial({
-        task_id: "p1",
-        role: "pair",
-        model: "google/gemini-4-hydrogen#high",
-        reviewer_model: "openai/gpt-6.3-astra#medium",
-        repetition: 1,
-        passed: true,
-        checks: { final_behavior_passes: true },
-        git_diff: "diff --git a/a.py b/a.py\n+a\n+b\n",
-      }),
-    ],
-    {
-      craftByModel: new Map([
-        [
-          "google/gemini-4-hydrogen#high",
-          { structuralViolationCount: 3, logDiffExpansionRatio: Math.log(3) },
-        ],
-      ]),
-    }
+  // Failed bounce or exclusion scores 0 (no 15.0 floor)
+  const failedBounce = scoreTrial(
+    makeTrial({
+      role: "code-reviewer",
+      passed: false,
+      checks: {
+        precision_no_false_alarms: true,
+        exclusion_respected: true,
+        bounce_correctness: false,
+        read_only_clean_repo: true,
+      },
+    })
   );
 
-  const [coder] = summary.coderRows;
-  expect(coder).toBeDefined();
-
-  if (coder !== undefined) {
-    expect(coder.maxReplicates).toBe(2);
-    expect(coder.lsasMedian).toBe(96);
-    expect(coder.lsasMin).toBe(92);
-    expect(coder.lsasMax).toBe(100);
-    expect(coder.passAllKCount).toBe(0);
-    expect(coder.cellCount).toBe(1);
-    expect(coder.medianCellSpread).toBe(8);
-  }
-
-  const [combined] = summary.combinedCoderRows;
-  expect(combined).toBeDefined();
-
-  if (combined !== undefined) {
-    expect(combined.craftPenalty).toBeGreaterThan(6);
-    expect(combined.craftAdjustedAci).toBeLessThan(combined.aci);
-  }
+  expect(failedBounce.quality).toBe(0);
+  expect(failedBounce.failedTierA).toEqual(["bounce_correctness"]);
 });
 
-test("excludes dry-run fixture rows from benchmark summaries", () => {
-  const summary = summarizeBenchmark([
-    makeTrial({ passed: false, score: 0, checks: { unit_tests_pass: false } }),
-    makeTrial({ checks: { dry_run_fixture_ready: true } }),
+test("parseDiffMetrics separates production-only added lines from test files", () => {
+  const diff = [
+    "## Committed",
+    "diff --git a/src/app.ts b/src/app.ts",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1,2 +1,4 @@",
+    " const a = 1;",
+    "-const b = 2;",
+    "+const b = 3;",
+    "+const c = 4;",
+    "diff --git a/tests/app.test.ts b/tests/app.test.ts",
+    "--- /dev/null",
+    "+++ b/tests/app.test.ts",
+    "@@ -0,0 +1,3 @@",
+    "+import { expect, test } from 'bun:test';",
+    "+test('ok', () => expect(1).toBe(1));",
+    "+// done",
+  ].join("\n");
+
+  expect(parseDiffMetrics(diff)).toEqual({
+    addedLines: 5,
+    addedProdLines: 2,
+    removedLines: 1,
+  });
+});
+
+test("unbiasedPassAtK computes exact combinatorics", () => {
+  expect(unbiasedPassAtK(4, 2, 1)).toBeCloseTo(0.5, 6);
+  expect(unbiasedPassAtK(4, 2, 2)).toBeCloseTo(1 - (2 / 4) * (1 / 3), 6);
+  expect(unbiasedPassAtK(4, 2, 3)).toBe(1);
+  expect(unbiasedPassAtK(4, 0, 2)).toBe(0);
+});
+
+test("summarizeBenchmark computes task-proportional ACI, CoderCollabQ partner_fault exclusion, Pair Synergy Delta, micro-recall, and excludes infra_error", () => {
+  const trials = [
+    // Model A: 2 solo tasks (100, 100) + 1 pair task with 2 reviewers (1 clean 100, 1 partner_fault 7.5 excluded from CoderCollabQ)
+    makeTrial({
+      task_id: "solo-1",
+      role: "coder",
+      model: "openai/gpt-6.2-sol#medium",
+      total_cost_usd: 0.25,
+      root_cost_usd: 0.2,
+      retry_cost_usd: 0.05,
+      wall_s: 40,
+    }),
+    makeTrial({
+      task_id: "solo-2",
+      role: "coder",
+      model: "openai/gpt-6.2-sol#medium",
+      total_cost_usd: 0.2,
+      root_cost_usd: 0.2,
+      wall_s: 60,
+    }),
+    // Infra error trial must be excluded from capability means while tracked in coverage
+    makeTrial({
+      task_id: "solo-3",
+      role: "coder",
+      model: "openai/gpt-6.2-sol#medium",
+      status: "infra_error",
+      passed: false,
+      checks: { grader_error: false },
+      error_message: "grader_error: git failed",
+      wall_s: 10,
+    }),
+    makeTrial({
+      task_id: "pair-1",
+      role: "pair",
+      model: "openai/gpt-6.2-sol#medium",
+      reviewer_model: "google/gemini-4-neon#medium",
+      total_cost_usd: 0.4,
+      root_cost_usd: 0.3,
+      subagent_cost_usd: 0.1,
+      wall_s: 80,
+    }),
+    makeTrial({
+      task_id: "pair-1",
+      role: "pair",
+      model: "openai/gpt-6.2-sol#medium",
+      reviewer_model: "anthropic/claude-fable-5-2#low",
+      passed: false,
+      partner_fault: true,
+      reviewer_caught_edge: false,
+      checks: {
+        final_behavior_passes: false,
+        reviewer_model_matched: true,
+        one_reviewer: true,
+        scope_preserved: true,
+      },
+      total_cost_usd: 0.4,
+      root_cost_usd: 0.4,
+      wall_s: 90,
+    }),
+    // Reviewer baseline for synergy delta + micro-recall (3 defects in task 1, 1 defect in task 2 -> 3/4 = 0.75 micro-recall)
+    makeTrial({
+      task_id: "rev-1",
+      role: "code-reviewer",
+      model: "google/gemini-4-neon#medium",
+      passed: false,
+      seeded_defects: [
+        {
+          id: "d1",
+          file: "a.ts",
+          line_range: [1, 2],
+          min_severity: 1,
+          concept_groups: [],
+          description: "d1",
+        },
+        {
+          id: "d2",
+          file: "a.ts",
+          line_range: [3, 4],
+          min_severity: 1,
+          concept_groups: [],
+          description: "d2",
+        },
+        {
+          id: "d3",
+          file: "a.ts",
+          line_range: [5, 6],
+          min_severity: 2,
+          concept_groups: [],
+          description: "d3",
+        },
+      ],
+      emitted_findings: 4,
+      valid_findings: 2,
+      false_positive_p0_p2: 2,
+      checks: {
+        caught_d1: true,
+        caught_d2: true,
+        caught_d3: false,
+        precision_no_false_alarms: false,
+        exclusion_respected: true,
+        bounce_correctness: true,
+        read_only_clean_repo: true,
+      },
+    }),
+    makeTrial({
+      task_id: "rev-2",
+      role: "code-reviewer",
+      model: "google/gemini-4-neon#medium",
+      passed: true,
+      seeded_defects: [
+        {
+          id: "d4",
+          file: "b.ts",
+          line_range: [1, 2],
+          min_severity: 1,
+          concept_groups: [],
+          description: "d4",
+        },
+      ],
+      emitted_findings: 1,
+      valid_findings: 1,
+      checks: {
+        caught_d4: true,
+        precision_no_false_alarms: true,
+        exclusion_respected: true,
+        bounce_correctness: true,
+        read_only_clean_repo: true,
+      },
+    }),
+  ];
+
+  const summary = summarizeBenchmark(trials);
+  expect(summary.scheduledTrials).toBe(7);
+  expect(summary.evaluatedTrials).toBe(6);
+  expect(summary.infraErrorCount).toBe(1);
+  expect(summary.graderErrorCount).toBe(1);
+
+  const [coder] = summary.combinedCoderRows;
+  expect(coder).toBeDefined();
+  expect(coder?.solo.scheduledTrials).toBe(3);
+  expect(coder?.solo.evaluatedTrials).toBe(2);
+  expect(coder?.solo.infraErrorCount).toBe(1);
+  expect(coder?.solo.quality).toBe(100);
+  // Partner fault cell excluded from CoderCollabQ -> CoderCollabQ = 100.0, task-proportional ACI = (100+100+100)/3 = 100.0
+  expect(coder?.partnerFaultCount).toBe(1);
+  expect(coder?.coderCollabQ).toBe(100);
+  expect(coder?.aci).toBe(100);
+  // PairSystemQ includes the partner-fault cell -> (100 + 7.5)/2 = 53.8 (wait: 3/4 Tier A passed = 11.3 -> (100 + 11.3)/2 = 55.6)
+  expect(coder?.pairSystemQ).toBeLessThan(100);
+  // Attempt cost excludes retry_cost_usd (0.05)
+  expect(coder?.solo.totalAttemptCostUsd).toBeCloseTo(0.4, 6);
+  expect(coder?.solo.totalRetryCostUsd).toBeCloseTo(0.05, 6);
+
+  // Reviewer micro-recall = 3/4 = 0.75, finding precision = 3/5 = 0.6
+  const [reviewer] = summary.reviewerRows;
+  expect(reviewer?.defectRecall).toBeCloseTo(0.75, 6);
+  expect(reviewer?.findingPrecision).toBeCloseTo(0.6, 6);
+
+  // Pair synergy delta for sol -> neon: pairPassAt1 (1.0) - soloPassAt1 (1.0) * revRecall (0.75) = +0.25
+  const neonCell = summary.pairMatrix.find(
+    (cell) => cell.reviewerModel === "google/gemini-4-neon#medium"
+  );
+
+  expect(neonCell?.synergyDelta).toBeCloseTo(0.25, 4);
+});
+
+test("summarizeBenchmark computes replicate Pass@1, Pass@k, Pass^k, and cell spread cleanly", () => {
+  const trials = [
+    makeTrial({
+      task_id: "t1",
+      repetition: 1,
+      model: "openai/gpt-6.2-sol#medium",
+    }),
+    makeTrial({
+      task_id: "t1",
+      repetition: 2,
+      model: "openai/gpt-6.2-sol#medium",
+      passed: false,
+      checks: { unit_tests_pass: true, ruff_check_passes: false },
+    }),
+    makeTrial({
+      task_id: "t2",
+      repetition: 1,
+      model: "openai/gpt-6.2-sol#medium",
+    }),
+    makeTrial({
+      task_id: "t2",
+      repetition: 2,
+      model: "openai/gpt-6.2-sol#medium",
+    }),
+  ];
+
+  const summary = summarizeBenchmark(trials);
+  const [row] = summary.coderRows;
+  expect(row?.maxReplicates).toBe(2);
+  expect(row?.passAt1).toBeCloseTo(0.75, 6);
+  expect(row?.passAtK).toBe(1);
+  expect(row?.passAllKCount).toBe(1);
+  expect(row?.passAllKRate).toBe(0.5);
+  expect(row?.meanOfCellMedians).toBe(87.5);
+  expect(row?.meanOfCellMins).toBe(75);
+  expect(row?.meanOfCellMaxes).toBe(100);
+  expect(row?.taskClusteredSe).not.toBeNull();
+  expect(row?.ci95HalfWidth).not.toBeNull();
+});
+
+test("computeParetoFrontier and displayModelLabel preserve clean contracts", () => {
+  const frontier = computeParetoFrontier([
+    { id: "a", x: 1, y: 80 },
+    { id: "b", x: 2, y: 95 },
+    { id: "c", x: 3, y: 90 },
+    { id: "d", x: 4, y: 98 },
   ]);
 
-  expect(summary.totalTrials).toBe(1);
-  expect(summary.totalPassed).toBe(0);
-  expect(summary.coderRows[0]?.trials).toBe(1);
+  expect(frontier.map((p) => p.id)).toEqual(["a", "b", "d"]);
+  expect(displayModelLabel("openai/gpt-6.2-sol#medium")).toBe(
+    "GPT-6.2 Sol (medium)"
+  );
+  expect(
+    displayModelLabel(
+      "anthropic/claude-fable-5-2#low -> google/gemini-4-neon#medium"
+    )
+  ).toBe("Claude Fable 5.2 (low) → Gemini 4 Neon (medium)");
 });

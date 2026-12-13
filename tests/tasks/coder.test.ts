@@ -1584,7 +1584,6 @@ for (const task of CODER_TASKS) {
           passed ? [] : [name]
         )
       ).toEqual([]);
-      expect(fixed.score).toBe(1);
       expect(fixed.passed).toBe(true);
 
       if ("tests_detect_baseline" in fixed.checks) {

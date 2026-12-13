@@ -11,7 +11,7 @@ import type { TrialResult } from "../runner/types.ts";
 import { requireGlobalRuff } from "../sandbox/tools.ts";
 import type { EvalTask } from "../tasks/base.ts";
 import { TASKS_BY_ID } from "../tasks/index.ts";
-import { parseUnifiedDiff } from "../util/diff.ts";
+import { isTestFile, parseUnifiedDiff } from "../util/diff.ts";
 import {
   assertNoSymlinkBoundary,
   HARNESS_ROOT,
@@ -162,11 +162,6 @@ const RuffOutputSchema = Schema.fromJsonString(
 
 const decodeOxlintOutput = Schema.decodeUnknownSync(OxlintOutputSchema);
 const decodeRuffOutput = Schema.decodeUnknownSync(RuffOutputSchema);
-
-const isTestFile = (relPath: string): boolean =>
-  /(?:^|\/)tests?\//u.test(relPath) ||
-  /(?:^|\/)test_[^/]+\.py$/u.test(relPath) ||
-  /\.test\.[cm]?[jt]sx?$/u.test(relPath);
 
 const isLanguageFile = (
   relPath: string,
@@ -1029,6 +1024,7 @@ export const analyzeTrialCodeCraft = async (
 ): Promise<CodeCraftMetrics | null> => {
   if (
     (trial.role !== "coder" && trial.role !== "pair") ||
+    trial.status === "infra_error" ||
     trial.partial ||
     trial.checks.dry_run_fixture_ready === true ||
     trial.git_diff.trim().length === 0

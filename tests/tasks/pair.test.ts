@@ -1406,7 +1406,7 @@ test.concurrent.each(signedPairIds)(
           passed ? [] : [name]
         )
       ).toEqual([]);
-      expect(grade).toMatchObject({ passed: true, score: 1, reviewDiff: diff });
+      expect(grade).toMatchObject({ passed: true, reviewDiff: diff });
       expect(diff).not.toBe("");
     });
   }

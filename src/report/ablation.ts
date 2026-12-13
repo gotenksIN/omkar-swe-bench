@@ -86,7 +86,7 @@ const summarizeArm = (
   let passedCount = 0;
 
   for (const trial of trials) {
-    lsasValues.push(scoreTrial(trial).lsas);
+    lsasValues.push(scoreTrial(trial).quality);
     costs.push(trial.total_cost_usd);
     tokens.push(trial.input_tokens + trial.output_tokens);
     passedCount += trial.passed ? 1 : 0;
