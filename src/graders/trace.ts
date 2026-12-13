@@ -12,7 +12,7 @@ import {
   unwrapSimpleCommand,
 } from "../ast/bash.ts";
 import type { SimpleCommand, UnwrappedCommand } from "../ast/bash.ts";
-import { SANDBOX_REPO_DIR } from "../sandbox/mount-plan.ts";
+import { mapSandboxRepoPath } from "../sandbox/mount-plan.ts";
 import {
   isInteger,
   isJsonArray,
@@ -341,24 +341,12 @@ const matchesPrefix = (
   return false;
 };
 
-const mapSandboxPath = (rawPath: string, repoDir: string): string => {
-  if (rawPath === SANDBOX_REPO_DIR) {
-    return repoDir;
-  }
-
-  if (rawPath.startsWith(`${SANDBOX_REPO_DIR}/`)) {
-    return path.join(repoDir, rawPath.slice(SANDBOX_REPO_DIR.length + 1));
-  }
-
-  return rawPath;
-};
-
 const sameDirectory = (workdir: string | null, repoDir: string): boolean => {
   if (workdir === null) {
     return true;
   }
 
-  const mapped = mapSandboxPath(workdir, repoDir);
+  const mapped = mapSandboxRepoPath(workdir, repoDir);
 
   try {
     return (
@@ -573,8 +561,8 @@ const normalizeRepoRelativePath = (
   }
 
   const resolvedRepo = path.resolve(repoDir);
-  const mappedBase = mapSandboxPath(baseDir, resolvedRepo);
-  const mappedPath = mapSandboxPath(rawPath, resolvedRepo);
+  const mappedBase = mapSandboxRepoPath(baseDir, resolvedRepo);
+  const mappedPath = mapSandboxRepoPath(rawPath, resolvedRepo);
   const resolved = path.resolve(mappedBase, mappedPath);
   const rel = path.relative(resolvedRepo, resolved);
 

@@ -1,4 +1,4 @@
-import { SANDBOX_REPO_DIR } from "../sandbox/mount-plan.ts";
+import { stripSandboxRepoPrefix } from "../sandbox/mount-plan.ts";
 import { gitStatesEqual } from "./git.ts";
 import { isDisallowedReviewerToolEntry } from "./reviewer-policy.ts";
 import { computeGradeResult } from "./types.ts";
@@ -36,8 +36,10 @@ const normalizeReviewPath = (rawPath: string, repoDir?: string): string => {
     }
   }
 
-  if (path.startsWith(`${SANDBOX_REPO_DIR}/`)) {
-    return path.slice(SANDBOX_REPO_DIR.length + 1);
+  const sandboxRelative = stripSandboxRepoPrefix(path);
+
+  if (sandboxRelative !== null) {
+    return sandboxRelative;
   }
 
   const trialRepo = /\/trial_[0-9a-f]+\/repo\/(?<relative>.+)$/u.exec(path);

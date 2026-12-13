@@ -2,14 +2,18 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import nodePath from "node:path";
 
+import { Option, Predicate, Schema } from "effect";
+
 import { ensureDir0700, writePrivateFile0600 } from "../util/fs.ts";
-import {
-  isJsonObject,
-  isJsonRecord,
-  isString,
-  parseJsoncObject,
-} from "../util/json.ts";
+import { parseJsoncObject } from "../util/json.ts";
 import type { JsonObject, JsonValue } from "../util/json.ts";
+
+const decodeProvidersRecord = Schema.decodeUnknownOption(
+  Schema.Record(Schema.String, Schema.Json)
+);
+
+const decodeProviderObject = Schema.decodeUnknownOption(Schema.JsonObject);
+const isJsonObjectValue = Schema.is(Schema.JsonObject);
 
 export interface ProviderConfigOptions {
   readonly activeProviderIds: Iterable<string>;
@@ -92,13 +96,13 @@ export const loadProviderConfig = ({
       return value.map(rewriteTokens);
     }
 
-    if (isJsonRecord(value)) {
+    if (isJsonObjectValue(value)) {
       return Object.fromEntries(
         Object.entries(value).map(([key, entry]) => [key, rewriteTokens(entry)])
       );
     }
 
-    if (!isString(value)) {
+    if (!Predicate.isString(value)) {
       return value;
     }
 
@@ -128,24 +132,28 @@ export const loadProviderConfig = ({
     );
   };
 
+  const providersRecord = decodeProvidersRecord(providers);
   const entries: [string, JsonValue][] = [];
 
   for (const id of new Set(activeProviderIds)) {
-    if (!isJsonObject(providers) || !Object.hasOwn(providers, id)) {
+    if (
+      Option.isNone(providersRecord) ||
+      !Object.hasOwn(providersRecord.value, id)
+    ) {
       throw new Error(
         `Missing active provider ${JSON.stringify(id)} in ${path}.`
       );
     }
 
-    const provider = providers[id];
+    const provider = decodeProviderObject(providersRecord.value[id]);
 
-    if (!isJsonObject(provider)) {
+    if (Option.isNone(provider)) {
       throw new Error(
         `Expected provider ${JSON.stringify(id)} in ${path} to be an object.`
       );
     }
 
-    entries.push([id, rewriteTokens(provider)]);
+    entries.push([id, rewriteTokens(provider.value)]);
   }
 
   return {

@@ -81,8 +81,10 @@ test("builds only the allowlisted environment and admits defined provider names"
     expect(env.get("OPENCODE_DB")).toBe(":memory:");
     expect(env.get("OPENCODE_DISABLE_CLAUDE_CODE")).toBe("1");
     expect(env.get("OPENCODE_DISABLE_PROJECT_CONFIG")).toBe("1");
-    expect(env.get("OPENCODE_DISABLE_EXTERNAL_SKILLS")).toBe("1");
+    expect(env.get("OPENCODE_DISABLE_FILEWATCHER")).toBe("1");
     expect(env.get("OPENCODE_DISABLE_MODELS_FETCH")).toBe("1");
+    expect(env.get("OPENCODE_TEST_HOME")).toBe("/tmp/trial/home");
+    expect(env.has("OPENCODE_DISABLE_EXTERNAL_SKILLS")).toBe(false);
     expect(env.get("BENCH_ACTIVE_TOKEN")).toBe("host-value");
   } finally {
     envSnapshot.restore();

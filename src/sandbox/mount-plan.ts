@@ -19,6 +19,24 @@ interface SymlinkMount {
 
 export const SANDBOX_REPO_DIR = "/work/project";
 
+export const stripSandboxRepoPrefix = (rawPath: string): string | null =>
+  rawPath.startsWith(`${SANDBOX_REPO_DIR}/`)
+    ? rawPath.slice(SANDBOX_REPO_DIR.length + 1)
+    : null;
+
+export const mapSandboxRepoPath = (
+  rawPath: string,
+  repoDir: string
+): string => {
+  if (rawPath === SANDBOX_REPO_DIR) {
+    return repoDir;
+  }
+
+  const relative = stripSandboxRepoPrefix(rawPath);
+
+  return relative === null ? rawPath : nodePath.join(repoDir, relative);
+};
+
 export interface MountPlanInput {
   readonly trialDir: string;
   readonly repoDir: string;

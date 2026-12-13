@@ -57,10 +57,8 @@ import { jobModelSpecs, jobProviderIds } from "./runner/types.ts";
 import type { RunConfig, TrialJob, TrialResult } from "./runner/types.ts";
 import { probeSandbox, RunController } from "./sandbox/process.ts";
 import {
-  COMMIT_GUARD_PACKAGE,
-  discoverOpenCodeCaches,
+  assertTaskToolPrerequisites,
   refreshOpenCodeModelsCache,
-  requireGlobalRuff,
 } from "./sandbox/tools.ts";
 import type { EvalTask } from "./tasks/base.ts";
 import { TASKS_BY_ID, tasksForPhase } from "./tasks/index.ts";
@@ -462,18 +460,10 @@ const validateRunPrerequisites = (
     );
   }
 
-  if (
-    tasks.some((task) => task.commitGuard) &&
-    discoverOpenCodeCaches().commitGuardCacheDir === null
-  ) {
-    throw new Error(
-      `Cache ${COMMIT_GUARD_PACKAGE} in OpenCode before running commit-guard tasks.`
-    );
-  }
-
-  if (tasks.some((task) => task.needsRuff)) {
-    requireGlobalRuff();
-  }
+  assertTaskToolPrerequisites({
+    needsRuff: tasks.some((task) => task.needsRuff),
+    needsCommitGuard: tasks.some((task) => task.commitGuard),
+  });
 };
 
 const parseAgentConditions = (

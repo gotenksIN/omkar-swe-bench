@@ -10,9 +10,14 @@ import {
 import { homedir } from "node:os";
 import nodePath from "node:path";
 
+import { Option, Schema } from "effect";
+
 import { assertNoSymlinkBoundary, atomicWriteFile } from "../util/fs.ts";
-import { isJsonObject, parseJsonText } from "../util/json.ts";
 import { runBufferedProcess } from "../util/process.ts";
+
+const decodeModelsCatalogJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.JsonObject)
+);
 
 export interface TsCompilerDir {
   readonly sourceDir: string;
@@ -221,7 +226,7 @@ export const refreshOpenCodeModelsCache = async (
 
     const text = await response.text();
 
-    if (!isJsonObject(parseJsonText(text))) {
+    if (Option.isNone(decodeModelsCatalogJson(text))) {
       return existing;
     }
 
@@ -235,6 +240,30 @@ export const refreshOpenCodeModelsCache = async (
     }
 
     return existing;
+  }
+};
+
+export interface TaskToolPrerequisites {
+  readonly needsRuff: boolean;
+  readonly needsCommitGuard: boolean;
+  readonly commitGuardCacheDir?: string | null;
+}
+
+export const assertTaskToolPrerequisites = ({
+  needsRuff,
+  needsCommitGuard,
+  commitGuardCacheDir = needsCommitGuard
+    ? discoverOpenCodeCaches().commitGuardCacheDir
+    : null,
+}: TaskToolPrerequisites): void => {
+  if (needsCommitGuard && commitGuardCacheDir === null) {
+    throw new Error(
+      `Cache ${COMMIT_GUARD_PACKAGE} in OpenCode before running commit-guard tasks.`
+    );
+  }
+
+  if (needsRuff) {
+    requireGlobalRuff();
   }
 };
 

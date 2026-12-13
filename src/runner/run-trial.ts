@@ -45,6 +45,7 @@ import {
 } from "../sandbox/mount-plan.ts";
 import type { MountPlan } from "../sandbox/mount-plan.ts";
 import {
+  assertTaskToolPrerequisites,
   COMMIT_GUARD_PACKAGE,
   discoverHostToolDirs,
   discoverHostToolFiles,
@@ -53,7 +54,6 @@ import {
   FORBIDDEN_HARNESS_MOUNT,
   linkHostTsNodeModules,
   prepareTrialTsBin,
-  requireGlobalRuff,
 } from "../sandbox/tools.ts";
 import type { TsCompilerDir } from "../sandbox/tools.ts";
 import type { TaskSetupResult } from "../tasks/base.ts";
@@ -178,15 +178,11 @@ const assertTrialPrerequisites = (
     return;
   }
 
-  if (task.needsRuff) {
-    requireGlobalRuff();
-  }
-
-  if (task.commitGuard && commitGuardCacheDir === null) {
-    throw new Error(
-      `Cache ${COMMIT_GUARD_PACKAGE} in OpenCode before running commit-guard tasks.`
-    );
-  }
+  assertTaskToolPrerequisites({
+    needsRuff: task.needsRuff,
+    needsCommitGuard: task.commitGuard,
+    commitGuardCacheDir,
+  });
 };
 
 const validateMountIsolation = (

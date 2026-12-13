@@ -80,8 +80,9 @@ export const buildTrialEnv = (
     ["OPENCODE_PASSWORD", randomBytes(32).toString("base64url")],
     ["OPENCODE_DISABLE_CLAUDE_CODE", "1"],
     ["OPENCODE_DISABLE_PROJECT_CONFIG", "1"],
-    ["OPENCODE_DISABLE_EXTERNAL_SKILLS", "1"],
+    ["OPENCODE_DISABLE_FILEWATCHER", "1"],
     ["OPENCODE_DISABLE_MODELS_FETCH", "1"],
+    ["OPENCODE_TEST_HOME", home],
   ]);
 
   if (

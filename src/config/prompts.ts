@@ -2,15 +2,11 @@ import { readFileSync } from "node:fs";
 import nodePath from "node:path";
 
 import type { PermissionRule } from "@opencode/client";
+import { Option, Predicate, Schema } from "effect";
 
 import { COMMIT_GUARD_PACKAGE } from "../sandbox/tools.ts";
 import { ensureDir0700, writePrivateFile0600 } from "../util/fs.ts";
-import {
-  isJsonArray,
-  isJsonObject,
-  isString,
-  parseJsoncObject,
-} from "../util/json.ts";
+import { parseJsoncObject } from "../util/json.ts";
 import type { JsonValue } from "../util/json.ts";
 import { parseModelSpec } from "./models.ts";
 
@@ -66,11 +62,18 @@ interface AgentConfig {
   readonly model?: string;
 }
 
+interface TrialPolicy {
+  readonly action: "websearch.use" | "mcp.use" | "integration.use";
+  readonly resource: "*";
+  readonly effect: "deny";
+}
+
 interface TrialConfig {
   readonly $schema: "https://opencode.ai/config.json";
   readonly update: "disable";
   readonly snapshots: false;
   readonly warming: false;
+  readonly policies: readonly TrialPolicy[];
   readonly experimental: { readonly subagent_depth: 1 | 2 };
   readonly plugins: readonly string[];
   readonly agents: {
@@ -132,61 +135,95 @@ const reviewerRules = (): readonly PermissionRule[] => [
   { action: "shell", resource: "git log *", effect: "ask" },
 ];
 
+const TRIAL_POLICIES: readonly TrialPolicy[] = [
+  { action: "websearch.use", resource: "*", effect: "deny" },
+  { action: "mcp.use", resource: "*", effect: "deny" },
+  { action: "integration.use", resource: "*", effect: "deny" },
+];
+
+const PermissionRuleSchema = Schema.Struct({
+  action: Schema.String,
+  resource: Schema.String,
+  effect: Schema.Literals(["allow", "deny", "ask"]),
+});
+
+const AgentOverrideSchema = Schema.Struct({
+  description: Schema.optionalKey(Schema.String),
+  system: Schema.optionalKey(Schema.String),
+  permissions: Schema.optionalKey(Schema.Array(PermissionRuleSchema)),
+});
+
+const decodeAgentsObject = Schema.decodeUnknownOption(Schema.JsonObject);
+const decodeAgentOverride = Schema.decodeUnknownOption(AgentOverrideSchema);
+const isPermissionRule = Schema.is(PermissionRuleSchema);
+const isJsonObjectValue = Schema.is(Schema.JsonObject);
+
+const describeAgentValidationFailure = (
+  agent: JsonValue,
+  name: AgentName
+): string => {
+  if (!isJsonObjectValue(agent)) {
+    return `Expected agents.${name} in --agents-file to be an object.`;
+  }
+
+  const { description, system, permissions } = agent;
+
+  if (description !== undefined && !Predicate.isString(description)) {
+    return `Expected agents.${name}.description in --agents-file to be a string.`;
+  }
+
+  if (system !== undefined && !Predicate.isString(system)) {
+    return `Expected agents.${name}.system in --agents-file to be a string.`;
+  }
+
+  if (permissions !== undefined && !Array.isArray(permissions)) {
+    return `Expected agents.${name}.permissions in --agents-file to be an array.`;
+  }
+
+  if (Array.isArray(permissions)) {
+    const invalidIndex = permissions.findIndex(
+      (rule) => !isPermissionRule(rule)
+    );
+
+    if (invalidIndex !== -1) {
+      return `Invalid rule in agents.${name}.permissions[${invalidIndex}] in --agents-file.`;
+    }
+  }
+
+  return `Invalid agents.${name} configuration in --agents-file.`;
+};
+
 const readAgent = (
   agents: JsonValue | undefined,
   name: AgentName
 ): AgentOverrides => {
-  if (agents !== undefined && !isJsonObject(agents)) {
+  if (agents === undefined) {
+    return { description: undefined, system: undefined, permissions: [] };
+  }
+
+  const agentsMap = decodeAgentsObject(agents);
+
+  if (Option.isNone(agentsMap)) {
     throw new Error("Expected agents in --agents-file to be an object.");
   }
 
-  const agent = agents?.[name];
+  const agent = agentsMap.value[name];
 
-  if (agent !== undefined && !isJsonObject(agent)) {
-    throw new Error(
-      `Expected agents.${name} in --agents-file to be an object.`
-    );
+  if (agent === undefined) {
+    return { description: undefined, system: undefined, permissions: [] };
   }
 
-  const { description, system, permissions } = agent ?? {};
+  const decoded = decodeAgentOverride(agent);
 
-  if (description !== undefined && !isString(description)) {
-    throw new Error(
-      `Expected agents.${name}.description in --agents-file to be a string.`
-    );
+  if (Option.isNone(decoded)) {
+    throw new Error(describeAgentValidationFailure(agent, name));
   }
 
-  if (system !== undefined && !isString(system)) {
-    throw new Error(
-      `Expected agents.${name}.system in --agents-file to be a string.`
-    );
-  }
-
-  if (permissions !== undefined && !isJsonArray(permissions)) {
-    throw new Error(
-      `Expected agents.${name}.permissions in --agents-file to be an array.`
-    );
-  }
-
-  const rules = (permissions ?? []).map((rule, index): PermissionRule => {
-    if (isJsonObject(rule)) {
-      const { action, resource, effect } = rule;
-
-      if (
-        isString(action) &&
-        isString(resource) &&
-        (effect === "allow" || effect === "deny" || effect === "ask")
-      ) {
-        return { action, resource, effect };
-      }
-    }
-
-    throw new Error(
-      `Invalid rule in agents.${name}.permissions[${index}] in --agents-file.`
-    );
-  });
-
-  return { description, system, permissions: rules };
+  return {
+    description: decoded.value.description,
+    system: decoded.value.system,
+    permissions: decoded.value.permissions ?? [],
+  };
 };
 
 const resolveAgentProfile = (
@@ -275,6 +312,7 @@ export const buildTrialConfig = ({
       update: "disable",
       snapshots: false,
       warming: false,
+      policies: TRIAL_POLICIES,
       experimental: { subagent_depth: role === "pair" ? 2 : 1 },
       plugins: needsCommitGuard ? [COMMIT_GUARD_PACKAGE] : [],
       agents: {
