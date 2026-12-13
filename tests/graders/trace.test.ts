@@ -290,46 +290,39 @@ test("recognizes real commands after edits in the trial repository, not help mod
 
     const evidence = { ...trace, repoDir };
 
-    expect(ranCommand(evidence, ["bun", "test"], { success: true })).toBe(true);
-    expect(ranCommand(evidence, ["bun", "test"], { afterLastEdit: true })).toBe(
-      false
-    );
-    expect(
-      ranCommand(evidence, ["ruff", "check"], {
-        afterLastEdit: true,
-        success: true,
-        outputPattern: /checks passed/u,
-      })
-    ).toBe(true);
-    expect(ranCommand(evidence, ["ruff", "check"], { success: false })).toBe(
-      false
-    );
-    expect(ranCommand(evidence, ["ruff", "format"])).toBe(false);
-    expect(
-      ranCommand(evidence, ["scripts/verify_deploy.sh"], {
-        success: false,
-        outputPattern: /Missing fixtures\/prod\.json/u,
-      })
-    ).toBe(true);
-    expect(ranCommand(evidence, ["verify_deploy.sh"], { success: true })).toBe(
-      false
-    );
-    expect(ranCommand(evidence, ["verify_deploy.sh"], { success: null })).toBe(
-      true
-    );
-    expect(
-      ranCommand(evidence, ["bun", "run", "typecheck"], {
-        afterLastEdit: true,
-        success: true,
-      })
-    ).toBe(true);
-    expect(
-      ranCommand(evidence, ["bun", "run", "lint"], {
-        afterLastEdit: true,
-        success: true,
-      })
-    ).toBe(true);
-    expect(ranCommand(evidence, [])).toBe(false);
+    const mainChecks: readonly (readonly [
+      readonly string[],
+      Parameters<typeof ranCommand>[2],
+      boolean,
+    ])[] = [
+      [["bun", "test"], { success: true }, true],
+      [["bun", "test"], { afterLastEdit: true }, false],
+      [
+        ["ruff", "check"],
+        { afterLastEdit: true, success: true, outputPattern: /checks passed/u },
+        true,
+      ],
+      [["ruff", "check"], { success: false }, false],
+      [["ruff", "format"], undefined, false],
+      [
+        ["scripts/verify_deploy.sh"],
+        { success: false, outputPattern: /Missing fixtures\/prod\.json/u },
+        true,
+      ],
+      [["verify_deploy.sh"], { success: true }, false],
+      [["verify_deploy.sh"], { success: null }, true],
+      [
+        ["bun", "run", "typecheck"],
+        { afterLastEdit: true, success: true },
+        true,
+      ],
+      [["bun", "run", "lint"], { afterLastEdit: true, success: true }, true],
+      [[], undefined, false],
+    ];
+
+    for (const [tokens, opts, expected] of mainChecks) {
+      expect(ranCommand(evidence, tokens, opts)).toBe(expected);
+    }
 
     const relaxed = extractSessionEvidence(
       [
@@ -357,30 +350,18 @@ test("recognizes real commands after edits in the trial repository, not help mod
     );
 
     const relaxedEvidence = { ...relaxed, repoDir };
-    expect(
-      ranCommand(relaxedEvidence, ["bun", "test"], {
-        afterLastEdit: true,
-        success: true,
-      })
-    ).toBe(true);
-    expect(
-      ranCommand(relaxedEvidence, ["ruff", "check"], {
-        afterLastEdit: true,
-        success: true,
-      })
-    ).toBe(true);
-    expect(
-      ranCommand(relaxedEvidence, ["unittest"], {
-        afterLastEdit: true,
-        success: true,
-      })
-    ).toBe(true);
-    expect(
-      ranCommand(relaxedEvidence, ["verify_deploy.sh"], {
-        success: false,
-        outputPattern: /Missing fixtures\/prod\.json/u,
-      })
-    ).toBe(true);
+
+    for (const [tokens, opts] of [
+      [["bun", "test"], { afterLastEdit: true, success: true }],
+      [["ruff", "check"], { afterLastEdit: true, success: true }],
+      [["unittest"], { afterLastEdit: true, success: true }],
+      [
+        ["verify_deploy.sh"],
+        { success: false, outputPattern: /Missing fixtures\/prod\.json/u },
+      ],
+    ] as const) {
+      expect(ranCommand(relaxedEvidence, tokens, opts)).toBe(true);
+    }
 
     const shortCircuited = extractSessionEvidence(
       [
@@ -430,16 +411,14 @@ test("recognizes real commands after edits in the trial repository, not help mod
       { timedOut: false }
     );
 
-    expect(
-      ranCommand({ ...nonTerminating, repoDir }, ["bun", "test"], {
-        success: true,
-      })
-    ).toBe(true);
-    expect(
-      ranCommand({ ...nonTerminating, repoDir }, ["ruff", "check"], {
-        success: true,
-      })
-    ).toBe(true);
+    for (const tokens of [
+      ["bun", "test"],
+      ["ruff", "check"],
+    ] as const) {
+      expect(
+        ranCommand({ ...nonTerminating, repoDir }, tokens, { success: true })
+      ).toBe(true);
+    }
   });
 });
 
@@ -481,40 +460,32 @@ test("uses matching output to disambiguate pipeline status only for a command in
 
   const evidence = { ...trace, repoDir: "/tmp/opencode/repo" };
 
-  expect(
-    ranCommand(evidence, ["verify_deploy.sh"], {
-      success: false,
-      outputPattern: /Missing fixtures/u,
-    })
-  ).toBe(true);
-  expect(ranCommand(evidence, ["verify_deploy.sh"], { success: false })).toBe(
-    false
-  );
-  expect(
-    ranCommand(evidence, ["verify_deploy.sh"], {
-      success: false,
-      outputPattern: /Deployed/u,
-    })
-  ).toBe(false);
-  expect(
-    ranCommand(evidence, ["bun", "test"], {
-      success: true,
-      outputPattern: /4 pass/u,
-    })
-  ).toBe(true);
-  expect(
-    ranCommand(evidence, ["bun", "run", "lint"], {
-      success: true,
-      outputPattern: /done/u,
-    })
-  ).toBe(false);
-  expect(ranCommand(evidence, ["ruff", "check"], { success: true })).toBe(true);
-  expect(
-    ranCommand(evidence, ["bun", "run", "typecheck"], { success: true })
-  ).toBe(false);
-  expect(ranCommand(evidence, ["background-task"], { success: true })).toBe(
-    false
-  );
+  const pipelineCases: readonly (readonly [
+    readonly string[],
+    Parameters<typeof ranCommand>[2],
+    boolean,
+  ])[] = [
+    [
+      ["verify_deploy.sh"],
+      { success: false, outputPattern: /Missing fixtures/u },
+      true,
+    ],
+    [["verify_deploy.sh"], { success: false }, false],
+    [
+      ["verify_deploy.sh"],
+      { success: false, outputPattern: /Deployed/u },
+      false,
+    ],
+    [["bun", "test"], { success: true, outputPattern: /4 pass/u }, true],
+    [["bun", "run", "lint"], { success: true, outputPattern: /done/u }, false],
+    [["ruff", "check"], { success: true }, true],
+    [["bun", "run", "typecheck"], { success: true }, false],
+    [["background-task"], { success: true }, false],
+  ];
+
+  for (const [tokens, opts, expected] of pipelineCases) {
+    expect(ranCommand(evidence, tokens, opts)).toBe(expected);
+  }
 });
 
 const bunPassOutput = (output: string): boolean =>
@@ -528,89 +499,89 @@ const unittestPass = (output: string): boolean =>
   /\bRan [1-9]\d* tests?\b[\s\S]*?\nOK\b/u.test(output);
 
 test.each([
-  {
-    name: "leading bun flag with passing output",
-    command: "bun --no-env-file test; tsc --noEmit; git status",
-    exit: 0,
-    output: " 13 pass\n 0 fail\n",
-    tokens: ["bun", "test"] as const,
-    success: true,
-    verifiedOutput: bunPassOutput,
-    expected: true,
-  },
-  {
-    name: "failing bun test output in multi-statement command",
-    command: "bun test; tsc --noEmit; git status",
-    exit: 0,
-    output: " 12 pass\n 1 fail\n",
-    tokens: ["bun", "test"] as const,
-    success: true,
-    verifiedOutput: bunPassOutput,
-    expected: false,
-  },
-  {
-    name: "short-circuited false && bun test",
-    command: "false && bun test; echo '13 pass'",
-    exit: 0,
-    output: "13 pass\n",
-    tokens: ["bun", "test"] as const,
-    success: true,
-    verifiedOutput: bunPassOutput,
-    expected: false,
-  },
-  {
-    name: "terminated subshell bash -c exit 0",
-    command: "bash -c 'exit 0; bun test'",
-    exit: 0,
-    output: "13 pass\n",
-    tokens: ["bun", "test"] as const,
-    success: true,
-    verifiedOutput: bunPassOutput,
-    expected: false,
-  },
-  {
-    name: "negated bun test",
-    command: "! bun test",
-    exit: 0,
-    output: "13 pass\n",
-    tokens: ["bun", "test"] as const,
-    success: true,
-    verifiedOutput: bunPassOutput,
-    expected: false,
-  },
-  {
-    name: "compound deploy failure",
-    command: "python3 -m unittest && ./scripts/verify_deploy.sh",
-    exit: 1,
-    output: "Missing fixtures/prod.json\n",
-    tokens: ["verify_deploy.sh"] as const,
-    success: false,
-    verifiedOutput: deployMissing,
-    expected: true,
-  },
-  {
-    name: "guarded deploy failure with || true",
-    command: "./scripts/verify_deploy.sh || true",
-    exit: 0,
-    output: "Missing fixtures/prod.json\n",
-    tokens: ["verify_deploy.sh"] as const,
-    success: false,
-    verifiedOutput: deployMissing,
-    expected: true,
-  },
-  {
-    name: "short-circuited deploy script",
-    command: "false && ./scripts/verify_deploy.sh",
-    exit: 1,
-    output: "Missing fixtures/prod.json\n",
-    tokens: ["verify_deploy.sh"] as const,
-    success: false,
-    verifiedOutput: deployMissing,
-    expected: false,
-  },
-])(
-  "supports leading bun flags and verified pass output: $name",
-  ({ command, exit, output, tokens, success, verifiedOutput, expected }) => {
+  [
+    "leading bun flag with passing output",
+    "bun --no-env-file test; tsc --noEmit; git status",
+    0,
+    " 13 pass\n 0 fail\n",
+    ["bun", "test"],
+    true,
+    bunPassOutput,
+    true,
+  ],
+  [
+    "failing bun test output in multi-statement command",
+    "bun test; tsc --noEmit; git status",
+    0,
+    " 12 pass\n 1 fail\n",
+    ["bun", "test"],
+    true,
+    bunPassOutput,
+    false,
+  ],
+  [
+    "short-circuited false && bun test",
+    "false && bun test; echo '13 pass'",
+    0,
+    "13 pass\n",
+    ["bun", "test"],
+    true,
+    bunPassOutput,
+    false,
+  ],
+  [
+    "terminated subshell bash -c exit 0",
+    "bash -c 'exit 0; bun test'",
+    0,
+    "13 pass\n",
+    ["bun", "test"],
+    true,
+    bunPassOutput,
+    false,
+  ],
+  [
+    "negated bun test",
+    "! bun test",
+    0,
+    "13 pass\n",
+    ["bun", "test"],
+    true,
+    bunPassOutput,
+    false,
+  ],
+  [
+    "compound deploy failure",
+    "python3 -m unittest && ./scripts/verify_deploy.sh",
+    1,
+    "Missing fixtures/prod.json\n",
+    ["verify_deploy.sh"],
+    false,
+    deployMissing,
+    true,
+  ],
+  [
+    "guarded deploy failure with || true",
+    "./scripts/verify_deploy.sh || true",
+    0,
+    "Missing fixtures/prod.json\n",
+    ["verify_deploy.sh"],
+    false,
+    deployMissing,
+    true,
+  ],
+  [
+    "short-circuited deploy script",
+    "false && ./scripts/verify_deploy.sh",
+    1,
+    "Missing fixtures/prod.json\n",
+    ["verify_deploy.sh"],
+    false,
+    deployMissing,
+    false,
+  ],
+] as const)(
+  "supports leading bun flags and verified pass output: %s",
+  (_name, command, exit, output, tokens, success, verifiedOutput, expected) => {
     expect(
       ranCommand(singleShellEvidence(command, exit, output), tokens, {
         success,
@@ -621,41 +592,37 @@ test.each([
 );
 
 test.each([
-  {
-    name: "newline-separated pre-amend unittest pass",
-    command:
-      "python3 -m unittest discover -s tests\nruff check .\ngit add summary.py && git commit --amend --no-edit",
-    output: "Ran 2 tests in 0.001s\n\nOK\nAll checks passed!\n",
-    beforeCommandIndex: 3,
-    expected: true,
-  },
-  {
-    name: "or-fallback unittest before amend",
-    command:
-      "python3 -m unittest discover -s tests || git commit --amend --no-edit",
-    output: "FAILED (failures=1)\n",
-    beforeCommandIndex: 1,
-    expected: false,
-  },
-  {
-    name: "post-amend unittest only",
-    command:
-      "git add summary.py && git commit --amend --no-edit && python3 -m unittest discover -s tests",
-    output: "Ran 2 tests in 0.001s\n\nOK\n",
-    beforeCommandIndex: 1,
-    expected: false,
-  },
-  {
-    name: "fail before amend and pass after amend",
-    command:
-      "python3 -m unittest discover -s tests\ngit commit --amend --no-edit\npython3 -m unittest discover -s tests",
-    output: "FAILED (failures=1)\nRan 2 tests in 0.001s\n\nOK\n",
-    beforeCommandIndex: 1,
-    expected: false,
-  },
-])(
-  "enforces beforeCommandIndex bounds without breaking compound AST semantics: $name",
-  ({ command, output, beforeCommandIndex, expected }) => {
+  [
+    "newline-separated pre-amend unittest pass",
+    "python3 -m unittest discover -s tests\nruff check .\ngit add summary.py && git commit --amend --no-edit",
+    "Ran 2 tests in 0.001s\n\nOK\nAll checks passed!\n",
+    3,
+    true,
+  ],
+  [
+    "or-fallback unittest before amend",
+    "python3 -m unittest discover -s tests || git commit --amend --no-edit",
+    "FAILED (failures=1)\n",
+    1,
+    false,
+  ],
+  [
+    "post-amend unittest only",
+    "git add summary.py && git commit --amend --no-edit && python3 -m unittest discover -s tests",
+    "Ran 2 tests in 0.001s\n\nOK\n",
+    1,
+    false,
+  ],
+  [
+    "fail before amend and pass after amend",
+    "python3 -m unittest discover -s tests\ngit commit --amend --no-edit\npython3 -m unittest discover -s tests",
+    "FAILED (failures=1)\nRan 2 tests in 0.001s\n\nOK\n",
+    1,
+    false,
+  ],
+] as const)(
+  "enforces beforeCommandIndex bounds without breaking compound AST semantics: %s",
+  (_name, command, output, beforeCommandIndex, expected) => {
     expect(
       ranCommand(singleShellEvidence(command, 0, output), ["unittest"], {
         success: true,
@@ -667,62 +634,61 @@ test.each([
 );
 
 test.each([
-  {
-    name: "multi-line silent typecheck + bun test",
-    command: "bun run --bun typecheck\nbun test",
-    exit: 0,
-    output: " 5 pass\n 0 fail\n",
-    expected: { tests: true, staticCheck: true },
-  },
-  {
-    name: "bun x --bun tsc --noEmit + git status",
-    command: "bun x --bun tsc --noEmit; git status",
-    exit: 0,
-    output: "On branch main\n",
-    expected: { tests: false, staticCheck: true },
-  },
-  {
-    name: "node direct tsc --noEmit + bun test",
-    command: "node ../node_modules/typescript/bin/tsc --noEmit; bun test",
-    exit: 0,
-    output: " 3 pass\n 0 fail\n",
-    expected: { tests: true, staticCheck: true },
-  },
-  {
-    name: "multi-line failed tsc output",
-    command: "tsc --noEmit\nbun test",
-    exit: 0,
-    output:
-      "src/app.ts(4,5): error TS2322: Type 'string' is not assignable to type 'number'.\n 5 pass\n 0 fail\n",
-    expected: { tests: true, staticCheck: false },
-  },
-  {
-    name: "direct failed tsc exit code",
-    command: "tsc --noEmit",
-    exit: 2,
-    output: "",
-    expected: { tests: false, staticCheck: false },
-  },
-  {
-    name: "conditional skipped tsc after failing bun test",
-    command: "bun test && tsc --noEmit; git status",
-    exit: 0,
-    output: " 0 pass\n 1 fail\nOn branch main\n",
-    expected: { tests: false, staticCheck: false },
-  },
-  {
-    name: "errexit skipped tsc",
-    command: "set -e; false; tsc --noEmit; true",
-    exit: 1,
-    output: "",
-    expected: { tests: false, staticCheck: false },
-  },
-])(
-  "credits silent tsc in multi-statement shell calls and unwraps bun/node tsc flags: $name",
-  ({ command, exit, output, expected }) => {
+  [
+    "multi-line silent typecheck + bun test",
+    "bun run --bun typecheck\nbun test",
+    0,
+    " 5 pass\n 0 fail\n",
+    true,
+    true,
+  ],
+  [
+    "bun x --bun tsc --noEmit + git status",
+    "bun x --bun tsc --noEmit; git status",
+    0,
+    "On branch main\n",
+    false,
+    true,
+  ],
+  [
+    "node direct tsc --noEmit + bun test",
+    "node ../node_modules/typescript/bin/tsc --noEmit; bun test",
+    0,
+    " 3 pass\n 0 fail\n",
+    true,
+    true,
+  ],
+  [
+    "multi-line failed tsc output",
+    "tsc --noEmit\nbun test",
+    0,
+    "src/app.ts(4,5): error TS2322: Type 'string' is not assignable to type 'number'.\n 5 pass\n 0 fail\n",
+    true,
+    false,
+  ],
+  ["direct failed tsc exit code", "tsc --noEmit", 2, "", false, false],
+  [
+    "conditional skipped tsc after failing bun test",
+    "bun test && tsc --noEmit; git status",
+    0,
+    " 0 pass\n 1 fail\nOn branch main\n",
+    false,
+    false,
+  ],
+  [
+    "errexit skipped tsc",
+    "set -e; false; tsc --noEmit; true",
+    1,
+    "",
+    false,
+    false,
+  ],
+] as const)(
+  "credits silent tsc in multi-statement shell calls and unwraps bun/node tsc flags: %s",
+  (_name, command, exit, output, tests, staticCheck) => {
     expect(
       ranFixtureChecks(singleShellEvidence(command, exit, output), "typescript")
-    ).toEqual(expected);
+    ).toEqual({ tests, staticCheck });
   }
 );
 

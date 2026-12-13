@@ -38,3 +38,16 @@ export const overrideEnv = (
 
   return snapshot;
 };
+
+export const withEnv = async <T>(
+  updates: Readonly<Record<string, string | undefined>>,
+  fn: () => Promise<T> | T
+): Promise<T> => {
+  const snapshot = overrideEnv(updates);
+
+  try {
+    return await fn();
+  } finally {
+    snapshot.restore();
+  }
+};

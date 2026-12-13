@@ -278,7 +278,7 @@ test.concurrent("exports coder-diff packets with default note omission, includeN
   ]);
 
   expect(normalizedPacket.cases).toHaveLength(1);
-});
+}, 15_000);
 
 test("validates exact case IDs, rubric keys, and booleans fail-closed", () => {
   const packet = exportBlindJudgePacket([

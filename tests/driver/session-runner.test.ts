@@ -20,6 +20,51 @@ const idle = (id: string): JsonObject => ({
   time: { created: 1000 },
 });
 
+const jsonData = (data: JsonObject | readonly JsonObject[]): Response =>
+  Response.json({ data });
+
+const jsonErr = (_tag: string, message: string, status: number): Response =>
+  Response.json({ _tag, message }, { status });
+
+const pageJson = (
+  data: readonly JsonObject[],
+  next: string | null = null
+): Response =>
+  Response.json({
+    data,
+    cursor: next === null ? { previous: null, next: null } : { next },
+  });
+
+const subagentJob = (
+  id: string,
+  sessionID: string,
+  childSessionID: string,
+  status: "running" | "completed" = "completed"
+): JsonObject => ({
+  id,
+  kind: "subagent",
+  sessionID,
+  childSessionID,
+  status,
+});
+
+const nestedJobs = (
+  poll: number,
+  rootStatus: "running" | "completed" = "completed"
+): readonly JsonObject[] => [
+  subagentJob("job", "root", "child", rootStatus),
+  ...(poll >= 2 ? [subagentJob("nested", "child", "grandchild")] : []),
+];
+
+const questionForm = (id: string, sessionID = "root"): JsonObject => ({
+  form: {
+    id,
+    sessionID,
+    title: "Continue?",
+    fields: [{ type: "boolean", key: "continue" }],
+  },
+});
+
 const formatSseEvent = (
   seq: number,
   type: string,
@@ -62,13 +107,7 @@ interface FakeOpenCodeOptions {
 }
 
 const RUNNING_DESCENDANT_JOBS: readonly JsonObject[] = [
-  {
-    id: "job-sub",
-    kind: "subagent",
-    sessionID: "root",
-    childSessionID: "child",
-    status: "running",
-  },
+  subagentJob("job-sub", "root", "child", "running"),
   {
     id: "job-sh",
     kind: "shell",
@@ -76,12 +115,7 @@ const RUNNING_DESCENDANT_JOBS: readonly JsonObject[] = [
     shellID: "sh-1",
     status: "running",
   },
-  {
-    id: "cm-1",
-    kind: "codemode",
-    sessionID: "root",
-    status: "running",
-  },
+  { id: "cm-1", kind: "codemode", sessionID: "root", status: "running" },
 ];
 
 const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
@@ -137,15 +171,16 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
     pathname: string,
     searchParams: URLSearchParams
   ): Response | null => {
-    if (pathname === "/api/agent") {
-      expect(initialized).toBe(true);
-      expect(searchParams.get("location[directory]")).toBe(repoDir);
+    if (pathname !== "/api/agent" && pathname !== "/api/provider") {
+      return null;
+    }
 
+    expect(initialized).toBe(true);
+    expect(searchParams.get("location[directory]")).toBe(repoDir);
+
+    if (pathname === "/api/agent") {
       if (transientReadinessPending) {
-        return Response.json(
-          { _tag: "LocationNotFoundError", message: "Location booting" },
-          { status: 404 }
-        );
+        return jsonErr("LocationNotFoundError", "Location booting", 404);
       }
 
       const data = agentsReady
@@ -159,37 +194,27 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
         emit("agent.updated");
       }
 
-      return Response.json({ data });
+      return jsonData(data);
     }
 
-    if (pathname === "/api/provider") {
-      expect(initialized).toBe(true);
-      expect(searchParams.get("location[directory]")).toBe(repoDir);
+    if (transientReadinessPending) {
+      transientReadinessPending = false;
 
-      if (transientReadinessPending) {
-        transientReadinessPending = false;
-
-        return Response.json(
-          { _tag: "ServiceUnavailableError", message: "Provider warming" },
-          { status: 503 }
-        );
-      }
-
-      const data = providersReady
-        ? activeProviderIds.map((id) => ({ id }))
-        : [{ id: activeProviderIds[0] ?? "synthetic" }];
-
-      if (providersReady) {
-        servedCompleteProviders = true;
-      } else {
-        providersReady = true;
-        emit("provider.updated");
-      }
-
-      return Response.json({ data });
+      return jsonErr("ServiceUnavailableError", "Provider warming", 503);
     }
 
-    return null;
+    const data = providersReady
+      ? activeProviderIds.map((id) => ({ id }))
+      : [{ id: activeProviderIds[0] ?? "synthetic" }];
+
+    if (providersReady) {
+      servedCompleteProviders = true;
+    } else {
+      providersReady = true;
+      emit("provider.updated");
+    }
+
+    return jsonData(data);
   };
 
   const handlePermissionOrForm = async (
@@ -197,20 +222,16 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
     request: Request,
     searchParams: URLSearchParams
   ): Promise<Response | null> => {
-    if (pathname === "/api/session/child/permission/ask/reply") {
+    if (
+      pathname === "/api/session/child/permission/ask/reply" ||
+      pathname === "/api/session/root/permission/ask-ext/reply"
+    ) {
       expect(decodeJsonString(await request.text())).toMatchObject({
         decision: "reject",
       });
-      actions.push({ type: "permission" });
-
-      return new Response(null, { status: 204 });
-    }
-
-    if (pathname === "/api/session/root/permission/ask-ext/reply") {
-      expect(decodeJsonString(await request.text())).toMatchObject({
-        decision: "reject",
+      actions.push({
+        type: pathname.includes("ask-ext") ? "permission-reject" : "permission",
       });
-      actions.push({ type: "permission-reject" });
 
       return new Response(null, { status: 204 });
     }
@@ -218,12 +239,10 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
     if (pathname === "/api/session/root/permission/ask-settled/reply") {
       actions.push({ type: "permission-settled" });
 
-      return Response.json(
-        {
-          _tag: "PermissionNotFoundError",
-          message: "Permission already settled",
-        },
-        { status: 404 }
+      return jsonErr(
+        "PermissionNotFoundError",
+        "Permission already settled",
+        404
       );
     }
 
@@ -253,10 +272,7 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
     if (pathname === "/api/session/root/form/form-settled") {
       actions.push({ type: "form-settled" });
 
-      return Response.json(
-        { _tag: "FormAlreadySettledError", message: "Form already settled" },
-        { status: 409 }
-      );
+      return jsonErr("FormAlreadySettledError", "Form already settled", 409);
     }
 
     return null;
@@ -271,12 +287,10 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
     const order = searchParams.get("order");
 
     if (cursor !== null && order !== null) {
-      return Response.json(
-        {
-          _tag: "InvalidCursorError",
-          message: "Cursor cannot be combined with order",
-        },
-        { status: 400 }
+      return jsonErr(
+        "InvalidCursorError",
+        "Cursor cannot be combined with order",
+        400
       );
     }
 
@@ -287,14 +301,8 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
     if (pathname === "/api/session/root/message") {
       expect([null, "page-2", "page-3"]).toContain(cursor);
 
-      if (
-        options.isRootMessagesReady !== undefined &&
-        !options.isRootMessagesReady()
-      ) {
-        return Response.json({
-          data: [idle("premature")],
-          cursor: { previous: null, next: null },
-        });
+      if (options.isRootMessagesReady?.() === false) {
+        return pageJson([idle("premature")]);
       }
 
       if (cursor === "page-2" && messagesGate !== undefined) {
@@ -303,69 +311,58 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
       }
 
       if (cursor === "page-3") {
-        return Response.json({
-          data: [],
-          cursor: { previous: null, next: null },
-        });
+        return pageJson([]);
       }
 
-      return Response.json({
-        data: [idle(cursor === null ? "first" : "second")],
-        cursor: { next: cursor === null ? "page-2" : "page-3" },
-      });
+      return pageJson(
+        [idle(cursor === null ? "first" : "second")],
+        cursor === null ? "page-2" : "page-3"
+      );
     }
 
     if (
       pathname === "/api/session/grandchild/message" &&
-      options.isGrandchildMessagesReady !== undefined &&
-      !options.isGrandchildMessagesReady()
+      options.isGrandchildMessagesReady?.() === false
     ) {
-      return Response.json({
-        data: [idle("premature")],
-        cursor: { previous: null, next: null },
-      });
+      return pageJson([idle("premature")]);
     }
 
-    if (cursor !== null) {
-      return Response.json({
-        data: [],
-        cursor: { previous: null, next: null },
-      });
-    }
-
-    return Response.json({
-      data: [idle(pathname.includes("grandchild") ? "nested" : "review")],
-      cursor: { next: "done" },
-    });
+    return cursor === null
+      ? pageJson(
+          [idle(pathname.includes("grandchild") ? "nested" : "review")],
+          "done"
+        )
+      : pageJson([]);
   };
 
   const handleCancelOrInterrupt = (
     method: string,
     pathname: string
   ): Response | null => {
-    const interruptMatch = /^\/api\/session\/(?<id>[^/]+)\/interrupt$/u.exec(
+    const interruptId = /^\/api\/session\/(?<id>[^/]+)\/interrupt$/u.exec(
       pathname
-    );
+    )?.groups?.id;
 
-    if (method === "POST" && interruptMatch?.groups?.id !== undefined) {
-      interrupts.push(interruptMatch.groups.id);
+    if (method === "POST" && interruptId !== undefined) {
+      interrupts.push(interruptId);
 
       return Response.json({ interrupted: true });
     }
 
-    const shellMatch = /^\/api\/shell\/(?<id>[^/]+)$/u.exec(pathname);
+    const shellId = /^\/api\/shell\/(?<id>[^/]+)$/u.exec(pathname)?.groups?.id;
 
-    if (method === "DELETE" && shellMatch?.groups?.id !== undefined) {
-      cancelledShells.push(shellMatch.groups.id);
+    if (method === "DELETE" && shellId !== undefined) {
+      cancelledShells.push(shellId);
 
       return new Response(null, { status: 204 });
     }
 
-    const jobCancelMatch =
-      /^\/api\/experimental\/job\/(?<id>[^/]+)\/cancel$/u.exec(pathname);
+    const jobId = /^\/api\/experimental\/job\/(?<id>[^/]+)\/cancel$/u.exec(
+      pathname
+    )?.groups?.id;
 
-    if (method === "POST" && jobCancelMatch?.groups?.id !== undefined) {
-      cancelledJobs.push(jobCancelMatch.groups.id);
+    if (method === "POST" && jobId !== undefined) {
+      cancelledJobs.push(jobId);
 
       return Response.json({ cancelled: true });
     }
@@ -384,35 +381,29 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
         jobPolls += 1;
         const result = options.onJobs?.(jobPolls) ?? [];
 
-        return result instanceof Response
-          ? result
-          : Response.json({ data: result });
+        return result instanceof Response ? result : jsonData(result);
       }
 
       case "/api/session/active": {
         activePolls += 1;
 
-        return Response.json({
-          data: options.onActive?.(activePolls, emit) ?? {},
-        });
+        return jsonData(options.onActive?.(activePolls, emit) ?? {});
       }
 
       case "/api/session/root/inbox": {
-        return Response.json({
-          data: options.onRootInbox?.(jobPolls, emit) ?? [],
-        });
+        return jsonData(options.onRootInbox?.(jobPolls, emit) ?? []);
       }
 
       case "/api/session/child/inbox": {
-        return Response.json({ data: [] });
+        return jsonData([]);
       }
 
       case "/api/session/grandchild/inbox": {
         grandchildInboxPolls += 1;
 
-        return Response.json({
-          data: options.onGrandchildInbox?.(grandchildInboxPolls, emit) ?? [],
-        });
+        return jsonData(
+          options.onGrandchildInbox?.(grandchildInboxPolls, emit) ?? []
+        );
       }
 
       default: {
@@ -426,12 +417,6 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
     request: Request,
     searchParams: URLSearchParams
   ): Promise<Response> => {
-    const pollingResponse = handlePollingRoute(pathname, searchParams);
-
-    if (pollingResponse !== null) {
-      return pollingResponse;
-    }
-
     switch (pathname) {
       case "/api/event": {
         return new Response(
@@ -456,10 +441,7 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
 
       case "/api/session": {
         if (!initialized || !servedCompleteAgents || !servedCompleteProviders) {
-          return Response.json(
-            { _tag: "ServiceUnavailableError", message: "Not ready" },
-            { status: 503 }
-          );
+          return jsonErr("ServiceUnavailableError", "Not ready", 503);
         }
 
         if (options.validateSessionCreate === true) {
@@ -475,7 +457,7 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
           });
         }
 
-        return Response.json({ data: { id: "root" } });
+        return jsonData({ id: "root" });
       }
 
       case "/api/session/root/prompt": {
@@ -488,7 +470,7 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
           resolveExit: exitControl.resolve,
         });
 
-        return Response.json({ data: {} });
+        return jsonData({});
       }
 
       case "/api/session/root/message":
@@ -510,29 +492,13 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
       const { pathname, searchParams } = new URL(request.url);
       calls.push(`${request.method} ${pathname}`);
 
-      const readinessResponse = handleReadiness(pathname, searchParams);
-
-      if (readinessResponse !== null) {
-        return readinessResponse;
-      }
-
-      const interactionResponse = await handlePermissionOrForm(
-        pathname,
-        request,
-        searchParams
+      return (
+        handleReadiness(pathname, searchParams) ??
+        (await handlePermissionOrForm(pathname, request, searchParams)) ??
+        handleCancelOrInterrupt(request.method, pathname) ??
+        handlePollingRoute(pathname, searchParams) ??
+        (await handleSessionRoute(pathname, request, searchParams))
       );
-
-      if (interactionResponse !== null) {
-        return interactionResponse;
-      }
-
-      const cancelResponse = handleCancelOrInterrupt(request.method, pathname);
-
-      if (cancelResponse !== null) {
-        return cancelResponse;
-      }
-
-      return await handleSessionRoute(pathname, request, searchParams);
     },
   });
 
@@ -574,6 +540,21 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
   };
 };
 
+type FakeFixture = ReturnType<typeof startFakeOpenCode>;
+
+const withFakeOpenCode = async (
+  options: FakeOpenCodeOptions,
+  fn: (fixture: FakeFixture) => Promise<void>
+): Promise<void> => {
+  const fixture = startFakeOpenCode(options);
+
+  try {
+    await fn(fixture);
+  } finally {
+    await fixture.server.stop(true);
+  }
+};
+
 const waitUntil = async (
   condition: () => boolean,
   deadline: number
@@ -590,411 +571,306 @@ test.concurrent("waits for both readiness barriers and collects quiescent root a
   let completeReportDelivered = false;
   let grandchildInboxDelivered = false;
 
-  const fixture = startFakeOpenCode({
-    stagedReadiness: true,
-    validateSessionCreate: true,
-    onPrompt: ({ emit }) => {
-      emit("permission.asked", {
-        id: "ask",
-        sessionID: "child",
-        action: "edit",
-        resources: ["fixture"],
-      });
-      emit("permission.asked", {
-        id: "ask-ext",
-        sessionID: "root",
-        action: "external_directory",
-        resources: ["/etc/passwd"],
-      });
-      emit(
-        "session.text.started",
-        { sessionID: "root", assistantMessageID: "answer", ordinal: 0 },
-        1520
-      );
-      emit(
-        "session.text.started",
-        { sessionID: "root", assistantMessageID: "answer", ordinal: 1 },
-        1620
-      );
-      emit("session.retry.scheduled", {
-        sessionID: "child",
-        assistantMessageID: "child-answer",
-        attempt: 1,
-      });
-      emit("form.created", {
-        form: {
-          id: "question",
+  await withFakeOpenCode(
+    {
+      stagedReadiness: true,
+      validateSessionCreate: true,
+      onPrompt: ({ emit }) => {
+        emit("permission.asked", {
+          id: "ask",
+          sessionID: "child",
+          action: "edit",
+          resources: ["fixture"],
+        });
+        emit("permission.asked", {
+          id: "ask-ext",
           sessionID: "root",
-          title: "Continue?",
-          fields: [{ type: "boolean", key: "continue" }],
-        },
-      });
-      emit("session.idle", { sessionID: "root" });
-    },
-    onJobs: (poll) => [
-      {
-        id: "job",
-        kind: "subagent",
-        sessionID: "root",
-        childSessionID: "child",
-        status: poll === 1 ? "running" : "completed",
+          action: "external_directory",
+          resources: ["/etc/passwd"],
+        });
+        emit(
+          "session.text.started",
+          { sessionID: "root", assistantMessageID: "answer", ordinal: 0 },
+          1520
+        );
+        emit(
+          "session.text.started",
+          { sessionID: "root", assistantMessageID: "answer", ordinal: 1 },
+          1620
+        );
+        emit("session.retry.scheduled", {
+          sessionID: "child",
+          assistantMessageID: "child-answer",
+          attempt: 1,
+        });
+        emit("form.created", questionForm("question"));
+        emit("session.idle", { sessionID: "root" });
       },
-      ...(poll >= 2
-        ? [
-            {
-              id: "nested",
-              kind: "subagent",
-              sessionID: "child",
-              childSessionID: "grandchild",
-              status: "completed",
-            },
-          ]
-        : []),
-    ],
-    onRootInbox: (poll, emit) => {
-      if (poll <= 2) {
-        return [{ id: "child-report" }];
-      }
+      onJobs: (poll) => nestedJobs(poll, poll === 1 ? "running" : "completed"),
+      onRootInbox: (poll, emit) => {
+        if (poll <= 2) {
+          return [{ id: "child-report" }];
+        }
 
-      if (poll === 3) {
-        emit("session.inbox.delivered", {
-          sessionID: "root",
-          inboxID: "child-report",
-        });
-        emit("session.status", {
-          sessionID: "root",
-          status: { type: "busy" },
-        });
-        setTimeout(() => {
-          completeReportDelivered = true;
-          emit("session.execution.succeeded", { sessionID: "root" });
-        }, 5);
-      }
+        if (poll === 3) {
+          emit("session.inbox.delivered", {
+            sessionID: "root",
+            inboxID: "child-report",
+          });
+          emit("session.status", {
+            sessionID: "root",
+            status: { type: "busy" },
+          });
+          setTimeout(() => {
+            completeReportDelivered = true;
+            emit("session.execution.succeeded", { sessionID: "root" });
+          }, 5);
+        }
 
-      return [];
+        return [];
+      },
+      onGrandchildInbox: (poll, emit) => {
+        if (poll === 1) {
+          return [{ id: "nested-task" }];
+        }
+
+        if (!grandchildInboxDelivered) {
+          grandchildInboxDelivered = true;
+          emit("session.inbox.delivered", {
+            sessionID: "grandchild",
+            inboxID: "nested-task",
+          });
+        }
+
+        return [];
+      },
+      isRootMessagesReady: () => completeReportDelivered,
+      isGrandchildMessagesReady: () => grandchildInboxDelivered,
     },
-    onGrandchildInbox: (poll, emit) => {
-      if (poll === 1) {
-        return [{ id: "nested-task" }];
-      }
-
-      if (!grandchildInboxDelivered) {
-        grandchildInboxDelivered = true;
-        emit("session.inbox.delivered", {
-          sessionID: "grandchild",
-          inboxID: "nested-task",
-        });
-      }
-
-      return [];
-    },
-    isRootMessagesReady: () => completeReportDelivered,
-    isGrandchildMessagesReady: () => grandchildInboxDelivered,
-  });
-
-  try {
-    const result = await fixture.run();
-    expect(result.exitCode).toBe(0);
-    expect(result.errorDiagnostic).toBeNull();
-    expect(result.rootSessionId).toBe("root");
-    expect(fixture.actions).toContainEqual({ type: "permission" });
-    expect(fixture.actions).toContainEqual({ type: "permission-reject" });
-    expect(fixture.actions).toContainEqual({ type: "form" });
-    expect(result.questionFormCount).toBe(1);
-    expect(result.scheduledRetries).toBe(1);
-    expect(result.textStartedMsByMessageId).toEqual(
-      new Map([["answer", 1520]])
-    );
-    expect(result.rootMessages.map(({ id }) => id)).toEqual([
-      "first",
-      "second",
-    ]);
-    expect(
-      result.childMessagesBySessionId.get("child")?.map(({ id }) => id)
-    ).toEqual(["review"]);
-    expect(
-      result.childMessagesBySessionId.get("grandchild")?.map(({ id }) => id)
-    ).toEqual(["nested"]);
-  } finally {
-    await fixture.server.stop(true);
-  }
+    async (fixture) => {
+      const result = await fixture.run();
+      expect(result.exitCode).toBe(0);
+      expect(result.errorDiagnostic).toBeNull();
+      expect(result.rootSessionId).toBe("root");
+      expect(fixture.actions).toContainEqual({ type: "permission" });
+      expect(fixture.actions).toContainEqual({ type: "permission-reject" });
+      expect(fixture.actions).toContainEqual({ type: "form" });
+      expect(result.questionFormCount).toBe(1);
+      expect(result.scheduledRetries).toBe(1);
+      expect(result.textStartedMsByMessageId).toEqual(
+        new Map([["answer", 1520]])
+      );
+      expect(result.rootMessages.map(({ id }) => id)).toEqual([
+        "first",
+        "second",
+      ]);
+      expect(
+        result.childMessagesBySessionId.get("child")?.map(({ id }) => id)
+      ).toEqual(["review"]);
+      expect(
+        result.childMessagesBySessionId.get("grandchild")?.map(({ id }) => id)
+      ).toEqual(["nested"]);
+    }
+  );
 });
 
 test.concurrent("retries transient readiness errors and ignores already-settled permission and form replies", async () => {
-  const fixture = startFakeOpenCode({
-    stagedReadiness: true,
-    transientReadinessOnce: true,
-    onPrompt: ({ emit }) => {
-      emit("permission.asked", {
-        id: "ask-ext",
-        sessionID: "root",
-        action: "external_directory",
-        resources: ["/etc/passwd"],
-      });
-      emit("permission.asked", {
-        id: "ask-settled",
-        sessionID: "root",
-        action: "external_directory",
-        resources: ["/etc/hosts"],
-      });
-      emit("form.created", {
-        form: {
-          id: "form-settled",
+  await withFakeOpenCode(
+    {
+      stagedReadiness: true,
+      transientReadinessOnce: true,
+      onPrompt: ({ emit }) => {
+        emit("permission.asked", {
+          id: "ask-ext",
           sessionID: "root",
-          title: "Continue?",
-          fields: [{ type: "boolean", key: "continue" }],
-        },
-      });
-      emit("session.idle", { sessionID: "root" });
+          action: "external_directory",
+          resources: ["/etc/passwd"],
+        });
+        emit("permission.asked", {
+          id: "ask-settled",
+          sessionID: "root",
+          action: "external_directory",
+          resources: ["/etc/hosts"],
+        });
+        emit("form.created", questionForm("form-settled"));
+        emit("session.idle", { sessionID: "root" });
+      },
     },
-  });
+    async (fixture) => {
+      const result = await fixture.run();
+      expect(result.exitCode).toBe(0);
+      expect(result.errorDiagnostic).toBeNull();
+      expect(fixture.actions).toContainEqual({ type: "permission-settled" });
+      expect(fixture.actions).toContainEqual({ type: "form-settled" });
 
-  try {
-    const result = await fixture.run();
-    expect(result.exitCode).toBe(0);
-    expect(result.errorDiagnostic).toBeNull();
-    expect(fixture.actions).toContainEqual({ type: "permission-settled" });
-    expect(fixture.actions).toContainEqual({ type: "form-settled" });
-
-    const invalidCursor = new Error("Cursor cannot be combined with order");
-    invalidCursor.name = "InvalidCursorError";
-    expect(errorDiagnostic(invalidCursor)).toMatchObject({
-      status: 400,
-      retryable: false,
-    });
-
-    const unknownError = new Error("Unexpected server failure");
-    unknownError.name = "UnknownError";
-    expect(errorDiagnostic(unknownError)).toMatchObject({
-      status: 500,
-      retryable: true,
-    });
-  } finally {
-    await fixture.server.stop(true);
-  }
+      for (const [name, msg, status, retryable] of [
+        [
+          "InvalidCursorError",
+          "Cursor cannot be combined with order",
+          400,
+          false,
+        ],
+        ["UnknownError", "Unexpected server failure", 500, true],
+      ] as const) {
+        const err = new Error(msg);
+        err.name = name;
+        expect(errorDiagnostic(err)).toMatchObject({ status, retryable });
+      }
+    }
+  );
 });
 
 test.concurrent("completes quiescence when session.active clears without a follow-up SSE event", async () => {
   let activeCleared = false;
 
-  const fixture = startFakeOpenCode({
-    onPrompt: ({ emit }) => {
-      emit("session.idle", { sessionID: "root" });
+  await withFakeOpenCode(
+    {
+      onPrompt: ({ emit }) => {
+        emit("session.idle", { sessionID: "root" });
+      },
+      onActive: (poll) => {
+        if (poll === 1) {
+          return { root: { type: "running" } };
+        }
+
+        activeCleared = true;
+
+        return {};
+      },
+      isRootMessagesReady: () => activeCleared,
     },
-    onActive: (poll) => {
-      if (poll === 1) {
-        return { root: { type: "running" } };
-      }
-
-      activeCleared = true;
-
-      return {};
-    },
-    isRootMessagesReady: () => activeCleared,
-  });
-
-  try {
-    const result = await fixture.run(1000);
-    expect(result.exitCode).toBe(0);
-    expect(result.timedOut).toBe(false);
-    expect(result.rootMessages.map(({ id }) => id)).toEqual([
-      "first",
-      "second",
-    ]);
-  } finally {
-    await fixture.server.stop(true);
-  }
+    async (fixture) => {
+      const result = await fixture.run(1000);
+      expect(result.exitCode).toBe(0);
+      expect(result.timedOut).toBe(false);
+      expect(result.rootMessages.map(({ id }) => id)).toEqual([
+        "first",
+        "second",
+      ]);
+    }
+  );
 });
 
 test.concurrent("propagates child subagent execution failures as retryable diagnostics", async () => {
-  const fixture = startFakeOpenCode({
-    onPrompt: ({ emit }) => {
-      emit("session.execution.failed", {
-        sessionID: "child",
-        error: {
-          type: "ServiceUnavailableError",
-          status: 503,
-          message: "Upstream busy",
-        },
-      });
-      emit("session.idle", { sessionID: "root" });
-    },
-    onJobs: (poll) => [
-      {
-        id: "job",
-        kind: "subagent",
-        sessionID: "root",
-        childSessionID: "child",
-        status: "completed",
+  await withFakeOpenCode(
+    {
+      onPrompt: ({ emit }) => {
+        emit("session.execution.failed", {
+          sessionID: "child",
+          error: {
+            type: "ServiceUnavailableError",
+            status: 503,
+            message: "Upstream busy",
+          },
+        });
+        emit("session.idle", { sessionID: "root" });
       },
-      ...(poll >= 2
-        ? [
-            {
-              id: "nested",
-              kind: "subagent",
-              sessionID: "child",
-              childSessionID: "grandchild",
-              status: "completed",
-            },
-          ]
-        : []),
-    ],
-  });
-
-  try {
-    const result = await fixture.run(1000);
-    expect(result.exitCode).toBe(1);
-    expect(result.errorDiagnostic).toMatchObject({
-      errorType: "ServiceUnavailableError",
-      status: 503,
-      retryable: true,
-    });
-  } finally {
-    await fixture.server.stop(true);
-  }
+      onJobs: (poll) => nestedJobs(poll),
+    },
+    async (fixture) => {
+      const result = await fixture.run(1000);
+      expect(result.exitCode).toBe(1);
+      expect(result.errorDiagnostic).toMatchObject({
+        errorType: "ServiceUnavailableError",
+        status: 503,
+        retryable: true,
+      });
+    }
+  );
 });
 
 test.concurrent("waits for buffered unowned events and owned children listed in session.active before quiescence", async () => {
   let activeCleared = false;
 
-  const fixture = startFakeOpenCode({
-    onPrompt: ({ emit }) => {
-      emit("permission.asked", {
-        id: "ask",
-        sessionID: "child",
-        action: "edit",
-        resources: ["fixture"],
-      });
-      emit("session.idle", { sessionID: "root" });
+  await withFakeOpenCode(
+    {
+      onPrompt: ({ emit }) => {
+        emit("permission.asked", {
+          id: "ask",
+          sessionID: "child",
+          action: "edit",
+          resources: ["fixture"],
+        });
+        emit("session.idle", { sessionID: "root" });
+      },
+      onJobs: (poll) =>
+        poll >= 2 ? [subagentJob("job", "root", "child")] : [],
+      onActive: (poll) => {
+        if (poll === 1) {
+          return { child: { type: "running" } };
+        }
+
+        activeCleared = true;
+
+        return {};
+      },
+      isRootMessagesReady: () => activeCleared,
     },
-    onJobs: (poll) =>
-      poll >= 2
-        ? [
-            {
-              id: "job",
-              kind: "subagent",
-              sessionID: "root",
-              childSessionID: "child",
-              status: "completed",
-            },
-          ]
-        : [],
-    onActive: (poll) => {
-      if (poll === 1) {
-        return { child: { type: "running" } };
-      }
-
-      activeCleared = true;
-
-      return {};
-    },
-    isRootMessagesReady: () => activeCleared,
-  });
-
-  try {
-    const result = await fixture.run(1500);
-    expect(result.exitCode).toBe(0);
-    expect(result.errorDiagnostic).toBeNull();
-    expect(fixture.actions).toContainEqual({ type: "permission" });
-    expect(result.rootMessages.map(({ id }) => id)).toEqual([
-      "first",
-      "second",
-    ]);
-    expect(
-      result.childMessagesBySessionId.get("child")?.map(({ id }) => id)
-    ).toEqual(["review"]);
-  } finally {
-    await fixture.server.stop(true);
-  }
+    async (fixture) => {
+      const result = await fixture.run(1500);
+      expect(result.exitCode).toBe(0);
+      expect(result.errorDiagnostic).toBeNull();
+      expect(fixture.actions).toContainEqual({ type: "permission" });
+      expect(result.rootMessages.map(({ id }) => id)).toEqual([
+        "first",
+        "second",
+      ]);
+      expect(
+        result.childMessagesBySessionId.get("child")?.map(({ id }) => id)
+      ).toEqual(["review"]);
+    }
+  );
 });
 
 test.concurrent("does not replay buffered unowned child interactions or overwrite primary failure during teardown", async () => {
-  const fixture = startFakeOpenCode({
-    onPrompt: ({ emit }) => {
-      emit("permission.asked", {
-        id: "ask",
-        sessionID: "child",
-        action: "edit",
-        resources: ["fixture"],
-      });
-      emit("form.created", {
-        form: {
-          id: "child-question",
+  await withFakeOpenCode(
+    {
+      onPrompt: ({ emit }) => {
+        emit("permission.asked", {
+          id: "ask",
           sessionID: "child",
-          title: "Continue?",
-          fields: [{ type: "boolean", key: "continue" }],
-        },
-      });
-      emit("session.idle", { sessionID: "root" });
+          action: "edit",
+          resources: ["fixture"],
+        });
+        emit("form.created", questionForm("child-question", "child"));
+        emit("session.idle", { sessionID: "root" });
+      },
+      onJobs: (poll) =>
+        poll === 1
+          ? jsonErr("InternalServerError", "Job list failed", 500)
+          : [subagentJob("job", "root", "child")],
     },
-    onJobs: (poll) =>
-      poll === 1
-        ? Response.json(
-            { _tag: "InternalServerError", message: "Job list failed" },
-            { status: 500 }
-          )
-        : [
-            {
-              id: "job",
-              kind: "subagent",
-              sessionID: "root",
-              childSessionID: "child",
-              status: "completed",
-            },
-          ],
-  });
-
-  try {
-    const result = await fixture.run(1500);
-    expect(result.exitCode).toBe(1);
-    expect(result.errorDiagnostic).toMatchObject({
-      errorType: "UnexpectedStatus",
-      status: 500,
-      retryable: true,
-    });
-    expect(result.questionFormCount).toBe(0);
-    expect(fixture.actions).toEqual([]);
-    expect(
-      fixture.calls.some(
-        (call) => call.includes("/permission/") || call.includes("/form/")
-      )
-    ).toBe(false);
-    expect(
-      result.childMessagesBySessionId.get("child")?.map(({ id }) => id)
-    ).toEqual(["review"]);
-  } finally {
-    await fixture.server.stop(true);
-  }
+    async (fixture) => {
+      const result = await fixture.run(1500);
+      expect(result.exitCode).toBe(1);
+      expect(result.errorDiagnostic).toMatchObject({
+        errorType: "UnexpectedStatus",
+        status: 500,
+        retryable: true,
+      });
+      expect(result.questionFormCount).toBe(0);
+      expect(fixture.actions).toEqual([]);
+      expect(
+        fixture.calls.some(
+          (call) => call.includes("/permission/") || call.includes("/form/")
+        )
+      ).toBe(false);
+      expect(
+        result.childMessagesBySessionId.get("child")?.map(({ id }) => id)
+      ).toEqual(["review"]);
+    }
+  );
 });
 
-const startReportRaceFixture = () => {
+const reportRaceOptions = (): FakeOpenCodeOptions => {
   let reportDelivered = false;
   let activeCleared = false;
 
-  return startFakeOpenCode({
+  return {
     onPrompt: ({ emit }) => {
       emit("session.idle", { sessionID: "root" });
     },
-    onJobs: (poll) => [
-      {
-        id: "job",
-        kind: "subagent",
-        sessionID: "root",
-        childSessionID: "child",
-        status: "completed",
-      },
-      ...(poll >= 2
-        ? [
-            {
-              id: "nested",
-              kind: "subagent",
-              sessionID: "child",
-              childSessionID: "grandchild",
-              status: "completed",
-            },
-          ]
-        : []),
-    ],
+    onJobs: (poll) => nestedJobs(poll),
     onActive: (poll, emit) => {
       if (poll === 1) {
         setTimeout(() => {
@@ -1014,107 +890,100 @@ const startReportRaceFixture = () => {
       return {};
     },
     isRootMessagesReady: () => activeCleared && reportDelivered,
-  });
+  };
 };
 
 test.concurrent("does not treat an empty inbox as idle while the root processes a report", async () => {
-  const fixture = startReportRaceFixture();
-
-  try {
+  await withFakeOpenCode(reportRaceOptions(), async (fixture) => {
     const result = await fixture.run();
     expect(result.exitCode).toBe(0);
     expect(result.rootMessages.map(({ id }) => id)).toEqual([
       "first",
       "second",
     ]);
-  } finally {
-    await fixture.server.stop(true);
-  }
+  });
 });
 
 test.concurrent("reports an interrupt when abort arrives during message pagination", async () => {
-  const fixture = startReportRaceFixture();
   const abort = new AbortController();
   const page = Promise.withResolvers<undefined>();
   const page2Entered = Promise.withResolvers<undefined>();
-  fixture.holdSecondPage(page.promise, () => {
-    page2Entered.resolve(undefined);
-  });
 
-  try {
-    const resultPromise = fixture.run(2000, 1000, abort.signal);
-
-    const entered = await Promise.race([
-      page2Entered.promise.then(() => true),
-      resultPromise.then(() => false),
-    ]);
-
-    expect(entered).toBe(true);
-    abort.abort();
-    page.resolve(undefined);
-    const result = await resultPromise;
-    expect(result).toMatchObject({
-      exitCode: 130,
-      timedOut: false,
-      interrupted: true,
+  await withFakeOpenCode(reportRaceOptions(), async (fixture) => {
+    fixture.holdSecondPage(page.promise, () => {
+      page2Entered.resolve(undefined);
     });
-    expect(result.rootMessages.map(({ id }) => id)).toEqual([
-      "first",
-      "second",
-    ]);
-    expect(fixture.interrupts).toEqual(["root"]);
-  } finally {
-    page.resolve(undefined);
-    await fixture.server.stop(true);
-  }
+
+    try {
+      const resultPromise = fixture.run(2000, 1000, abort.signal);
+
+      const entered = await Promise.race([
+        page2Entered.promise.then(() => true),
+        resultPromise.then(() => false),
+      ]);
+
+      expect(entered).toBe(true);
+      abort.abort();
+      page.resolve(undefined);
+      const result = await resultPromise;
+      expect(result).toMatchObject({
+        exitCode: 130,
+        timedOut: false,
+        interrupted: true,
+      });
+      expect(result.rootMessages.map(({ id }) => id)).toEqual([
+        "first",
+        "second",
+      ]);
+      expect(fixture.interrupts).toEqual(["root"]);
+    } finally {
+      page.resolve(undefined);
+    }
+  });
 });
 
-test.concurrent.each([
-  {
-    label: "external",
-    options: {
-      onPrompt: ({ emit }: { readonly emit: EmitFn }) => {
+const sessionClassifyCases: readonly (readonly [
+  string,
+  FakeOpenCodeOptions,
+  string,
+  boolean,
+])[] = [
+  [
+    "external",
+    {
+      onPrompt: ({ emit }) => {
         emit("form.created", {
           form: {
             id: "oauth",
             sessionID: "root",
             title: "Login",
             fields: [
-              {
-                type: "external",
-                key: "login",
-                url: "http://127.0.0.1/oauth",
-              },
+              { type: "external", key: "login", url: "http://127.0.0.1/oauth" },
             ],
           },
         });
       },
     },
-    errorType: "ExternalFormError",
-    retryable: false,
-  },
-  {
-    label: "disconnected",
-    options: {
-      onPrompt: ({ closeEvents }: { readonly closeEvents: () => void }) => {
+    "ExternalFormError",
+    false,
+  ],
+  [
+    "disconnected",
+    {
+      onPrompt: ({ closeEvents }) => {
         closeEvents();
       },
     },
-    errorType: "PrematureSseDisconnectError",
-    retryable: true,
-  },
-  {
-    label: "not-connected",
-    options: { connectOnSse: false },
-    errorType: "ReadinessTimeoutError",
-    retryable: true,
-  },
-])(
-  "classifies $label sessions",
-  async ({ label, options, errorType, retryable }) => {
-    const fixture = startFakeOpenCode(options);
+    "PrematureSseDisconnectError",
+    true,
+  ],
+  ["not-connected", { connectOnSse: false }, "ReadinessTimeoutError", true],
+];
 
-    try {
+test.concurrent.each(sessionClassifyCases)(
+  "classifies %s sessions",
+  async (label, options, errorType, retryable) => {
+    await withFakeOpenCode(options, async (fixture) => {
       const result = await fixture.run(
         2000,
         label === "not-connected" ? 40 : 1000
@@ -1128,111 +997,99 @@ test.concurrent.each([
       if (label === "not-connected") {
         expect(fixture.calls).toEqual(["GET /api/event"]);
       }
-    } finally {
-      await fixture.server.stop(true);
-    }
+    });
   }
 );
 
 test.concurrent("interrupts on wall timeout, cancels descendant subagent/shell/codemode jobs, and collects partial messages", async () => {
-  const fixture = startFakeOpenCode({
-    onJobs: () => RUNNING_DESCENDANT_JOBS,
-  });
-
-  try {
-    const result = await fixture.run(250);
-    expect(result).toMatchObject({
-      exitCode: 124,
-      timedOut: true,
-      interrupted: false,
-      errorDiagnostic: { retryable: false },
-    });
-    expect(fixture.interrupts).toContain("root");
-    expect(fixture.interrupts).toContain("child");
-    expect(fixture.cancelledShells).toEqual(["sh-1"]);
-    expect(fixture.cancelledJobs).toEqual(["cm-1"]);
-    expect(result.rootMessages.map(({ id }) => id)).toEqual([
-      "first",
-      "second",
-    ]);
-  } finally {
-    await fixture.server.stop(true);
-  }
+  await withFakeOpenCode(
+    { onJobs: () => RUNNING_DESCENDANT_JOBS },
+    async (fixture) => {
+      const result = await fixture.run(250);
+      expect(result).toMatchObject({
+        exitCode: 124,
+        timedOut: true,
+        interrupted: false,
+        errorDiagnostic: { retryable: false },
+      });
+      expect(fixture.interrupts).toContain("root");
+      expect(fixture.interrupts).toContain("child");
+      expect(fixture.cancelledShells).toEqual(["sh-1"]);
+      expect(fixture.cancelledJobs).toEqual(["cm-1"]);
+      expect(result.rootMessages.map(({ id }) => id)).toEqual([
+        "first",
+        "second",
+      ]);
+    }
+  );
 });
 
 test.concurrent("distinguishes external abort from wall timeout and cancels descendant jobs", async () => {
-  const fixture = startFakeOpenCode({
-    onJobs: () => RUNNING_DESCENDANT_JOBS,
-  });
-
   const abort = new AbortController();
 
-  try {
-    const resultPromise = fixture.run(2000, 1000, abort.signal);
-    await waitUntil(
-      () => fixture.calls.includes("POST /api/session/root/prompt"),
-      Date.now() + 1000
-    );
+  await withFakeOpenCode(
+    { onJobs: () => RUNNING_DESCENDANT_JOBS },
+    async (fixture) => {
+      const resultPromise = fixture.run(2000, 1000, abort.signal);
+      await waitUntil(
+        () => fixture.calls.includes("POST /api/session/root/prompt"),
+        Date.now() + 1000
+      );
 
-    abort.abort();
-    const result = await resultPromise;
-    expect(result).toMatchObject({
-      exitCode: 130,
-      timedOut: false,
-      interrupted: true,
-    });
-    expect(fixture.interrupts).toContain("root");
-    expect(fixture.interrupts).toContain("child");
-    expect(fixture.cancelledShells).toEqual(["sh-1"]);
-    expect(fixture.cancelledJobs).toEqual(["cm-1"]);
-  } finally {
-    await fixture.server.stop(true);
-  }
+      abort.abort();
+      const result = await resultPromise;
+      expect(result).toMatchObject({
+        exitCode: 130,
+        timedOut: false,
+        interrupted: true,
+      });
+      expect(fixture.interrupts).toContain("root");
+      expect(fixture.interrupts).toContain("child");
+      expect(fixture.cancelledShells).toEqual(["sh-1"]);
+      expect(fixture.cancelledJobs).toEqual(["cm-1"]);
+    }
+  );
 });
 
 test.each([
-  {
-    group: "retryable HTTP statuses",
-    cases: [
+  [
+    "retryable HTTP statuses",
+    [
       408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 528,
       529,
-    ].map((status) => ({
+    ].map((status) => ({ errorType: "UnexpectedStatus", status, message: "" })),
+    true,
+  ],
+  [
+    "non-retryable HTTP statuses",
+    [400, 401, 403, 404, 422, 501, 519, 530].map((status) => ({
       errorType: "UnexpectedStatus",
       status,
       message: "",
     })),
-    expected: true,
-  },
-  {
-    group: "non-retryable HTTP statuses",
-    cases: [400, 401, 403, 404, 422, 501, 519, 530].map((status) => ({
-      errorType: "UnexpectedStatus",
-      status,
-      message: "",
-    })),
-    expected: false,
-  },
-  {
-    group: "provider errors with 429 status",
-    cases: ["ProviderRequestError", "APICallError"].map((errorType) => ({
+    false,
+  ],
+  [
+    "provider errors with 429 status",
+    ["ProviderRequestError", "APICallError"].map((errorType) => ({
       errorType,
       status: 429,
       message: "",
     })),
-    expected: true,
-  },
-  {
-    group: "provider errors without status",
-    cases: ["ProviderRequestError", "APICallError"].map((errorType) => ({
+    true,
+  ],
+  [
+    "provider errors without status",
+    ["ProviderRequestError", "APICallError"].map((errorType) => ({
       errorType,
       status: null,
       message: "",
     })),
-    expected: false,
-  },
-  {
-    group: "retryable transient & transport error types",
-    cases: [
+    false,
+  ],
+  [
+    "retryable transient & transport error types",
+    [
       "OverloadedError",
       "RateLimitError",
       "ServerStartupError",
@@ -1247,11 +1104,11 @@ test.each([
       "UnexpectedServerExitError",
       "ReadinessTimeoutError",
     ].map((errorType) => ({ errorType, status: null, message: "" })),
-    expected: true,
-  },
-  {
-    group: "non-retryable terminal error types",
-    cases: [
+    true,
+  ],
+  [
+    "non-retryable terminal error types",
+    [
       "ModelNotFoundError",
       "UnsupportedModelError",
       "AgentNotFoundError",
@@ -1260,110 +1117,97 @@ test.each([
       "ExternalFormError",
       "WallClockTimeoutError",
       "SandboxLaunchError",
-    ].map((errorType) => ({
-      errorType,
-      status: 500,
-      message: "fetch failed",
-    })),
-    expected: false,
-  },
-])("classifies HTTP and provider errors: $group", ({ cases, expected }) => {
-  for (const failure of cases) {
-    expect(isRetryableApiFailure(failure)).toBe(expected);
+    ].map((errorType) => ({ errorType, status: 500, message: "fetch failed" })),
+    false,
+  ],
+] as const)(
+  "classifies HTTP and provider errors: %s",
+  (_group, cases, expected) => {
+    for (const failure of cases) {
+      expect(isRetryableApiFailure(failure)).toBe(expected);
+    }
   }
-});
+);
 
-const permissionPolicyCases: readonly {
-  readonly label: string;
-  readonly activeRole: "code-reviewer" | "coder";
-  readonly sessionID: string;
-  readonly resources: readonly string[];
-  readonly metadata?: JsonObject;
-  readonly expected: string;
-}[] = [
-  {
-    label: "approves standalone reviewer worktree git diff",
-    activeRole: "code-reviewer",
-    sessionID: "root",
-    resources: ["git diff --no-ext-diff --no-textconv HEAD"],
-    expected: "once",
-  },
-  {
-    label: "rejects pair child worktree git diff",
-    activeRole: "coder",
-    sessionID: "child",
-    resources: ["git diff --no-ext-diff --no-textconv HEAD"],
-    expected: "reject",
-  },
-  {
-    label: "rejects background reviewer shell prompt",
-    activeRole: "code-reviewer",
-    sessionID: "root",
-    resources: ["git diff --no-ext-diff --no-textconv HEAD"],
-    metadata: { background: true },
-    expected: "reject",
-  },
-  {
-    label: "rejects multi-resource reviewer shell prompt",
-    activeRole: "code-reviewer",
-    sessionID: "root",
-    resources: [
+const permissionPolicyCases: readonly (readonly [
+  string,
+  "code-reviewer" | "coder",
+  string,
+  readonly string[],
+  JsonObject | undefined,
+  string,
+])[] = [
+  [
+    "approves standalone reviewer worktree git diff",
+    "code-reviewer",
+    "root",
+    ["git diff --no-ext-diff --no-textconv HEAD"],
+    undefined,
+    "once",
+  ],
+  [
+    "rejects pair child worktree git diff",
+    "coder",
+    "child",
+    ["git diff --no-ext-diff --no-textconv HEAD"],
+    undefined,
+    "reject",
+  ],
+  [
+    "rejects background reviewer shell prompt",
+    "code-reviewer",
+    "root",
+    ["git diff --no-ext-diff --no-textconv HEAD"],
+    { background: true },
+    "reject",
+  ],
+  [
+    "rejects multi-resource reviewer shell prompt",
+    "code-reviewer",
+    "root",
+    [
       "git diff --no-ext-diff --no-textconv HEAD",
       "git log --no-ext-diff --no-textconv -n 1",
     ],
-    expected: "reject",
-  },
+    undefined,
+    "reject",
+  ],
 ];
 
 test.concurrent.each(permissionPolicyCases)(
-  "runSession permission policy: $label",
-  async ({ activeRole, sessionID, resources, metadata, expected }) => {
-    const fixture = startFakeOpenCode({
-      activeRole,
-      modelSpec: "synthetic/model",
-      activeProviderIds: ["synthetic"],
-      onJobs: () =>
-        sessionID === "root"
-          ? []
-          : [
-              {
-                id: "job-child",
-                kind: "subagent",
-                sessionID: "root",
-                childSessionID: sessionID,
-                status: "completed",
-              },
-            ],
-      onPrompt: ({ emit }) => {
-        const permissionData: JsonObject =
-          metadata === undefined
-            ? {
-                id: "perm-shell",
-                sessionID,
-                action: "shell",
-                resources: [...resources],
-              }
-            : {
-                id: "perm-shell",
-                sessionID,
-                action: "shell",
-                resources: [...resources],
-                metadata,
-              };
+  "runSession permission policy: %s",
+  async (_label, activeRole, sessionID, resources, metadata, expected) => {
+    await withFakeOpenCode(
+      {
+        activeRole,
+        modelSpec: "synthetic/model",
+        activeProviderIds: ["synthetic"],
+        onJobs: () =>
+          sessionID === "root"
+            ? []
+            : [subagentJob("job-child", "root", sessionID)],
+        onPrompt: ({ emit }) => {
+          const base = {
+            id: "perm-shell",
+            sessionID,
+            action: "shell",
+            resources: [...resources],
+          };
 
-        emit("permission.asked", permissionData);
-        emit("session.execution.succeeded", { sessionID: "root" });
+          emit(
+            "permission.asked",
+            metadata === undefined ? base : { ...base, metadata }
+          );
+          emit("session.execution.succeeded", { sessionID: "root" });
+        },
       },
-    });
-
-    try {
-      await fixture.run(5000, 2000);
-      expect(fixture.permissionReplies).toEqual([
-        { id: "perm-shell", decision: expected },
-      ]);
-    } finally {
-      await fixture.server.stop(true);
-    }
+      async (fixture) => {
+        await fixture.run(5000, 2000);
+        expect(fixture.permissionReplies).toEqual([
+          { id: "perm-shell", decision: expected },
+        ]);
+      }
+    );
   }
 );
 
@@ -1373,22 +1217,21 @@ test.each([
 ] as const)(
   "runSession maps mid-session exitPromise code %d to %s",
   async (code, expectedErrorType) => {
-    const fixture = startFakeOpenCode({
-      modelSpec: "synthetic/model",
-      activeProviderIds: ["synthetic"],
-      useExitPromise: true,
-      onPrompt: ({ resolveExit }) => {
-        queueMicrotask(() => {
-          resolveExit(code);
-        });
+    await withFakeOpenCode(
+      {
+        modelSpec: "synthetic/model",
+        activeProviderIds: ["synthetic"],
+        useExitPromise: true,
+        onPrompt: ({ resolveExit }) => {
+          queueMicrotask(() => {
+            resolveExit(code);
+          });
+        },
       },
-    });
-
-    try {
-      const result = await fixture.run(5000, 2000);
-      expect(result.errorDiagnostic?.errorType).toBe(expectedErrorType);
-    } finally {
-      await fixture.server.stop(true);
-    }
+      async (fixture) => {
+        const result = await fixture.run(5000, 2000);
+        expect(result.errorDiagnostic?.errorType).toBe(expectedErrorType);
+      }
+    );
   }
 );

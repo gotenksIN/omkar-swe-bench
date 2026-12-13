@@ -28,7 +28,7 @@ import {
   prepareTrialTsBin,
   refreshOpenCodeModelsCache,
 } from "../../src/sandbox/tools.ts";
-import { overrideEnv, snapshotEnv } from "../helpers/env.ts";
+import { snapshotEnv, withEnv } from "../helpers/env.ts";
 import { runBwrap } from "../helpers/sandbox.ts";
 
 const sandboxTsConfig = `${JSON.stringify(
@@ -174,8 +174,6 @@ test("orders system mounts, tmpfs masks, the workspace bind, and file-level conf
   }
 
   const config = nodePath.join(input.trialDir, "config", "opencode");
-  const configJson = nodePath.join(config, "opencode.json");
-  const configJsonc = nodePath.join(config, "opencode.jsonc");
 
   expect(optionValues(plan.bwrapArgs, "--tmpfs")).toEqual([
     "/tmp",
@@ -184,24 +182,20 @@ test("orders system mounts, tmpfs masks, the workspace bind, and file-level conf
   expect(flagArgIndex(plan.bwrapArgs, "--tmpfs", input.hostHome)).toBeLessThan(
     flagArgIndex(plan.bwrapArgs, "--bind", input.trialDir)
   );
-  expect(plan.binds).toContainEqual({
-    source: input.repoDir,
-    target: input.repoDir,
-    readOnly: true,
-    isFile: false,
-  });
-  expect(plan.binds).toContainEqual({
-    source: configJson,
-    target: configJson,
-    readOnly: true,
-    isFile: true,
-  });
-  expect(plan.binds).toContainEqual({
-    source: configJsonc,
-    target: configJsonc,
-    readOnly: true,
-    isFile: true,
-  });
+
+  for (const [target, isFile] of [
+    [input.repoDir, false],
+    [nodePath.join(config, "opencode.json"), true],
+    [nodePath.join(config, "opencode.jsonc"), true],
+  ] as const) {
+    expect(plan.binds).toContainEqual({
+      source: target,
+      target,
+      readOnly: true,
+      isFile,
+    });
+  }
+
   expect(
     compileMountPlan({ ...input, readOnlyRepo: false }).binds.some(
       ({ target }) => target === input.repoDir
@@ -424,6 +418,18 @@ test("binds virtualRepoDir to a neutral sandbox path with --chdir", () => {
   ).toBeGreaterThanOrEqual(0);
 });
 
+const expectInvalidTsMount = (
+  sourceDir: string,
+  packageSubpath: string
+): void => {
+  expect(() =>
+    compileMountPlan({
+      ...input,
+      tsCompilerDirs: [{ sourceDir, packageSubpath }],
+    })
+  ).toThrow("Invalid TypeScript compiler mount");
+};
+
 test("rejects forbidden TypeScript destinations and aliases to forbidden sources", () => {
   const antiSlopTypes = nodePath.join(
     workspace,
@@ -438,24 +444,13 @@ test("rejects forbidden TypeScript destinations and aliases to forbidden sources
   mkdirSync(antiSlopTypes, { recursive: true });
   symlinkSync(antiSlopTypes, alias);
 
-  expect(() =>
-    compileMountPlan({
-      ...input,
-      tsCompilerDirs: [{ sourceDir: workspace, packageSubpath: "oxlint" }],
-    })
-  ).toThrow("Invalid TypeScript compiler mount");
-  expect(() =>
-    compileMountPlan({
-      ...input,
-      tsCompilerDirs: [{ sourceDir: alias, packageSubpath: "@types" }],
-    })
-  ).toThrow("Invalid TypeScript compiler mount");
-  expect(() =>
-    compileMountPlan({
-      ...input,
-      tsCompilerDirs: [{ sourceDir: workspace, packageSubpath: "@types" }],
-    })
-  ).toThrow("Invalid TypeScript compiler mount");
+  for (const [sourceDir, packageSubpath] of [
+    [workspace, "oxlint"],
+    [alias, "@types"],
+    [workspace, "@types"],
+  ] as const) {
+    expectInvalidTsMount(sourceDir, packageSubpath);
+  }
 });
 
 test.skipIf(!sandbox.available)(
@@ -521,17 +516,10 @@ test.skipIf(!sandbox.available)(
     writeFileSync(siblingSecret, "#!/bin/sh\necho secret\n", { mode: 0o755 });
     mkdirSync(nodePath.join(input.trialDir, "home"), { recursive: true });
 
-    let hostToolFiles;
-
-    const pathSnapshot = overrideEnv({
-      PATH: `${controlledBinDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
-    });
-
-    try {
-      hostToolFiles = discoverHostToolFiles();
-    } finally {
-      pathSnapshot.restore();
-    }
+    const hostToolFiles = await withEnv(
+      { PATH: `${controlledBinDir}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+      () => discoverHostToolFiles()
+    );
 
     expect(hostToolFiles.some(({ name }) => name === "ruff")).toBe(true);
 
@@ -639,105 +627,97 @@ test("refreshOpenCodeModelsCache handles overrides, 404 fallback, non-200 preser
     const overrideFile = nodePath.join(input.hostHome, "custom-models.json");
     writeFileSync(overrideFile, '{"custom":true}\n');
 
-    const overrideEnvScope = overrideEnv({
-      OPENCODE_MODELS_PATH: overrideFile,
-    });
-
-    try {
+    await withEnv({ OPENCODE_MODELS_PATH: overrideFile }, async () => {
       expect(await refreshOpenCodeModelsCache(signal)).toBe(
         realpathSync(overrideFile)
       );
-    } finally {
-      overrideEnvScope.restore();
-    }
-
-    const missingEnvScope = overrideEnv({
-      OPENCODE_MODELS_PATH: nodePath.join(input.hostHome, "missing.json"),
     });
 
-    let missingErr = "";
+    await withEnv(
+      { OPENCODE_MODELS_PATH: nodePath.join(input.hostHome, "missing.json") },
+      async () => {
+        let missingErr = "";
 
-    try {
-      await refreshOpenCodeModelsCache(signal);
-    } catch (error) {
-      missingErr = error instanceof Error ? error.message : "";
-    } finally {
-      missingEnvScope.restore();
-    }
+        try {
+          await refreshOpenCodeModelsCache(signal);
+        } catch (error) {
+          missingErr = error instanceof Error ? error.message : "";
+        }
 
-    expect(missingErr).toMatch(/OPENCODE_MODELS_PATH/u);
-
-    const cacheEnvScope = overrideEnv({
-      OPENCODE_MODELS_PATH: undefined,
-      XDG_CACHE_HOME: cacheHome,
-      OPENCODE_MODELS_URL: server.url.toString(),
-    });
-
-    try {
-      const cachedPath = await refreshOpenCodeModelsCache(signal);
-
-      expect(cachedPath).toBe(
-        realpathSync(nodePath.join(cacheHome, "opencode", "models.json"))
-      );
-
-      if (cachedPath === null) {
-        throw new Error("Expected cachedPath");
+        expect(missingErr).toMatch(/OPENCODE_MODELS_PATH/u);
       }
+    );
 
-      expect(readFileSync(cachedPath, "utf-8")).toContain('"openai"');
+    await withEnv(
+      {
+        OPENCODE_MODELS_PATH: undefined,
+        XDG_CACHE_HOME: cacheHome,
+        OPENCODE_MODELS_URL: server.url.toString(),
+      },
+      async () => {
+        const cachedPath = await refreshOpenCodeModelsCache(signal);
 
-      mode = "error";
-      expect(await refreshOpenCodeModelsCache(signal)).toBe(cachedPath);
-      expect(readFileSync(cachedPath, "utf-8")).toContain('"openai"');
+        expect(cachedPath).toBe(
+          realpathSync(nodePath.join(cacheHome, "opencode", "models.json"))
+        );
 
-      mode = "non-object";
-      expect(await refreshOpenCodeModelsCache(signal)).toBe(cachedPath);
-      expect(readFileSync(cachedPath, "utf-8")).toContain('"openai"');
+        if (cachedPath === null) {
+          throw new Error("Expected cachedPath");
+        }
 
-      const controller = new AbortController();
-      controller.abort(new Error("cancelled"));
-      let aborted = false;
+        expect(readFileSync(cachedPath, "utf-8")).toContain('"openai"');
 
-      try {
-        await refreshOpenCodeModelsCache(controller.signal);
-      } catch {
-        aborted = true;
+        mode = "error";
+        expect(await refreshOpenCodeModelsCache(signal)).toBe(cachedPath);
+        expect(readFileSync(cachedPath, "utf-8")).toContain('"openai"');
+
+        mode = "non-object";
+        expect(await refreshOpenCodeModelsCache(signal)).toBe(cachedPath);
+        expect(readFileSync(cachedPath, "utf-8")).toContain('"openai"');
+
+        const controller = new AbortController();
+        controller.abort(new Error("cancelled"));
+        let aborted = false;
+
+        try {
+          await refreshOpenCodeModelsCache(controller.signal);
+        } catch {
+          aborted = true;
+        }
+
+        expect(aborted).toBe(true);
+
+        const plan = compileMountPlan({
+          ...input,
+          opencodeModelsCacheFile: cachedPath,
+        });
+
+        const mountedModelsPath = nodePath.join(
+          input.trialDir,
+          "cache",
+          "opencode",
+          "models.json"
+        );
+
+        expect(plan.binds).toContainEqual({
+          source: cachedPath,
+          target: mountedModelsPath,
+          readOnly: true,
+          isFile: true,
+        });
+
+        const env = buildTrialEnv({
+          trialDir: input.trialDir,
+          tsCompilerDirs: [],
+          resolvedHostToolDirs: [],
+          keepWorkspaces: false,
+          extraEnvNames: [],
+          modelsCatalogPath: mountedModelsPath,
+        });
+
+        expect(env.get("OPENCODE_MODELS_PATH")).toBe(mountedModelsPath);
       }
-
-      expect(aborted).toBe(true);
-
-      const plan = compileMountPlan({
-        ...input,
-        opencodeModelsCacheFile: cachedPath,
-      });
-
-      const mountedModelsPath = nodePath.join(
-        input.trialDir,
-        "cache",
-        "opencode",
-        "models.json"
-      );
-
-      expect(plan.binds).toContainEqual({
-        source: cachedPath,
-        target: mountedModelsPath,
-        readOnly: true,
-        isFile: true,
-      });
-
-      const env = buildTrialEnv({
-        trialDir: input.trialDir,
-        tsCompilerDirs: [],
-        resolvedHostToolDirs: [],
-        keepWorkspaces: false,
-        extraEnvNames: [],
-        modelsCatalogPath: mountedModelsPath,
-      });
-
-      expect(env.get("OPENCODE_MODELS_PATH")).toBe(mountedModelsPath);
-    } finally {
-      cacheEnvScope.restore();
-    }
+    );
   } finally {
     await server.stop(true);
     envSnapshot.restore();
