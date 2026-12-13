@@ -33,6 +33,7 @@ type TypeBinding = TSTypeAliasDeclaration | TSTypeParameter | null;
 interface TypeBindings {
   readonly scopes: WeakMap<Node, Map<string, TypeBinding>>;
   readonly parents: WeakMap<Node, Node>;
+  readonly hasUnknown: WeakSet<Node>;
 }
 
 interface AliasExpansion {
@@ -60,39 +61,44 @@ const isAstNode = (value: unknown): value is Node =>
   !Array.isArray(value) &&
   "type" in value;
 
-const children = (node: Node): Node[] => {
-  const result: Node[] = [];
-
+const forEachChild = (node: Node, visit: (child: Node) => void): void => {
   for (const key of visitorKeys[node.type] ?? []) {
     const child: unknown = Object.getOwnPropertyDescriptor(node, key)?.value;
 
     if (Array.isArray(child)) {
       for (const entry of child) {
         if (isAstNode(entry)) {
-          result.push(entry);
+          visit(entry);
         }
       }
     } else if (isAstNode(child)) {
-      result.push(child);
+      visit(child);
     }
   }
-
-  return result;
 };
 
 const walk = (
   node: Node,
   visit: (node: Node, ancestors: readonly Node[]) => void,
-  ancestors: Node[] = []
-): void => {
+  ancestors: Node[] = [],
+  hasUnknown?: WeakSet<Node>
+): boolean => {
   visit(node, ancestors);
   ancestors.push(node);
+  let unknownInSubtree = node.type === "TSUnknownKeyword";
 
-  for (const child of children(node)) {
-    walk(child, visit, ancestors);
+  forEachChild(node, (child) => {
+    if (walk(child, visit, ancestors, hasUnknown)) {
+      unknownInSubtree = true;
+    }
+  });
+  ancestors.pop();
+
+  if (unknownInSubtree) {
+    hasUnknown?.add(node);
   }
 
-  ancestors.pop();
+  return unknownInSubtree;
 };
 
 const isAliasScope = ({ type }: Node): boolean =>
@@ -101,9 +107,16 @@ const isAliasScope = ({ type }: Node): boolean =>
   type === "TSModuleBlock" ||
   type === "SwitchStatement";
 
-const collectTypeBindings = (program: Node): TypeBindings => {
-  const scopes = new WeakMap<Node, Map<string, TypeBinding>>();
-  const parents = new WeakMap<Node, Node>();
+const recordTypeBinding = (
+  node: Node,
+  ancestors: readonly Node[],
+  { scopes, parents }: TypeBindings
+): void => {
+  const parent = ancestors.at(-1);
+
+  if (parent) {
+    parents.set(node, parent);
+  }
 
   const bind = (
     scope: Node | undefined,
@@ -124,32 +137,22 @@ const collectTypeBindings = (program: Node): TypeBindings => {
     entries.set(name, binding);
   };
 
-  walk(program, (node, ancestors) => {
-    const parent = ancestors.at(-1);
-
-    if (parent) {
-      parents.set(node, parent);
-    }
-
-    if (
-      node.type === "TSTypeParameter" &&
-      parent?.type === "TSTypeParameterDeclaration"
-    ) {
-      bind(ancestors.at(-2), node.name.name, node);
-    } else if (node.type === "TSTypeAliasDeclaration") {
-      bind(ancestors.findLast(isAliasScope), node.id.name, node);
-    } else if (
-      (node.type === "TSInterfaceDeclaration" ||
-        node.type === "ClassDeclaration" ||
-        node.type === "TSEnumDeclaration" ||
-        node.type === "TSImportEqualsDeclaration") &&
-      node.id
-    ) {
-      bind(ancestors.findLast(isAliasScope), node.id.name, null);
-    }
-  });
-
-  return { scopes, parents };
+  if (
+    node.type === "TSTypeParameter" &&
+    parent?.type === "TSTypeParameterDeclaration"
+  ) {
+    bind(ancestors.at(-2), node.name.name, node);
+  } else if (node.type === "TSTypeAliasDeclaration") {
+    bind(ancestors.findLast(isAliasScope), node.id.name, node);
+  } else if (
+    (node.type === "TSInterfaceDeclaration" ||
+      node.type === "ClassDeclaration" ||
+      node.type === "TSEnumDeclaration" ||
+      node.type === "TSImportEqualsDeclaration") &&
+    node.id
+  ) {
+    bind(ancestors.findLast(isAliasScope), node.id.name, null);
+  }
 };
 
 const resolveBinding = (
@@ -316,14 +319,6 @@ const resolvesTo = (
 
 const isUnknown = (type: TSType): boolean => type.type === "TSUnknownKeyword";
 
-const containsUnknown = (node: Node): boolean => {
-  if (node.type === "TSUnknownKeyword") {
-    return true;
-  }
-
-  return Iterator.from(children(node)).some(containsUnknown);
-};
-
 const parameterBinding = (param: ParamPattern): ParamPattern => {
   if (param.type === "TSParameterProperty") {
     return parameterBinding(param.parameter);
@@ -364,7 +359,8 @@ const checkParameter = (
 
   if (
     !(name === "cause" && isUnknown(annotation)) &&
-    (containsUnknown(annotation) || resolvesTo(annotation, bindings, isUnknown))
+    (bindings.hasUnknown.has(annotation) ||
+      resolvesTo(annotation, bindings, isUnknown))
   ) {
     report(
       annotation.start,
@@ -398,14 +394,10 @@ const isSignatureNode = (node: Node): node is SignatureNode =>
   SIGNATURE_NODE_TYPES.has(node.type);
 
 const checkSignature = (
-  node: Node,
+  node: SignatureNode,
   bindings: TypeBindings,
   report: ReportViolation
 ): void => {
-  if (!isSignatureNode(node)) {
-    return;
-  }
-
   const returnType = node.returnType?.typeAnnotation;
 
   const subject =
@@ -746,98 +738,161 @@ export const analyzeTypeScriptRepo = (repoDir: string): TypeScriptAstReport => {
         continue;
       }
 
-      const { program } = parsed;
-      const { comments } = parsed;
+      const { program, comments } = parsed;
       const commentStarts = comments.map(({ start }) => start);
-      const bindings = area === "src" ? collectTypeBindings(program) : null;
 
-      walk(program, (node, ancestors) => {
-        if (node.type === "TSAnyKeyword") {
-          report(node.start, "no-any", "Use a concrete type instead of any.");
-        }
+      const bindings: TypeBindings | null =
+        area === "src"
+          ? {
+              scopes: new WeakMap(),
+              parents: new WeakMap(),
+              hasUnknown: new WeakSet(),
+            }
+          : null;
 
-        if (!bindings) {
-          if (node.type === "CallExpression" && isModuleMock(node.callee)) {
-            report(
+      const fileViolations: {
+        readonly seq: number;
+        readonly violation: TypeScriptViolation;
+      }[] = [];
+
+      let nextSeq = 0;
+
+      const recordAt =
+        (seq: number): ReportViolation =>
+        (offset, rule, message) => {
+          const line = atOrBefore(lines, offset);
+
+          fileViolations.push({
+            seq,
+            violation: {
+              file,
+              line: line + 1,
+              column: offset - (lines[line] ?? 0) + 1,
+              rule,
+              message,
+            },
+          });
+        };
+
+      const deferred: (() => void)[] = [];
+
+      walk(
+        program,
+        (node, ancestors) => {
+          const seq = nextSeq;
+          nextSeq += 1;
+          const reportHere = recordAt(seq);
+
+          if (node.type === "TSAnyKeyword") {
+            reportHere(
               node.start,
-              "no-module-mocking",
-              "Test through public interfaces without mocking modules."
+              "no-any",
+              "Use a concrete type instead of any."
             );
           }
 
-          return;
-        }
+          if (!bindings) {
+            if (node.type === "CallExpression" && isModuleMock(node.callee)) {
+              reportHere(
+                node.start,
+                "no-module-mocking",
+                "Test through public interfaces without mocking modules."
+              );
+            }
 
-        checkSignature(node, bindings, report);
+            return;
+          }
 
-        if (
-          node.type === "TSTypeAliasDeclaration" &&
-          resolvesTo(node.typeAnnotation, bindings, isUnknown)
-        ) {
-          report(
-            node.start,
-            "no-unknown-type-aliases",
-            "Use a concrete alias instead of unknown."
-          );
-        }
+          recordTypeBinding(node, ancestors, bindings);
 
-        const value = dictionaryValue(node);
+          if (isSignatureNode(node)) {
+            deferred.push(() => {
+              checkSignature(node, bindings, reportHere);
+            });
+          }
 
-        if (
-          value &&
-          !dictionaryExempt(node, ancestors) &&
-          resolvesTo(value, bindings, unsafeDictionaryValue)
-        ) {
-          report(
-            value.start,
-            "no-unsafe-dictionary-type",
-            "Use a concrete dictionary value type."
-          );
-        }
+          if (node.type === "TSTypeAliasDeclaration") {
+            deferred.push(() => {
+              if (resolvesTo(node.typeAnnotation, bindings, isUnknown)) {
+                reportHere(
+                  node.start,
+                  "no-unknown-type-aliases",
+                  "Use a concrete alias instead of unknown."
+                );
+              }
+            });
+          }
 
-        if (
-          node.type === "UnaryExpression" &&
-          node.operator === "typeof" &&
-          !validTypeof(node, ancestors)
-        ) {
-          report(
-            node.start,
-            "no-runtime-typeof",
-            'Use runtime typeof only to compare against "undefined".'
-          );
-        }
+          const value = dictionaryValue(node);
 
-        if (isAssertion(node)) {
-          const inner = withoutParens(node.expression);
-          const constant = isConstAssertion(node);
-
-          if (isAssertion(inner) && (!constant || !isConstAssertion(inner))) {
-            report(
-              node.start,
-              "no-chained-type-assertions",
-              "Do not chain type assertions."
-            );
+          if (value && !dictionaryExempt(node, ancestors)) {
+            deferred.push(() => {
+              if (resolvesTo(value, bindings, unsafeDictionaryValue)) {
+                reportHere(
+                  value.start,
+                  "no-unsafe-dictionary-type",
+                  "Use a concrete dictionary value type."
+                );
+              }
+            });
           }
 
           if (
-            !constant &&
-            !safetyJustified(
-              node,
-              ancestors,
-              source,
-              lines,
-              comments,
-              commentStarts
-            )
+            node.type === "UnaryExpression" &&
+            node.operator === "typeof" &&
+            !validTypeof(node, ancestors)
           ) {
-            report(
+            reportHere(
               node.start,
-              "require-safety-comment-for-type-assertion",
-              "Explain the verified invariant in a SAFETY comment."
+              "no-runtime-typeof",
+              'Use runtime typeof only to compare against "undefined".'
             );
           }
-        }
-      });
+
+          if (isAssertion(node)) {
+            const inner = withoutParens(node.expression);
+            const constant = isConstAssertion(node);
+
+            if (isAssertion(inner) && (!constant || !isConstAssertion(inner))) {
+              reportHere(
+                node.start,
+                "no-chained-type-assertions",
+                "Do not chain type assertions."
+              );
+            }
+
+            if (
+              !constant &&
+              !safetyJustified(
+                node,
+                ancestors,
+                source,
+                lines,
+                comments,
+                commentStarts
+              )
+            ) {
+              reportHere(
+                node.start,
+                "require-safety-comment-for-type-assertion",
+                "Explain the verified invariant in a SAFETY comment."
+              );
+            }
+          }
+        },
+        [],
+        bindings?.hasUnknown
+      );
+
+      for (const runCheck of deferred) {
+        runCheck();
+      }
+
+      fileViolations.sort((a, b) => a.seq - b.seq);
+
+      for (const entry of fileViolations) {
+        violations.push(entry.violation);
+      }
     }
   }
 

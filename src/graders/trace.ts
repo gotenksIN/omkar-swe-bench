@@ -9,7 +9,7 @@ import { Option, Predicate, Schema } from "effect";
 
 import {
   parseShellScript,
-  skipShellFlags,
+  unwrapShellScript,
   unwrapSimpleCommand,
 } from "../ast/bash.ts";
 import type { SimpleCommand, UnwrappedCommand } from "../ast/bash.ts";
@@ -395,26 +395,9 @@ const matchesStage = (
     return true;
   }
 
-  if (!/^(?:sh|bash|zsh)$/u.test(command.executable)) {
-    return false;
-  }
+  const script = unwrapShellScript(command);
 
-  const idx = skipShellFlags(command.args);
-  const script = command.args[idx];
-
-  return (
-    script !== undefined &&
-    script.endsWith(".sh") &&
-    !script.startsWith("-") &&
-    matchesPrefix(
-      {
-        ...command,
-        executable: path.posix.basename(script),
-        args: command.args.slice(idx + 1),
-      },
-      prefix
-    )
-  );
+  return script !== null && matchesPrefix(script, prefix);
 };
 
 const matchesPipeline = (

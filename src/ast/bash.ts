@@ -161,7 +161,7 @@ const skipOptions = (
   return index;
 };
 
-export const skipShellFlags = (args: readonly string[]): number => {
+const skipShellFlags = (args: readonly string[]): number => {
   let index = 0;
 
   while (index < args.length) {
@@ -449,6 +449,27 @@ const shellOperator = (text: string): ShellOperator | null => {
   return char === "|" || char === ";" || char === "&" || char === "\n"
     ? char
     : null;
+};
+
+export const unwrapShellScript = (
+  command: UnwrappedCommand
+): UnwrappedCommand | null => {
+  if (!SHELLS.has(command.executable)) {
+    return null;
+  }
+
+  const argIndex = skipShellFlags(command.args);
+  const script = command.args[argIndex];
+
+  if (script?.endsWith(".sh") !== true || script.startsWith("-")) {
+    return null;
+  }
+
+  return {
+    ...command,
+    executable: path.posix.basename(script),
+    args: command.args.slice(argIndex + 1),
+  };
 };
 
 class ShellScanner {
@@ -887,12 +908,12 @@ class ShellScanner {
           nesting
         );
       }
-    } else if (first?.endsWith(".sh") === true && !first.startsWith("-")) {
-      this.result.unwrapped.push({
-        ...unwrapped,
-        executable: normalizeExecutable(first),
-        args: unwrapped.args.slice(argIndex + 1),
-      });
+    } else {
+      const script = unwrapShellScript(unwrapped);
+
+      if (script !== null) {
+        this.result.unwrapped.push(script);
+      }
     }
   }
 
