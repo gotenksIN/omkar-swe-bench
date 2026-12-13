@@ -1,7 +1,5 @@
 import { Option, Schema } from "effect";
 
-import { runBufferedProcess } from "../util/process.ts";
-
 const decodeBooleanJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Boolean)
 );
@@ -241,11 +239,16 @@ def check(request):
     return True
 
 
-try:
-    passed = check(json.loads(sys.argv[1]))
-except (SyntaxError, OSError, ValueError, RecursionError):
-    passed = False
-print(json.dumps(passed))
+for raw_line in sys.stdin:
+    line = raw_line.strip()
+    if not line:
+        continue
+    try:
+        passed = check(json.loads(line))
+    except (SyntaxError, OSError, ValueError, RecursionError, KeyError, TypeError):
+        passed = False
+    sys.stdout.write(json.dumps(passed) + "\n")
+    sys.stdout.flush()
 `;
 
 type PythonAstRequest =
@@ -263,27 +266,206 @@ type PythonAstRequest =
       readonly strict: boolean;
     };
 
-const runPythonAst = async (request: PythonAstRequest): Promise<boolean> => {
-  const { exitCode, stdout } = await runBufferedProcess(
-    ["python3", "-I", "-", JSON.stringify(request)],
-    {
+const MAX_PYTHON_AST_WORKERS = 4;
+const PYTHON_AST_TIMEOUT_MS = 15_000;
+
+class PythonAstWorker {
+  private readonly proc: Bun.Subprocess<"pipe", "pipe", "ignore">;
+  private readonly decoder = new TextDecoder();
+  private buffer = "";
+  private alive = true;
+
+  public constructor() {
+    this.proc = Bun.spawn(["python3", "-I", "-c", PYTHON_AST_DRIVER], {
       env: {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
         PYTHONDONTWRITEBYTECODE: "1",
       },
-      stdin: new TextEncoder().encode(PYTHON_AST_DRIVER),
-      timeoutMs: 15_000,
-      killSignal: "SIGKILL",
-    }
-  );
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
 
-  if (exitCode !== 0) {
-    return false;
+    this.proc.unref();
   }
 
-  const parsed = decodeBooleanJson(stdout);
+  public get isAlive(): boolean {
+    return this.alive && this.proc.exitCode === null;
+  }
 
-  return Option.isSome(parsed) && parsed.value;
+  public dispose(): void {
+    this.alive = false;
+
+    try {
+      this.proc.kill("SIGKILL");
+    } catch {
+      // Process already exited.
+    }
+  }
+
+  public async send(request: PythonAstRequest): Promise<boolean> {
+    if (!this.isAlive) {
+      return false;
+    }
+
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      this.dispose();
+    }, PYTHON_AST_TIMEOUT_MS);
+
+    try {
+      await this.proc.stdin.write(`${JSON.stringify(request)}\n`);
+      await this.proc.stdin.flush();
+
+      const line = await this.readLine();
+
+      if (timedOut || line === null) {
+        this.dispose();
+
+        return false;
+      }
+
+      const parsed = decodeBooleanJson(line);
+
+      if (Option.isNone(parsed)) {
+        this.dispose();
+
+        return false;
+      }
+
+      return parsed.value;
+    } catch {
+      this.dispose();
+
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async readLine(): Promise<string | null> {
+    const reader = this.proc.stdout.getReader();
+
+    try {
+      return await this.readUntilNewline(reader);
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  private async readUntilNewline(
+    reader: ReadableStreamDefaultReader<Uint8Array>
+  ): Promise<string | null> {
+    const newline = this.buffer.indexOf("\n");
+
+    if (newline !== -1) {
+      const line = this.buffer.slice(0, newline);
+      this.buffer = this.buffer.slice(newline + 1);
+
+      return line;
+    }
+
+    const { value, done } = await reader.read();
+
+    if (done) {
+      return null;
+    }
+
+    this.buffer += this.decoder.decode(value, { stream: true });
+
+    return await this.readUntilNewline(reader);
+  }
+}
+
+const allWorkers = new Set<PythonAstWorker>();
+const idleWorkers: PythonAstWorker[] = [];
+const waiters: PromiseWithResolvers<PythonAstWorker>[] = [];
+let exitCleanupRegistered = false;
+
+const spawnWorker = (): PythonAstWorker => {
+  if (!exitCleanupRegistered) {
+    exitCleanupRegistered = true;
+
+    process.once("exit", () => {
+      for (const worker of allWorkers) {
+        worker.dispose();
+      }
+    });
+  }
+
+  const worker = new PythonAstWorker();
+  allWorkers.add(worker);
+
+  return worker;
+};
+
+const acquireWorker = async (): Promise<PythonAstWorker> => {
+  while (idleWorkers.length > 0) {
+    const worker = idleWorkers.pop();
+
+    if (worker === undefined) {
+      break;
+    }
+
+    if (worker.isAlive) {
+      return worker;
+    }
+
+    allWorkers.delete(worker);
+  }
+
+  if (allWorkers.size < MAX_PYTHON_AST_WORKERS) {
+    return spawnWorker();
+  }
+
+  const deferred = Promise.withResolvers<PythonAstWorker>();
+  waiters.push(deferred);
+
+  return await deferred.promise;
+};
+
+const releaseWorker = (worker: PythonAstWorker): void => {
+  if (!worker.isAlive) {
+    allWorkers.delete(worker);
+
+    while (waiters.length > 0 && allWorkers.size < MAX_PYTHON_AST_WORKERS) {
+      const waiter = waiters.shift();
+
+      if (waiter === undefined) {
+        break;
+      }
+
+      try {
+        waiter.resolve(spawnWorker());
+      } catch (error) {
+        waiter.reject(error);
+      }
+    }
+
+    return;
+  }
+
+  const waiter = waiters.shift();
+
+  if (waiter !== undefined) {
+    waiter.resolve(worker);
+
+    return;
+  }
+
+  idleWorkers.push(worker);
+};
+
+const runPythonAst = async (request: PythonAstRequest): Promise<boolean> => {
+  const worker = await acquireWorker();
+
+  try {
+    return await worker.send(request);
+  } finally {
+    releaseWorker(worker);
+  }
 };
 
 export const checkPythonImportDag = async (
