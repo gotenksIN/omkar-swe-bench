@@ -1,11 +1,14 @@
-import { median } from "../driver/telemetry.ts";
 import type { TrialResult } from "../runner/types.ts";
 import type { GeneratedChart } from "./charts.ts";
 import {
   computeParetoFrontier,
   displayModelLabel,
+  formatNumber,
+  formatPct,
+  formatUsd,
   modelLabelForTrial,
   summarizeBenchmark,
+  summarizeRoleGroups,
 } from "./scoring.ts";
 import type { BenchmarkSummary, ModelRoleSummary } from "./scoring.ts";
 
@@ -60,81 +63,21 @@ const detailsBlock = (title: string, body: readonly string[]): string[] => [
 const formatMinutes = (seconds: number): string =>
   seconds >= 120 ? `${(seconds / 60).toFixed(1)}m` : `${Math.round(seconds)}s`;
 
-const mean = (values: readonly number[]): number =>
-  values.reduce((sum, value) => sum + value, 0) / values.length;
-
-const metricMedian = (
-  trials: readonly TrialResult[],
-  metric: (trial: TrialResult) => number | null
-): number | null =>
-  median(
-    trials.flatMap((trial) => {
-      const value = metric(trial);
-
-      return value === null ? [] : [value];
-    })
-  );
-
-const percent = (value: number, digits = 1): string =>
-  `${(100 * value).toFixed(digits)}%`;
-
-const format = (
-  value: number | null,
-  digits: number,
-  suffix = "",
-  prefix = ""
-): string =>
-  value === null ? "—" : `${prefix}${value.toFixed(digits)}${suffix}`;
-
-const leaderboardRow = (trials: readonly TrialResult[]) => {
-  const [first] = trials;
-
-  if (first === undefined) {
-    throw new Error("Cannot summarize an empty model group.");
-  }
-
-  const scores = trials.map((trial) => trial.score);
-  const score = mean(scores);
-  const medWall = metricMedian(trials, (trial) => trial.wall_s);
-
-  return {
-    score,
-    medWall,
-    row: tableRow([
-      modelLabelForTrial(first),
-      first.agent_profile,
-      percent(mean(trials.map((trial) => Number(trial.passed)))),
-      percent(score),
-      percent(Math.sqrt(mean(scores.map((value) => (value - score) ** 2)))),
-      format(
-        metricMedian(trials, (trial) => trial.first_ttfvt_s),
-        2,
-        "s"
-      ),
-      format(
-        metricMedian(trials, (trial) => trial.median_ttfvt_s),
-        2,
-        "s"
-      ),
-      format(
-        metricMedian(trials, (trial) => trial.output_decode_tok_per_s),
-        0
-      ),
-      format(
-        metricMedian(trials, (trial) => trial.total_model_tok_per_s),
-        0
-      ),
-      percent(metricMedian(trials, (trial) => trial.cache_hit_ratio) ?? 0, 0),
-      format(medWall, 1, "s"),
-      format(
-        metricMedian(trials, (trial) => trial.total_cost_usd),
-        4,
-        "",
-        "$"
-      ),
-    ]),
-  };
-};
+const leaderboardRow = (summary: ModelRoleSummary): string =>
+  tableRow([
+    summary.label,
+    summary.agentProfile,
+    formatPct(summary.passRate),
+    formatPct(summary.meanRawScore),
+    formatPct(summary.rawScoreSd),
+    formatNumber(summary.coldVisibleS, 2, "s"),
+    formatNumber(summary.warmVisibleS, 2, "s"),
+    formatNumber(summary.medianDecodeTokPerS, 0),
+    formatNumber(summary.medianTotalTokPerS, 0),
+    formatPct(summary.medianCacheHitRatio, 0),
+    formatNumber(summary.medianWallS, 1, "s"),
+    formatUsd(summary.medianCostUsd, 4),
+  ]);
 
 export const renderMarkdownReport = (
   results: readonly TrialResult[]
@@ -151,20 +94,18 @@ export const renderMarkdownReport = (
   };
 
   for (const role of roles) {
-    const groups = Map.groupBy(
-      results.values().filter((trial) => trial.role === role),
-      (trial) =>
-        JSON.stringify([modelLabelForTrial(trial), trial.agent_profile])
-    );
+    const groups = summarizeRoleGroups(results, role);
 
-    if (groups.size === 0) {
+    if (groups.length === 0) {
       continue;
     }
 
-    const rows = Array.from(groups.values(), leaderboardRow);
-    rows.sort(
-      (a, b) => b.score - a.score || (a.medWall ?? 999) - (b.medWall ?? 999)
+    const rows = groups.toSorted(
+      (left, right) =>
+        right.meanRawScore - left.meanRawScore ||
+        left.medianWallS - right.medianWallS
     );
+
     lines.push(
       `## ${role} leaderboard`,
       "",
@@ -184,8 +125,8 @@ export const renderMarkdownReport = (
       ])
     );
 
-    for (const { row } of rows) {
-      lines.push(row);
+    for (const row of rows) {
+      lines.push(leaderboardRow(row));
     }
 
     lines.push(...replicateAndTieNotes(summaryRowsByRole[role]), "");
@@ -215,9 +156,9 @@ export const renderMarkdownReport = (
         trial.agent_profile,
         String(trial.repetition),
         trial.passed ? "Yes" : "No",
-        percent(trial.score),
-        format(trial.wall_s, 1, "s"),
-        format(trial.first_ttfvt_s, 2, "s"),
+        formatPct(trial.score),
+        formatNumber(trial.wall_s, 1, "s"),
+        formatNumber(trial.first_ttfvt_s, 2, "s"),
         trial.notes.join("; "),
       ])
     );
@@ -300,9 +241,9 @@ const compactRoleTableLines = (
           String(index + 1),
           displayModelLabel(row.label),
           row.lsas.toFixed(1),
-          row.defectRecall === null ? "—" : percent(row.defectRecall, 0),
+          row.defectRecall === null ? "—" : formatPct(row.defectRecall, 0),
           alarms,
-          format(row.totalCostUsd, 2, "", "$"),
+          formatUsd(row.totalCostUsd, 2),
         ])
       );
     }
@@ -325,8 +266,8 @@ const compactRoleTableLines = (
         String(index + 1),
         displayModelLabel(row.label),
         row.lsas.toFixed(1),
-        `${row.passedCount}/${row.trials} (${percent(row.passRate, 0)})`,
-        `${format(row.totalCostUsd, 2, "", "$")} · ${format(row.medianWallS, 0, "s")}`,
+        `${row.passedCount}/${row.trials} (${formatPct(row.passRate, 0)})`,
+        `${formatUsd(row.totalCostUsd, 2)} · ${formatNumber(row.medianWallS, 0, "s")}`,
       ])
     );
   }
@@ -398,31 +339,31 @@ const fullRoleTableLines = (
               String(index + 1),
               `\`${row.label}\``,
               row.lsas.toFixed(1),
-              percent(row.passRate),
+              formatPct(row.passRate),
               `${row.passedCount}/${row.trials}`,
-              row.defectRecall === null ? "—" : percent(row.defectRecall),
+              row.defectRecall === null ? "—" : formatPct(row.defectRecall),
               String(row.falsePositiveP0P2),
               String(row.nitpickP3),
-              format(row.totalCostUsd, 2, "", "$"),
-              format(row.medianWallS, 1, "s"),
-              format(row.coldVisibleS, 2, "s"),
-              format(row.medianTotalTokPerS, 0),
-              percent(row.medianReasoningShare, 0),
+              formatUsd(row.totalCostUsd, 2),
+              formatNumber(row.medianWallS, 1, "s"),
+              formatNumber(row.coldVisibleS, 2, "s"),
+              formatNumber(row.medianTotalTokPerS, 0),
+              formatPct(row.medianReasoningShare, 0),
             ]
           : [
               String(index + 1),
               `\`${row.label}\``,
               row.lsas.toFixed(1),
-              percent(row.zsdrRate),
-              percent(row.passRate),
+              formatPct(row.zsdrRate),
+              formatPct(row.passRate),
               `${row.passedCount}/${row.trials}`,
-              percent(row.meanRawScore),
-              format(row.medianDiffRatio, 2, "×"),
-              format(row.totalCostUsd, 2, "", "$"),
-              format(row.medianWallS, 1, "s"),
-              format(row.coldVisibleS, 2, "s"),
-              format(row.medianTotalTokPerS, 0),
-              percent(row.medianReasoningShare, 0),
+              formatPct(row.meanRawScore),
+              formatNumber(row.medianDiffRatio, 2, "×"),
+              formatUsd(row.totalCostUsd, 2),
+              formatNumber(row.medianWallS, 1, "s"),
+              formatNumber(row.coldVisibleS, 2, "s"),
+              formatNumber(row.medianTotalTokPerS, 0),
+              formatPct(row.medianReasoningShare, 0),
             ]
       )
     );
@@ -537,7 +478,7 @@ export const renderDetailedReport = (
       : [`![${chart.title}](${chartPrefix}/${chart.filename})`, ""];
   };
 
-  const passPct = percent(
+  const passPct = formatPct(
     summary.totalTrials === 0 ? 0 : summary.totalPassed / summary.totalTrials
   );
 
@@ -604,8 +545,8 @@ export const renderDetailedReport = (
           String(index + 1),
           displayModelLabel(row.model),
           row.aci.toFixed(1),
-          `${row.passedCount}/${row.totalTrials} (${percent(row.passRate, 0)})`,
-          `${format(row.totalCostUsd, 2, "", "$")} · ${formatMinutes(row.totalWallS)}`,
+          `${row.passedCount}/${row.totalTrials} (${formatPct(row.passRate, 0)})`,
+          `${formatUsd(row.totalCostUsd, 2)} · ${formatMinutes(row.totalWallS)}`,
         ])
       );
 
@@ -616,13 +557,13 @@ export const renderDetailedReport = (
           row.aci.toFixed(1),
           row.solo.lsas.toFixed(1),
           row.pair.lsas.toFixed(1),
-          `${percent(row.zsdrRate)} (${row.zsdrCount}/${row.totalTrials})`,
-          `${percent(row.passRate)} (${row.passedCount}/${row.totalTrials})`,
-          format(row.totalCostUsd, 2, "", "$"),
-          format(row.costPerCleanPassUsd, 3, "", "$"),
+          `${formatPct(row.zsdrRate)} (${row.zsdrCount}/${row.totalTrials})`,
+          `${formatPct(row.passRate)} (${row.passedCount}/${row.totalTrials})`,
+          formatUsd(row.totalCostUsd, 2),
+          formatUsd(row.costPerCleanPassUsd, 3),
           `${Math.round(row.totalWallS)}s`,
-          format(row.medianTotalTokPerS, 0),
-          format(row.medianDiffRatio, 2, "×"),
+          formatNumber(row.medianTotalTokPerS, 0),
+          formatNumber(row.medianDiffRatio, 2, "×"),
         ])
       );
     }
@@ -735,9 +676,9 @@ export const renderDetailedReport = (
         item.tier,
         item.lsas.toFixed(1),
         trial.passed ? "Yes" : "No",
-        percent(trial.score),
-        format(trial.wall_s, 1, "s"),
-        format(trial.total_cost_usd, 4, "", "$"),
+        formatPct(trial.score),
+        formatNumber(trial.wall_s, 1, "s"),
+        formatUsd(trial.total_cost_usd, 4),
         detail,
       ])
     );

@@ -200,7 +200,22 @@ const TIER_C_FRICTION = new Set([
   "review_pending",
 ]);
 
-const round1 = (value: number): number => Math.round(value * 10) / 10;
+export const round1 = (value: number): number => Math.round(value * 10) / 10;
+
+export const round4 = (value: number): number =>
+  Math.round(value * 10_000) / 10_000;
+
+export const formatPct = (value: number, digits = 1): string =>
+  `${(100 * value).toFixed(digits)}%`;
+
+export const formatUsd = (value: number | null, digits = 2): string =>
+  value === null ? "—" : `$${value.toFixed(digits)}`;
+
+export const formatNumber = (
+  value: number | null,
+  digits = 1,
+  suffix = ""
+): string => (value === null ? "—" : `${value.toFixed(digits)}${suffix}`);
 
 export const parseDiffMetrics = (gitDiff: string): DiffMetrics => {
   const { addedLines, removedLines } = parseUnifiedDiff(gitDiff);
@@ -545,7 +560,7 @@ export const modelLabelForTrial = (
   trial: Pick<TrialResult, "model" | "reviewer_model">
 ): string => formatModelPairLabel(trial.model, trial.reviewer_model);
 
-const meanOf = (values: readonly number[]): number => {
+const mean = (values: readonly number[]): number => {
   if (values.length === 0) {
     return 0;
   }
@@ -559,7 +574,7 @@ const meanOf = (values: readonly number[]): number => {
   return sum / values.length;
 };
 
-const sdOf = (values: readonly number[], avg: number): number => {
+const sd = (values: readonly number[], avg = mean(values)): number => {
   if (values.length === 0) {
     return 0;
   }
@@ -666,9 +681,9 @@ const computeReplicateStats = (items: readonly TrialAutonomyScore[]) => {
   const cellCount = byCell.size;
 
   return {
-    lsasMedian: cellMedians.length === 0 ? 0 : round1(meanOf(cellMedians)),
-    lsasMin: cellMins.length === 0 ? 0 : round1(meanOf(cellMins)),
-    lsasMax: cellMaxes.length === 0 ? 0 : round1(meanOf(cellMaxes)),
+    lsasMedian: cellMedians.length === 0 ? 0 : round1(mean(cellMedians)),
+    lsasMin: cellMins.length === 0 ? 0 : round1(mean(cellMins)),
+    lsasMax: cellMaxes.length === 0 ? 0 : round1(mean(cellMaxes)),
     maxReplicates,
     passAllKCount,
     cellCount,
@@ -762,7 +777,7 @@ const summarizeGroup = (
     }
   }
 
-  const meanRaw = meanOf(rawScores);
+  const meanRaw = mean(rawScores);
   const replicates = computeReplicateStats(items);
 
   return {
@@ -777,9 +792,9 @@ const summarizeGroup = (
     passRate: items.length === 0 ? 0 : passedCount / items.length,
     zsdrCount,
     zsdrRate: items.length === 0 ? 0 : zsdrCount / items.length,
-    lsas: round1(meanOf(lsasValues)),
+    lsas: round1(mean(lsasValues)),
     meanRawScore: meanRaw,
-    rawScoreSd: sdOf(rawScores, meanRaw),
+    rawScoreSd: sd(rawScores, meanRaw),
     totalCostUsd,
     medianCostUsd: median(costs) ?? 0,
     costPerCleanPassUsd: passedCount === 0 ? null : totalCostUsd / passedCount,
@@ -792,7 +807,7 @@ const summarizeGroup = (
     medianReasoningShare: median(reasoningShares) ?? 0,
     medianCacheHitRatio: median(cacheHits) ?? 0,
     tierCounts: counts,
-    defectRecall: recalls.length === 0 ? null : meanOf(recalls),
+    defectRecall: recalls.length === 0 ? null : mean(recalls),
     falsePositiveP0P2,
     nitpickP3,
     weightedFalseAlarms: 2 * falsePositiveP0P2 + nitpickP3,
@@ -854,6 +869,21 @@ const buildRoleRows = (
   }
 
   return rows.toSorted(compareRoleSummaries);
+};
+
+export const summarizeRoleGroups = (
+  results: readonly TrialResult[],
+  role: TaskRole
+): readonly ModelRoleSummary[] => {
+  const scoredTrials = results.flatMap((trial) =>
+    trial.role === role ? [scoreTrial(trial)] : []
+  );
+
+  if (scoredTrials.length === 0) {
+    return [];
+  }
+
+  return buildRoleRows(role, scoredTrials, taskMedianAddedLines(scoredTrials));
 };
 
 /**

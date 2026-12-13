@@ -1,6 +1,6 @@
 import { median } from "../driver/telemetry.ts";
 import type { TrialResult } from "../runner/types.ts";
-import { scoreTrial } from "./scoring.ts";
+import { round1, round4, scoreTrial } from "./scoring.ts";
 
 interface AblationArmSummary {
   readonly agentProfile: string;
@@ -39,9 +39,6 @@ export interface AblationScorecard {
   readonly arms: readonly AblationArmSummary[];
   readonly comparisons: readonly AblationComparison[];
 }
-
-const round1 = (value: number): number => Math.round(value * 10) / 10;
-const round4 = (value: number): number => Math.round(value * 10_000) / 10_000;
 
 const cellKey = (trial: TrialResult): string =>
   `${trial.role}\0${trial.task_id}\0${trial.model}\0${trial.reviewer_model ?? ""}`;

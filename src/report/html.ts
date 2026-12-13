@@ -1,6 +1,11 @@
 import { escapeMarkup, providerCssKey } from "./charts.ts";
 import type { GeneratedChart } from "./charts.ts";
-import { displayModelLabel } from "./scoring.ts";
+import {
+  displayModelLabel,
+  formatNumber,
+  formatPct,
+  formatUsd,
+} from "./scoring.ts";
 import type {
   BenchmarkSummary,
   CombinedCoderSummary,
@@ -8,16 +13,9 @@ import type {
 } from "./scoring.ts";
 
 const esc = escapeMarkup;
-
-const pct = (value: number, digits = 1): string =>
-  `${(100 * value).toFixed(digits)}%`;
-
-const usd = (value: number | null, digits = 2): string =>
-  value === null ? "—" : `$${value.toFixed(digits)}`;
-
-const num = (value: number | null, digits = 1, suffix = ""): string =>
-  value === null ? "—" : `${value.toFixed(digits)}${suffix}`;
-
+const pct = formatPct;
+const usd = formatUsd;
+const num = formatNumber;
 const providerClass = providerCssKey;
 
 const renderCombinedCoderTable = (

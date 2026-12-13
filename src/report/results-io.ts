@@ -5,7 +5,6 @@ import { Schema } from "effect";
 
 import type { TrialResult } from "../runner/types.ts";
 import { atomicWriteFile } from "../util/fs.ts";
-import { parseJsonText } from "../util/json.ts";
 
 const NullableFinite = Schema.NullOr(Schema.Finite);
 const NullableString = Schema.NullOr(Schema.String);
@@ -98,7 +97,9 @@ const TrialResultSchema = Schema.Struct({
   agent_text_bytes: Schema.optionalKey(AgentTextBytesSchema),
 });
 
-const isTrialResultList = Schema.is(Schema.Array(TrialResultSchema));
+const decodeTrialResultList = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Array(TrialResultSchema))
+);
 
 export const writeResultsJson = (
   outPath: string,
@@ -110,11 +111,17 @@ export const writeResultsJson = (
 };
 
 export const readResultsJson = (inputPath: string): readonly TrialResult[] => {
-  const value = parseJsonText(readFileSync(inputPath, "utf-8"));
+  const rawText = readFileSync(inputPath, "utf-8");
 
-  if (!isTrialResultList(value)) {
-    throw new Error("Expected an array of trial results in the input file.");
+  try {
+    return decodeTrialResultList(rawText);
+  } catch (error) {
+    if (Schema.isSchemaError(error)) {
+      throw new Error("Expected an array of trial results in the input file.", {
+        cause: error,
+      });
+    }
+
+    throw error;
   }
-
-  return value;
 };

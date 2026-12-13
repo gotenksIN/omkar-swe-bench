@@ -364,6 +364,42 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
       tasksForPhase("pair").map(({ id }) => id)
     );
 
+    log.mockClear();
+    expect(
+      await runCli([
+        "list",
+        "--phase",
+        "coder",
+        "--phase",
+        "reviewer",
+        "--json",
+        "--no-json",
+      ])
+    ).toBe(0);
+
+    const repeatedTsvLines = log.mock.calls
+      .map(([line]) => String(line))
+      .join("\n")
+      .trim()
+      .split("\n");
+
+    expect(repeatedTsvLines[0]).toBe(
+      "ID\tRole\tCategory\tLanguage\tTimeout (s)\tCommit guard"
+    );
+    expect(repeatedTsvLines.slice(1).map((row) => row.split("\t")[0])).toEqual(
+      tasksForPhase("reviewer").map(({ id }) => id)
+    );
+
+    log.mockClear();
+    expect(
+      await runCli(["list", "--phase", "pair", "--no-json", "--json"])
+    ).toBe(0);
+    const repeatedJson = parseJsonText(String(log.mock.calls[0]?.[0]));
+
+    expect(Array.isArray(repeatedJson) && repeatedJson.length).toBe(
+      tasksForPhase("pair").length
+    );
+
     expect(await runCli(["run", "--workers", "0"])).toBe(1);
     expect(await runCli(["run", "--timeout-scale", "-1"])).toBe(1);
     expect(await runCli(["run", "--task", "does-not-exist"])).toBe(1);
