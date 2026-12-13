@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
 import { Option, Schema } from "effect";
@@ -12,10 +12,18 @@ import { requireGlobalRuff } from "../sandbox/tools.ts";
 import type { EvalTask } from "../tasks/base.ts";
 import { TASKS_BY_ID } from "../tasks/index.ts";
 import { parseUnifiedDiff } from "../util/diff.ts";
-import { assertNoSymlinkBoundary } from "../util/fs.ts";
+import {
+  assertNoSymlinkBoundary,
+  HARNESS_ROOT,
+  withTempDir,
+} from "../util/fs.ts";
 import { isJsonObject, parseJsonText } from "../util/json.ts";
 import type { JsonArray, JsonValue } from "../util/json.ts";
-import { runBufferedProcess } from "../util/process.ts";
+import {
+  BASE_GIT_ARGS,
+  BASE_GIT_ENV,
+  runBufferedProcess,
+} from "../util/process.ts";
 import type { BufferedProcessResult } from "../util/process.ts";
 
 interface CraftDiagnostic {
@@ -99,9 +107,8 @@ export interface BatchCraftReport {
   readonly models: readonly ModelCraftSummary[];
 }
 
-const harnessRoot = nodePath.resolve(import.meta.dir, "../..");
-const oxlintBin = nodePath.join(harnessRoot, "node_modules/.bin/oxlint");
-const oxfmtBin = nodePath.join(harnessRoot, "node_modules/.bin/oxfmt");
+const oxlintBin = nodePath.join(HARNESS_ROOT, "node_modules/.bin/oxlint");
+const oxfmtBin = nodePath.join(HARNESS_ROOT, "node_modules/.bin/oxfmt");
 
 const SECTION_HEADER = /^## (?:Committed|Staged|Unstaged|Untracked)$/u;
 const PYTHON_STRUCTURAL_RULES = "C901,PLR0911,PLR0912,PLR0915,PLR1702,PERF";
@@ -380,9 +387,7 @@ const runHostProcess = async (
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       NO_COLOR: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_TERMINAL_PROMPT: "0",
+      ...BASE_GIT_ENV,
     },
     ...(stdinText === undefined ? null : { stdin: stdinText }),
   });
@@ -395,10 +400,7 @@ const runSnapshotGit = async (
   await runHostProcess(
     [
       "git",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "-c",
-      "core.fsmonitor=false",
+      ...BASE_GIT_ARGS,
       "-c",
       "user.name=OmkarCraft",
       "-c",
@@ -938,9 +940,8 @@ const analyzeCraftSnapshot = async (
   language: "python" | "typescript"
 ): Promise<CodeCraftMetrics | null> => {
   mkdirSync("/tmp/opencode", { recursive: true });
-  const tempRoot = await mkdtemp("/tmp/opencode/craft-");
 
-  try {
+  return await withTempDir("/tmp/opencode/craft-", async (tempRoot) => {
     const repoDir = nodePath.join(tempRoot, "repo");
     const configDir = nodePath.join(tempRoot, "config");
     mkdirSync(configDir, { recursive: true });
@@ -1023,9 +1024,7 @@ const analyzeCraftSnapshot = async (
       changedFiles: stats.changedFiles,
       prodFiles: stats.prodFiles,
     };
-  } finally {
-    await rm(tempRoot, { recursive: true, force: true });
-  }
+  });
 };
 
 const resolveCraftLanguage = (

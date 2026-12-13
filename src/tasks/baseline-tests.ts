@@ -1,8 +1,9 @@
 import { lstatSync } from "node:fs";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, rm } from "node:fs/promises";
 import nodePath from "node:path";
 
 import type { Evidence } from "../graders/types.ts";
+import { withTempDir } from "../util/fs.ts";
 import type { FixtureFiles } from "./base.ts";
 import { writeFixtureFiles } from "./fixture-repo.ts";
 import { runFixture } from "./probe.ts";
@@ -88,59 +89,59 @@ export const testsDetectBaseline = async (
   language: "python" | "typescript",
   fixture: FixtureFiles,
   productionPaths: readonly string[]
-): Promise<boolean> => {
-  const dir = await mkdtemp(nodePath.join(ev.trialDir, ".baseline-tests-"));
+): Promise<boolean> =>
+  await withTempDir(
+    nodePath.join(ev.trialDir, ".baseline-tests-"),
+    async (dir) => {
+      try {
+        const baselineDir = nodePath.join(dir, "baseline");
+        const seededDir = nodePath.join(dir, "seeded");
 
-  try {
-    const baselineDir = nodePath.join(dir, "baseline");
-    const seededDir = nodePath.join(dir, "seeded");
+        await cp(ev.repoDir, baselineDir, {
+          recursive: true,
+          filter: (source) =>
+            nodePath.basename(source) !== ".git" &&
+            !lstatSync(source).isSymbolicLink(),
+        });
 
-    await cp(ev.repoDir, baselineDir, {
-      recursive: true,
-      filter: (source) =>
-        nodePath.basename(source) !== ".git" &&
-        !lstatSync(source).isSymbolicLink(),
-    });
+        await cp(baselineDir, seededDir, { recursive: true });
+        await rm(nodePath.join(seededDir, "tests"), {
+          recursive: true,
+          force: true,
+        });
 
-    await cp(baselineDir, seededDir, { recursive: true });
-    await rm(nodePath.join(seededDir, "tests"), {
-      recursive: true,
-      force: true,
-    });
+        const seededTests = new Map<string, string | null>();
 
-    const seededTests = new Map<string, string | null>();
+        for (const [path, content] of Object.entries(fixture)) {
+          if (path.startsWith("tests/")) {
+            seededTests.set(path, content);
+          }
+        }
 
-    for (const [path, content] of Object.entries(fixture)) {
-      if (path.startsWith("tests/")) {
-        seededTests.set(path, content);
+        await Promise.all([
+          writeFixtureFiles(
+            baselineDir,
+            productionPaths.map((path) => [path, fixture[path] ?? null])
+          ),
+          writeFixtureFiles(seededDir, seededTests),
+        ]);
+
+        const [final, baseline, seeded] = await Promise.all([
+          runTestOutcomes(ev.repoDir, language),
+          runTestOutcomes(baselineDir, language),
+          runTestOutcomes(seededDir, language),
+        ]);
+
+        return (
+          final !== null &&
+          baseline !== null &&
+          seeded !== null &&
+          [...final.passed].some(
+            (id) => !seeded.seen.has(id) && !baseline.passed.has(id)
+          )
+        );
+      } catch {
+        return false;
       }
     }
-
-    await Promise.all([
-      writeFixtureFiles(
-        baselineDir,
-        productionPaths.map((path) => [path, fixture[path] ?? null])
-      ),
-      writeFixtureFiles(seededDir, seededTests),
-    ]);
-
-    const [final, baseline, seeded] = await Promise.all([
-      runTestOutcomes(ev.repoDir, language),
-      runTestOutcomes(baselineDir, language),
-      runTestOutcomes(seededDir, language),
-    ]);
-
-    return (
-      final !== null &&
-      baseline !== null &&
-      seeded !== null &&
-      [...final.passed].some(
-        (id) => !seeded.seen.has(id) && !baseline.passed.has(id)
-      )
-    );
-  } catch {
-    return false;
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-};
+  );

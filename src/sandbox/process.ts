@@ -1,3 +1,4 @@
+import { runBufferedProcess } from "../util/process.ts";
 import { compileSystemMounts } from "./mount-plan.ts";
 
 export const probeSandbox = async (): Promise<{
@@ -16,7 +17,7 @@ export const probeSandbox = async (): Promise<{
   try {
     const { bwrapArgs } = compileSystemMounts();
 
-    const child = Bun.spawn(
+    const { exitCode: code, stderr } = await runBufferedProcess(
       [
         bwrap,
         ...bwrapArgs,
@@ -33,11 +34,6 @@ export const probeSandbox = async (): Promise<{
         stdout: "ignore",
       }
     );
-
-    const [code, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stderr).text(),
-    ]);
 
     return code === 0
       ? { available: true, reason: null }

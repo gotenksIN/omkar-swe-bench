@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import nodePath from "node:path";
 
 import { parseSync } from "oxc-parser";
@@ -6,6 +6,7 @@ import { parseSync } from "oxc-parser";
 import { checkPythonHasTestMethods } from "../../ast/python.ts";
 import { analyzeTypeScriptRepo } from "../../ast/typescript.ts";
 import type { Evidence } from "../../graders/types.ts";
+import { withTempDir } from "../../util/fs.ts";
 import { pythonTestFiles, runFixtureCheck } from "../base.ts";
 import type { ReadPairGit } from "./handoffs.ts";
 
@@ -14,32 +15,32 @@ export const withCommitSnapshot = async <T>(
   read: ReadPairGit,
   sha: string,
   check: (dir: string) => Promise<T>
-): Promise<T> => {
-  const dir = await mkdtemp(nodePath.join(ev.trialDir, ".pair-snapshot-"));
+): Promise<T> =>
+  await withTempDir(
+    nodePath.join(ev.trialDir, ".pair-snapshot-"),
+    async (dir) => {
+      const entries = await read("ls-tree", "-r", "-z", sha, "--");
 
-  try {
-    const entries = await read("ls-tree", "-r", "-z", sha, "--");
+      if (
+        entries
+          .split("\0")
+          .some(
+            (entry) => entry !== "" && !/^100(?:644|755) blob /u.test(entry)
+          )
+      ) {
+        throw new Error("Expected only regular files in the trial commit.");
+      }
 
-    if (
-      entries
-        .split("\0")
-        .some((entry) => entry !== "" && !/^100(?:644|755) blob /u.test(entry))
-    ) {
-      throw new Error("Expected only regular files in the trial commit.");
+      const archive = nodePath.join(dir, "commit.tar");
+
+      await read("archive", "--format=tar", `--output=${archive}`, sha);
+      await new Bun.Archive(await readFile(archive)).extract(
+        nodePath.join(dir, "repo")
+      );
+
+      return await check(nodePath.join(dir, "repo"));
     }
-
-    const archive = nodePath.join(dir, "commit.tar");
-
-    await read("archive", "--format=tar", `--output=${archive}`, sha);
-    await new Bun.Archive(await readFile(archive)).extract(
-      nodePath.join(dir, "repo")
-    );
-
-    return await check(nodePath.join(dir, "repo"));
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-};
+  );
 
 const tsUnitTests = async (dir: string): Promise<boolean> =>
   await runFixtureCheck(dir, "bun", ["test"]);
@@ -113,7 +114,7 @@ export const unitTests = async (
     return await tsUnitTests(dir);
   }
 
-  const files = await pythonTestFiles(dir);
+  const files = pythonTestFiles(dir);
 
   return (
     files.length > 0 &&

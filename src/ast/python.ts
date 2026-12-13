@@ -1,5 +1,5 @@
 import { parseJsonText } from "../util/json.ts";
-import { collectBufferedProcess } from "../util/process.ts";
+import { runBufferedProcess } from "../util/process.ts";
 
 interface MonkeypatchCheckOptions {
   readonly projectModules?: readonly string[];
@@ -259,28 +259,27 @@ type PythonAstRequest =
     };
 
 const runPythonAst = async (request: PythonAstRequest): Promise<boolean> => {
-  const child = Bun.spawn(["python3", "-I", "-", JSON.stringify(request)], {
-    env: {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      PYTHONDONTWRITEBYTECODE: "1",
-    },
-    stdin: new TextEncoder().encode(PYTHON_AST_DRIVER),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const { exitCode, stdout } = await runBufferedProcess(
+    ["python3", "-I", "-", JSON.stringify(request)],
+    {
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        PYTHONDONTWRITEBYTECODE: "1",
+      },
+      stdin: new TextEncoder().encode(PYTHON_AST_DRIVER),
+      timeoutMs: 15_000,
+      killSignal: "SIGKILL",
+    }
+  );
 
-  const timer = setTimeout(() => {
-    child.kill("SIGKILL");
-  }, 15_000);
+  if (exitCode !== 0) {
+    return false;
+  }
 
   try {
-    const { exitCode, stdout } = await collectBufferedProcess(child);
-
-    return exitCode === 0 && parseJsonText(stdout) === true;
+    return parseJsonText(stdout) === true;
   } catch {
     return false;
-  } finally {
-    clearTimeout(timer);
   }
 };
 

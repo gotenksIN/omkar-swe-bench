@@ -1,14 +1,16 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
-import { runBufferedProcess } from "../util/process.ts";
+import {
+  BASE_GIT_ARGS,
+  BASE_GIT_ENV,
+  runBufferedProcess,
+} from "../util/process.ts";
 import type { FixtureFiles, TaskSetupResult } from "./base.ts";
 
 const gitEnv = {
   PATH: process.env.PATH,
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_TERMINAL_PROMPT: "0",
+  ...BASE_GIT_ENV,
   GIT_NO_LAZY_FETCH: "1",
   GIT_AUTHOR_DATE: "2026-01-15T12:00:00Z",
   GIT_COMMITTER_DATE: "2026-01-15T12:00:00Z",
@@ -50,15 +52,7 @@ export const runTaskGit = async (
   ...args: string[]
 ): Promise<string> => {
   const { exitCode, stdout, stderr } = await runBufferedProcess(
-    [
-      "git",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "-c",
-      "core.fsmonitor=false",
-      "--no-replace-objects",
-      ...args,
-    ],
+    ["git", ...BASE_GIT_ARGS, "--no-replace-objects", ...args],
     {
       cwd: repoDir,
       env: gitEnv,

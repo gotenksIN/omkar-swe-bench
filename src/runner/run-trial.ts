@@ -61,7 +61,12 @@ import {
   actualReviewerModels,
   reviewHandoffs,
 } from "../tasks/pair/handoffs.ts";
-import { assertNoSymlinkBoundary, ensureDir0700 } from "../util/fs.ts";
+import {
+  assertNoSymlinkBoundary,
+  ensureDir0700,
+  HARNESS_ROOT,
+  walkRegularFiles,
+} from "../util/fs.ts";
 import { jobProviderIds, serializeSeededDefects } from "./types.ts";
 import type { RunConfig, TrialJob, TrialResult } from "./types.ts";
 
@@ -73,7 +78,6 @@ class RetryableTrialAttemptError extends Data.TaggedError(
 
 const stateDirs = ["repo", "home", "data", "state", "cache"];
 const attemptDirs = [...stateDirs, "node_modules", "ts-bin", "config"];
-const harnessRoot = nodePath.resolve(import.meta.dir, "../..");
 const startupTimeoutMs = 10_000;
 const interruptedMessage = "The trial was interrupted.";
 const interruptedError = `AbortError: ${interruptedMessage}`;
@@ -376,34 +380,14 @@ export const validateTrialCatalog = async (
 const isDocFilename = (name: string): boolean =>
   name.endsWith(".md") || name.endsWith(".mdc");
 
-const measureRepoDocsBytes = (rootDir: string): number => {
-  let total = 0;
-  const stack = [rootDir];
+const REPO_DOC_SKIP_DIRS = new Set([".git", "node_modules"]);
 
-  while (stack.length > 0) {
-    const dir = stack.pop();
-
-    if (dir === undefined) {
-      continue;
-    }
-
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === ".git" || entry.name === "node_modules") {
-        continue;
-      }
-
-      const fullPath = nodePath.join(dir, entry.name);
-
-      if (entry.isDirectory()) {
-        stack.push(fullPath);
-      } else if (entry.isFile() && isDocFilename(entry.name)) {
-        total += statSync(fullPath).size;
-      }
-    }
-  }
-
-  return total;
-};
+const measureRepoDocsBytes = (rootDir: string): number =>
+  walkRegularFiles(rootDir, {
+    skipDirs: REPO_DOC_SKIP_DIRS,
+    filter: (name) => isDocFilename(name),
+    sort: false,
+  }).reduce((total, fullPath) => total + statSync(fullPath).size, 0);
 
 const runTrialLifecycle = async (
   job: TrialJob,
@@ -428,7 +412,7 @@ const runTrialLifecycle = async (
 
   const tsCompilerDirs =
     catalogSpecs === undefined && task.needsTsCompiler
-      ? discoverTsCompilerDirs(harnessRoot)
+      ? discoverTsCompilerDirs(HARNESS_ROOT)
       : [];
 
   const hostToolFiles = sandboxed ? discoverHostToolFiles() : [];

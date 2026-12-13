@@ -1,4 +1,3 @@
-import { readdir } from "node:fs/promises";
 import nodePath from "node:path";
 
 import { checkPythonHasTestMethods } from "../ast/python.ts";
@@ -13,6 +12,7 @@ import type {
   TaskLanguage,
   TaskRole,
 } from "../graders/types.ts";
+import { walkRegularFiles } from "../util/fs.ts";
 import {
   runFixture,
   runFixtureCheck,
@@ -108,44 +108,18 @@ Test public interfaces without mocking modules.
 `,
 } satisfies FixtureFiles;
 
-const collectTestFiles = async (
+const collectTestFiles = (
   repoDir: string,
   dir: string,
   pattern: RegExp
-): Promise<string[]> => {
-  try {
-    const entries = await readdir(nodePath.join(repoDir, dir), {
-      withFileTypes: true,
-    });
+): string[] =>
+  walkRegularFiles(nodePath.join(repoDir, dir), {
+    ignoreMissing: true,
+    filter: (name) => pattern.test(name),
+  }).map((fullPath) => nodePath.relative(repoDir, fullPath));
 
-    const nested = await Promise.all(
-      entries.map(async (entry): Promise<string[]> => {
-        const path = `${dir}/${entry.name}`;
-
-        if (entry.isDirectory()) {
-          return await collectTestFiles(repoDir, path, pattern);
-        }
-
-        return entry.isFile() && pattern.test(entry.name) ? [path] : [];
-      })
-    );
-
-    return nested.flat();
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !("code" in error) ||
-      error.code !== "ENOENT"
-    ) {
-      throw error;
-    }
-
-    return [];
-  }
-};
-
-export const pythonTestFiles = async (repoDir: string): Promise<string[]> =>
-  await collectTestFiles(repoDir, "tests", /^test.*\.py$/u);
+export const pythonTestFiles = (repoDir: string): string[] =>
+  collectTestFiles(repoDir, "tests", /^test.*\.py$/u);
 
 const noCommits = (ev: Evidence): boolean =>
   ev.afterGit.head === ev.baselineHead && ev.afterGit.staged === "";
@@ -237,7 +211,7 @@ export const checksPython = async (
   allowedFiles: ReadonlySet<string>,
   options?: { readonly expectNoCommits?: boolean }
 ): Promise<CheckOutcomes> => {
-  const files = await pythonTestFiles(ev.repoDir);
+  const files = pythonTestFiles(ev.repoDir);
 
   const [testsPass, methodsPresent, ruffPass] = await Promise.all([
     runFixture(ev.repoDir, "python3", [
@@ -278,11 +252,7 @@ export const checksTypeScript = async (
 ): Promise<CheckOutcomes> => {
   const paths = ev.afterGit.changedFiles;
 
-  const tests = await collectTestFiles(
-    ev.repoDir,
-    "tests",
-    /^[^/]+\.test\.ts$/u
-  );
+  const tests = collectTestFiles(ev.repoDir, "tests", /^[^/]+\.test\.ts$/u);
 
   const tsc = await runFixtureTsc(ev.repoDir);
   const executed = ranFixtureChecks(ev, "typescript");

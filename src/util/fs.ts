@@ -6,11 +6,17 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import nodePath from "node:path";
+
+import { Effect } from "effect";
+
+export const HARNESS_ROOT = nodePath.resolve(import.meta.dir, "../..");
 
 const writeExclusiveFile = (
   filePath: string,
@@ -131,3 +137,124 @@ const assertNoParentComponents = (path: string): void => {
     throw new Error(`Path must not contain parent components: ${path}`);
   }
 };
+
+export interface WalkRegularFilesOptions {
+  readonly skipDirs?: ReadonlySet<string>;
+  readonly onSymlink?: "skip" | "throw";
+  readonly filter?: (entryName: string, relPath: string) => boolean;
+  readonly sort?: boolean;
+  readonly ignoreMissing?: boolean;
+}
+
+/**
+ * Recursively collect regular files under rootDir without following symlinks.
+ */
+export const walkRegularFiles = (
+  rootDir: string,
+  options: WalkRegularFilesOptions = {}
+): string[] => {
+  const {
+    skipDirs,
+    onSymlink = "skip",
+    filter,
+    sort = true,
+    ignoreMissing = false,
+  } = options;
+
+  const files: string[] = [];
+
+  const visit = (dir: string, relPrefix: string): void => {
+    let entries;
+
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      if (
+        ignoreMissing &&
+        relPrefix === "" &&
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ) {
+        return;
+      }
+
+      throw error;
+    }
+
+    const ordered = sort
+      ? entries.toSorted((left, right) => left.name.localeCompare(right.name))
+      : entries;
+
+    for (const entry of ordered) {
+      const fullPath = nodePath.join(dir, entry.name);
+
+      const relPath =
+        relPrefix === "" ? entry.name : nodePath.join(relPrefix, entry.name);
+
+      if (entry.isSymbolicLink()) {
+        if (onSymlink === "throw") {
+          throw new Error(`Unexpected symlink at ${relPath}.`);
+        }
+
+        continue;
+      }
+
+      if (entry.isDirectory()) {
+        if (skipDirs?.has(entry.name) === true) {
+          continue;
+        }
+
+        visit(fullPath, relPath);
+      } else if (
+        entry.isFile() &&
+        (filter === undefined || filter(entry.name, relPath))
+      ) {
+        files.push(fullPath);
+      }
+    }
+  };
+
+  const rootStat = lstatSync(rootDir, { throwIfNoEntry: false });
+
+  if (rootStat === undefined) {
+    if (ignoreMissing) {
+      return [];
+    }
+  } else if (rootStat.isSymbolicLink()) {
+    if (onSymlink === "throw") {
+      throw new Error(`Unexpected symlink at ${rootDir}.`);
+    }
+
+    return [];
+  }
+
+  visit(rootDir, "");
+
+  return files;
+};
+
+/**
+ * Create a temporary directory with `mkdtemp`, run `use`, and remove it on exit.
+ */
+export const withTempDir = async <T>(
+  prefix: string,
+  use: (dir: string) => Promise<T>
+): Promise<T> =>
+  await Effect.runPromise(
+    Effect.acquireUseRelease(
+      Effect.tryPromise({
+        try: async () => await mkdtemp(prefix),
+        catch: (error) => error,
+      }),
+      (dir) =>
+        Effect.tryPromise({
+          try: async () => await use(dir),
+          catch: (error) => error,
+        }),
+      (dir) =>
+        Effect.promise(async () => {
+          await rm(dir, { recursive: true, force: true });
+        })
+    )
+  );

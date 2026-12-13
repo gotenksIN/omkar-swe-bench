@@ -1,11 +1,11 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import nodePath from "node:path";
 
 import type { VisitorObject } from "oxc-parser";
 
 import { computeGradeResult } from "../../graders/types.ts";
 import type { CheckOutcomes, Evidence } from "../../graders/types.ts";
-import { assertNoSymlinkBoundary } from "../../util/fs.ts";
+import { assertNoSymlinkBoundary, walkRegularFiles } from "../../util/fs.ts";
 import {
   checksTypeScript,
   runFixtureCheck,
@@ -119,47 +119,16 @@ interface StrictRepoFile {
   readonly content: string;
 }
 
-const collectTsFiles = async (
-  rootDir: string,
-  relativeDir: string
-): Promise<string[]> => {
+const collectTsFiles = (rootDir: string, relativeDir: string): string[] => {
   const fullDir = nodePath.join(rootDir, relativeDir);
 
   assertNoSymlinkBoundary(fullDir, rootDir);
 
-  const files: string[] = [];
-
-  try {
-    const entries = await readdir(fullDir, { withFileTypes: true });
-
-    const nested = await Promise.all(
-      entries.map(async (entry): Promise<string[]> => {
-        const relPath = `${relativeDir}/${entry.name}`;
-
-        if (entry.isSymbolicLink()) {
-          throw new Error(`Symlink not allowed in tests: ${relPath}`);
-        }
-
-        if (entry.isDirectory()) {
-          return await collectTsFiles(rootDir, relPath);
-        }
-
-        return entry.isFile() && /\.tsx?$/u.test(entry.name) ? [relPath] : [];
-      })
-    );
-
-    files.push(...nested.flat());
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !("code" in error) ||
-      error.code !== "ENOENT"
-    ) {
-      throw error;
-    }
-  }
-
-  return files;
+  return walkRegularFiles(fullDir, {
+    onSymlink: "throw",
+    ignoreMissing: true,
+    filter: (name) => /\.tsx?$/u.test(name),
+  }).map((fullPath) => nodePath.relative(rootDir, fullPath));
 };
 
 export const readStrictRepoFile = async (
@@ -176,7 +145,7 @@ export const readStrictTsFiles = async (
   repoDir: string,
   dir: string
 ): Promise<readonly StrictRepoFile[] | null> => {
-  const paths = await collectTsFiles(repoDir, dir);
+  const paths = collectTsFiles(repoDir, dir);
 
   if (paths.length === 0) {
     return null;

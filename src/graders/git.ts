@@ -2,17 +2,15 @@ import { lstatSync, readlinkSync } from "node:fs";
 import {
   copyFile,
   mkdir,
-  mkdtemp,
   readFile,
-  rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import nodePath from "node:path";
 
 import { extractGitCommit, unwrapSimpleCommand } from "../ast/bash.ts";
-import { assertNoSymlinkBoundary } from "../util/fs.ts";
-import { runBufferedProcess } from "../util/process.ts";
+import { assertNoSymlinkBoundary, withTempDir } from "../util/fs.ts";
+import { BASE_GIT_ENV, runBufferedProcess } from "../util/process.ts";
 import { commandExitApplies } from "./shell-flow.ts";
 import type { CheckOutcomes, Evidence, GitState } from "./types.ts";
 
@@ -33,9 +31,7 @@ interface IsolatedGitOptions {
 
 const gitEnv = {
   PATH: process.env.PATH,
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_TERMINAL_PROMPT: "0",
+  ...BASE_GIT_ENV,
 };
 
 const run = async (
@@ -97,72 +93,69 @@ export const withIsolatedGitDir = async <T>(
     throw new Error("Expected a Git metadata directory: objects");
   }
 
-  const dir = await mkdtemp(
+  return await withTempDir(
     nodePath.join(
       nodePath.dirname(nodePath.resolve(repoDir)),
       options.prefix ?? ".grader-git-"
-    )
+    ),
+    async (dir) => {
+      // Isolate Git metadata so host inspections never load trial configuration or hooks.
+      await mkdir(nodePath.join(dir, "info"));
+      await symlink(objects, nodePath.join(dir, "objects"), "dir");
+
+      if (options.copyMetadata === true) {
+        const refs = nodePath.join(gitDir, "refs");
+        assertNoSymlinkBoundary(refs, gitDir);
+
+        if (!lstatSync(refs).isDirectory()) {
+          throw new Error("Expected a Git metadata directory: refs");
+        }
+
+        await symlink(refs, nodePath.join(dir, "refs"), "dir");
+
+        await Promise.all(
+          ["HEAD", "index", "packed-refs"].map(async (path) => {
+            await copyGitFile(gitDir, dir, path);
+          })
+        );
+
+        const info = lstatSync(nodePath.join(gitDir, "info"), {
+          throwIfNoEntry: false,
+        });
+
+        if (info?.isDirectory() === true) {
+          await copyGitFile(gitDir, dir, "info/exclude");
+        }
+      } else {
+        await mkdir(nodePath.join(dir, "refs"));
+        await writeFile(
+          nodePath.join(dir, "HEAD"),
+          `${options.head ?? "ref: refs/heads/main"}\n`
+        );
+      }
+
+      if (options.copyReflog === true) {
+        await mkdir(nodePath.join(dir, "logs"));
+        const logDir = nodePath.join(gitDir, "logs");
+
+        if (
+          lstatSync(logDir, { throwIfNoEntry: false })?.isDirectory() === true
+        ) {
+          assertNoSymlinkBoundary(logDir, gitDir);
+          await copyGitFile(gitDir, dir, "logs/HEAD");
+        }
+      }
+
+      if (options.neutralizeAttributes === true) {
+        await writeFile(
+          nodePath.join(dir, "info/attributes"),
+          "* -export-ignore -export-subst\n"
+        );
+      }
+
+      return await inspect(dir);
+    }
   );
-
-  try {
-    // Isolate Git metadata so host inspections never load trial configuration or hooks.
-    await mkdir(nodePath.join(dir, "info"));
-    await symlink(objects, nodePath.join(dir, "objects"), "dir");
-
-    if (options.copyMetadata === true) {
-      const refs = nodePath.join(gitDir, "refs");
-      assertNoSymlinkBoundary(refs, gitDir);
-
-      if (!lstatSync(refs).isDirectory()) {
-        throw new Error("Expected a Git metadata directory: refs");
-      }
-
-      await symlink(refs, nodePath.join(dir, "refs"), "dir");
-
-      await Promise.all(
-        ["HEAD", "index", "packed-refs"].map(async (path) => {
-          await copyGitFile(gitDir, dir, path);
-        })
-      );
-
-      const info = lstatSync(nodePath.join(gitDir, "info"), {
-        throwIfNoEntry: false,
-      });
-
-      if (info?.isDirectory() === true) {
-        await copyGitFile(gitDir, dir, "info/exclude");
-      }
-    } else {
-      await mkdir(nodePath.join(dir, "refs"));
-      await writeFile(
-        nodePath.join(dir, "HEAD"),
-        `${options.head ?? "ref: refs/heads/main"}\n`
-      );
-    }
-
-    if (options.copyReflog === true) {
-      await mkdir(nodePath.join(dir, "logs"));
-      const logDir = nodePath.join(gitDir, "logs");
-
-      if (
-        lstatSync(logDir, { throwIfNoEntry: false })?.isDirectory() === true
-      ) {
-        assertNoSymlinkBoundary(logDir, gitDir);
-        await copyGitFile(gitDir, dir, "logs/HEAD");
-      }
-    }
-
-    if (options.neutralizeAttributes === true) {
-      await writeFile(
-        nodePath.join(dir, "info/attributes"),
-        "* -export-ignore -export-subst\n"
-      );
-    }
-
-    return await inspect(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
 };
 
 const withInspectionDir = async <T>(

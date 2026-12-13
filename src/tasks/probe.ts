@@ -7,12 +7,11 @@ import {
   resolveSandboxTool,
   runHostRuffCheck,
 } from "../sandbox/tools.ts";
-import { assertNoSymlinkBoundary } from "../util/fs.ts";
-
-const harnessRoot = nodePath.resolve(import.meta.dir, "../..");
+import { assertNoSymlinkBoundary, HARNESS_ROOT } from "../util/fs.ts";
+import { runBufferedProcess } from "../util/process.ts";
 
 const PROBE_LIMITS = {
-  timeout: 15_000,
+  timeoutMs: 15_000,
   killSignal: "SIGKILL",
 } as const;
 
@@ -53,7 +52,7 @@ export const runFixture = async (
     const target = `/tools/${tool}`;
 
     // Mount only trial files and the selected tool. The PID namespace contains descendants on timeout.
-    const child = Bun.spawn(
+    const result = await runBufferedProcess(
       [
         ...offlineBwrapPrefix(),
         "--ro-bind",
@@ -76,23 +75,17 @@ export const runFixture = async (
           PYTHONDONTWRITEBYTECODE: "1",
           PYTHONNOUSERSITE: "1",
         },
-        stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+        ...(input === undefined
+          ? null
+          : { stdin: new TextEncoder().encode(input) }),
         stdout: "ignore",
         stderr: "pipe",
+        stderrLimit,
         ...PROBE_LIMITS,
       }
     );
 
-    const decoder = new TextDecoder();
-    let stderr = "";
-
-    for await (const chunk of child.stderr) {
-      stderr = (stderr + decoder.decode(chunk, { stream: true })).slice(
-        -stderrLimit
-      );
-    }
-
-    return { exit: await child.exited, stderr: stderr + decoder.decode() };
+    return { exit: result.exitCode, stderr: result.stderr };
   } catch {
     return null;
   }
@@ -123,10 +116,10 @@ export const runFixtureTsc = async (repoDir: string): Promise<boolean> => {
   try {
     assertNoSymlinkBoundary(repoDir);
 
-    const compilerDirs = discoverTsCompilerDirs(harnessRoot);
+    const compilerDirs = discoverTsCompilerDirs(HARNESS_ROOT);
     const nativeSubpath = `@typescript/typescript-${process.platform}-${process.arch}/lib/tsc`;
 
-    const hostTsc = nodePath.join(harnessRoot, "node_modules", nativeSubpath);
+    const hostTsc = nodePath.join(HARNESS_ROOT, "node_modules", nativeSubpath);
 
     if (statSync(hostTsc, { throwIfNoEntry: false })?.isFile() !== true) {
       return false;
@@ -142,7 +135,7 @@ export const runFixtureTsc = async (repoDir: string): Promise<boolean> => {
       );
     }
 
-    const compiler = Bun.spawn(
+    const { exitCode } = await runBufferedProcess(
       [
         ...offlineBwrapPrefix(),
         "--tmpfs",
@@ -175,7 +168,7 @@ export const runFixtureTsc = async (repoDir: string): Promise<boolean> => {
       }
     );
 
-    return (await compiler.exited) === 0;
+    return exitCode === 0;
   } catch {
     return false;
   }

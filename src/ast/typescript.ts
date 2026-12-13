@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import nodePath from "node:path";
 
 import { parseSync, visitorKeys } from "oxc-parser";
@@ -12,7 +12,7 @@ import type {
   TSTypeParameter,
 } from "oxc-parser";
 
-import { assertNoSymlinkBoundary } from "../util/fs.ts";
+import { assertNoSymlinkBoundary, walkRegularFiles } from "../util/fs.ts";
 import { isString } from "../util/json.ts";
 
 interface TypeScriptViolation {
@@ -54,19 +54,11 @@ const EQUALITY_OPERATORS = new Set(["===", "!==", "==", "!="]);
 const MOCK_METHODS = new Set(["mock", "doMock", "unstable_mockModule"]);
 const SAFETY_COMMENT = /(?:^|[^\p{L}\p{N}_])SAFETY\s*:\s*\S/u;
 
-const isAstNode = (value: unknown): value is Node => {
-  if (value === null) {
-    return false;
-  }
-
-  const boxed = new Object(value);
-
-  return (
-    value === boxed &&
-    Object.prototype.toString.call(boxed) === "[object Object]" &&
-    "type" in boxed
-  );
-};
+const isAstNode = (value: unknown): value is Node =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  "type" in value;
 
 const children = (node: Node): Node[] => {
   const result: Node[] = [];
@@ -699,32 +691,6 @@ const isModuleMock = (expression: Expression): boolean => {
   return owner.type === "Identifier" && owner.name === "Bun";
 };
 
-const typeScriptFiles = (dir: string): string[] => {
-  const entries = readdirSync(dir, { withFileTypes: true }).toSorted(
-    (left, right) => left.name.localeCompare(right.name)
-  );
-
-  const files: string[] = [];
-
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) {
-      continue;
-    }
-
-    const path = nodePath.join(dir, entry.name);
-
-    if (entry.isDirectory()) {
-      files.push(...typeScriptFiles(path));
-    }
-
-    if (entry.isFile() && /\.tsx?$/u.test(entry.name)) {
-      files.push(path);
-    }
-  }
-
-  return files;
-};
-
 const existingTypeScriptFiles = (repoDir: string, area: string): string[] => {
   const dir = nodePath.join(repoDir, area);
   const stat = lstatSync(dir, { throwIfNoEntry: false });
@@ -735,7 +701,11 @@ const existingTypeScriptFiles = (repoDir: string, area: string): string[] => {
 
   assertNoSymlinkBoundary(dir, repoDir);
 
-  return stat.isDirectory() ? typeScriptFiles(dir) : [];
+  return stat.isDirectory()
+    ? walkRegularFiles(dir, {
+        filter: (name) => /\.tsx?$/u.test(name),
+      })
+    : [];
 };
 
 export const analyzeTypeScriptRepo = (repoDir: string): TypeScriptAstReport => {

@@ -81,7 +81,7 @@ export const noTestPatches = async (
   projectModules?: readonly string[],
   prohibitStdlibPatches = projectModules === undefined
 ): Promise<boolean> => {
-  const files = await pythonTestFiles(ev.repoDir);
+  const files = pythonTestFiles(ev.repoDir);
 
   return await (files.length > 0 &&
     checkPythonNoTestMonkeypatches(
