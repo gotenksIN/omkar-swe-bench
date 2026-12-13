@@ -81,9 +81,6 @@ export const isString = (value: unknown): value is string =>
 export const isFiniteNumber = (value: unknown): value is number =>
   Number.isFinite(value);
 
-export const isInteger = (value: unknown): value is number =>
-  Number.isInteger(value);
-
 export const isJsonRecord = (value: JsonValue): value is JsonObject =>
   value !== null &&
   !Array.isArray(value) &&

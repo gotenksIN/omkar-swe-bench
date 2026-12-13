@@ -1,5 +1,6 @@
+import { Predicate } from "effect";
+
 import { parseShellScript } from "../ast/bash.ts";
-import { isString } from "../util/json.ts";
 import type { ToolTraceEntry } from "./types.ts";
 
 const REVIEWER_MUTATING_TOOLS: ReadonlySet<string> = new Set([
@@ -256,5 +257,5 @@ export const isDisallowedReviewerToolEntry = (
   (entry.tool === "shell" &&
     entry.status === "completed" &&
     (entry.input.background === true ||
-      !isString(entry.input.command) ||
+      !Predicate.isString(entry.input.command) ||
       !isSafeReviewerShellCommand(entry.input.command, options)));

@@ -5,6 +5,7 @@ import type {
   SessionMessageAssistantTool,
   SessionMessageInfo,
 } from "@opencode/client";
+import { Option, Predicate, Schema } from "effect";
 
 import {
   parseShellScript,
@@ -13,13 +14,6 @@ import {
 } from "../ast/bash.ts";
 import type { SimpleCommand, UnwrappedCommand } from "../ast/bash.ts";
 import { mapSandboxRepoPath } from "../sandbox/mount-plan.ts";
-import {
-  isInteger,
-  isJsonArray,
-  isJsonObject,
-  isString,
-} from "../util/json.ts";
-import type { JsonObject, JsonValue } from "../util/json.ts";
 import { scopeNeeded, statesNoFindings } from "./findings.ts";
 import {
   commandCanProduceOutput,
@@ -43,8 +37,30 @@ interface TraceOptions {
 
 type ToolDetails = Omit<ToolTraceEntry, "index" | "sessionId" | "isSubagent">;
 
-const stringValue = (value: JsonValue | undefined): string | null =>
-  isString(value) ? value : null;
+const NestedToolCallSchema = Schema.Struct({
+  tool: Schema.NonEmptyString,
+  status: Schema.Literals([
+    "pending",
+    "running",
+    "completed",
+    "error",
+    "interrupted",
+  ]),
+  input: Schema.optionalKey(Schema.Json),
+  textOutput: Schema.optionalKey(Schema.Json),
+  output: Schema.optionalKey(Schema.Json),
+  errorText: Schema.optionalKey(Schema.Json),
+  error: Schema.optionalKey(Schema.Json),
+  metadata: Schema.optionalKey(Schema.Json),
+});
+
+const decodeNestedToolCall = Schema.decodeUnknownOption(NestedToolCallSchema);
+const decodeJsonObject = Schema.decodeUnknownOption(Schema.JsonObject);
+
+const decodeJsonArray = Schema.decodeUnknownOption(Schema.Array(Schema.Json));
+
+const stringValue = (value: Schema.Json | undefined): string | null =>
+  Predicate.isString(value) ? value : null;
 
 const toolDetails = (part: SessionMessageAssistantTool): ToolDetails => {
   const { state } = part;
@@ -73,27 +89,21 @@ const toolDetails = (part: SessionMessageAssistantTool): ToolDetails => {
   };
 };
 
-const nestedTool = (call: JsonObject): ToolDetails | null => {
-  const tool = stringValue(call.tool);
-  const { status } = call;
-  const metadata = isJsonObject(call.metadata) ? call.metadata : null;
+const nestedTool = (rawCall: Schema.Json): ToolDetails | null => {
+  const decoded = decodeNestedToolCall(rawCall);
 
-  if (
-    tool === null ||
-    tool.length === 0 ||
-    (status !== "pending" &&
-      status !== "running" &&
-      status !== "completed" &&
-      status !== "error" &&
-      status !== "interrupted")
-  ) {
+  if (Option.isNone(decoded)) {
     return null;
   }
 
+  const call = decoded.value;
+  const input = Option.getOrElse(decodeJsonObject(call.input), () => ({}));
+  const metadata = Option.getOrNull(decodeJsonObject(call.metadata));
+
   return {
-    tool,
-    status,
-    input: isJsonObject(call.input) ? call.input : {},
+    tool: call.tool,
+    status: call.status,
+    input,
     textOutput: stringValue(call.textOutput) ?? stringValue(call.output) ?? "",
     errorText: stringValue(call.errorText) ?? stringValue(call.error),
     metadata,
@@ -118,7 +128,7 @@ const shellRun = (
   const exit = metadata?.exit;
   let exitCode: number | null;
 
-  if (isInteger(exit)) {
+  if (Predicate.isNumber(exit) && Number.isInteger(exit)) {
     exitCode = exit;
   } else if (nested || input.background === true) {
     exitCode = null;
@@ -169,14 +179,18 @@ export const extractSessionEvidence = (
       shellRuns.push(shell);
     }
 
-    const nested = entry.metadata?.toolCalls;
-
-    if (entry.tool !== "execute" || !isJsonArray(nested)) {
+    if (entry.tool !== "execute") {
       return;
     }
 
-    for (const call of nested) {
-      const tool = isJsonObject(call) ? nestedTool(call) : null;
+    const nested = decodeJsonArray(entry.metadata?.toolCalls);
+
+    if (Option.isNone(nested)) {
+      return;
+    }
+
+    for (const call of nested.value) {
+      const tool = nestedTool(call);
 
       if (tool) {
         record(tool, true);

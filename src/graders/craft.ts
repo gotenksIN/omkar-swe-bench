@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
-import { Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import ultraciteOxfmt from "ultracite/oxfmt";
 import antiSlop from "ultracite/oxlint/anti-slop";
 
@@ -17,8 +17,6 @@ import {
   HARNESS_ROOT,
   withTempDir,
 } from "../util/fs.ts";
-import { isJsonObject, parseJsonText } from "../util/json.ts";
-import type { JsonArray, JsonValue } from "../util/json.ts";
 import {
   BASE_GIT_ARGS,
   BASE_GIT_ENV,
@@ -124,47 +122,46 @@ const DISABLED_CATEGORIES = {
   nursery: "off",
 };
 
-const DiagnosticCodeSchema = Schema.Struct({
-  code: Schema.NonEmptyString,
-});
-
-const DiagnosticFilenameSchema = Schema.Struct({
-  filename: Schema.String,
-});
-
-const DiagnosticMessageSchema = Schema.Struct({
-  message: Schema.String,
-});
-
-const OxlintLabelsSchema = Schema.Struct({
-  labels: Schema.Array(Schema.Unknown),
-});
-
-const OxlintLabelSpanSchema = Schema.Struct({
-  span: Schema.Struct({
-    line: Schema.Finite,
-  }),
-});
-
-const RuffLocationSchema = Schema.Struct({
-  location: Schema.Struct({
-    row: Schema.Finite,
-  }),
-});
-
-const decodeDiagnosticCode = Schema.decodeUnknownOption(DiagnosticCodeSchema);
-
-const decodeDiagnosticFilename = Schema.decodeUnknownOption(
-  DiagnosticFilenameSchema
+const OxlintOutputSchema = Schema.fromJsonString(
+  Schema.Struct({
+    diagnostics: Schema.Array(
+      Schema.Struct({
+        code: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        filename: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        message: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        labels: Schema.optionalKey(
+          Schema.Array(
+            Schema.Struct({
+              span: Schema.optionalKey(
+                Schema.Struct({
+                  line: Schema.optionalKey(Schema.Finite),
+                })
+              ),
+            })
+          )
+        ),
+      })
+    ),
+  })
 );
 
-const decodeDiagnosticMessage = Schema.decodeUnknownOption(
-  DiagnosticMessageSchema
+const RuffOutputSchema = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      code: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      filename: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      message: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      location: Schema.optionalKey(
+        Schema.Struct({
+          row: Schema.optionalKey(Schema.Finite),
+        })
+      ),
+    })
+  )
 );
 
-const decodeOxlintLabels = Schema.decodeUnknownOption(OxlintLabelsSchema);
-const decodeOxlintLabelSpan = Schema.decodeUnknownOption(OxlintLabelSpanSchema);
-const decodeRuffLocation = Schema.decodeUnknownOption(RuffLocationSchema);
+const decodeOxlintOutput = Schema.decodeUnknownSync(OxlintOutputSchema);
+const decodeRuffOutput = Schema.decodeUnknownSync(RuffOutputSchema);
 
 const isTestFile = (relPath: string): boolean =>
   /(?:^|\/)tests?\//u.test(relPath) ||
@@ -291,56 +288,31 @@ const countDiffChurnLines = (diffText: string): number => {
   return count;
 };
 
-const decodeDiagnosticItems = (
-  items: JsonArray,
+const formatDiagnostic = (
+  item: {
+    readonly code?: string | null;
+    readonly filename?: string | null;
+    readonly message?: string | null;
+  },
   repoDir: string,
-  readLine: (item: JsonValue) => number | null
-): readonly CraftDiagnostic[] => {
-  const diagnostics: CraftDiagnostic[] = [];
-
-  for (const rawItem of items) {
-    const code = decodeDiagnosticCode(rawItem);
-
-    if (Option.isNone(code)) {
-      continue;
-    }
-
-    const filename = decodeDiagnosticFilename(rawItem);
-    const rawFile = Option.isSome(filename) ? filename.value.filename : "";
-
-    const file = rawFile
-      ? nodePath.relative(repoDir, nodePath.resolve(repoDir, rawFile))
-      : "";
-
-    const message = decodeDiagnosticMessage(rawItem);
-
-    diagnostics.push({
-      rule: code.value.code,
-      file,
-      line: readLine(rawItem),
-      message: Option.isSome(message) ? message.value.message : "",
-    });
-  }
-
-  return diagnostics;
-};
-
-const readOxlintLine = (rawItem: JsonValue): number | null => {
-  const labels = decodeOxlintLabels(rawItem);
-
-  if (Option.isNone(labels)) {
+  line: number | null
+): CraftDiagnostic | null => {
+  if (item.code === undefined || item.code === null || item.code.length === 0) {
     return null;
   }
 
-  const label = decodeOxlintLabelSpan(labels.value.labels[0]);
+  const rawFile = item.filename ?? "";
 
-  return Option.isSome(label) ? label.value.span.line : null;
-};
+  const file = rawFile
+    ? nodePath.relative(repoDir, nodePath.resolve(repoDir, rawFile))
+    : "";
 
-const readRuffLine = (rawItem: JsonValue): number | null => {
-  const location = decodeRuffLocation(rawItem);
-
-  return Option.isSome(location) ? location.value.location.row : null;
+  return {
+    rule: item.code,
+    file,
+    line,
+    message: item.message ?? "",
+  };
 };
 
 const parseOxlintDiagnostics = (
@@ -351,13 +323,15 @@ const parseOxlintDiagnostics = (
     return [];
   }
 
-  const parsed = parseJsonText(stdout);
+  return decodeOxlintOutput(stdout).diagnostics.flatMap((item) => {
+    const diagnostic = formatDiagnostic(
+      item,
+      repoDir,
+      item.labels?.[0]?.span?.line ?? null
+    );
 
-  if (!isJsonObject(parsed) || !Array.isArray(parsed.diagnostics)) {
-    return [];
-  }
-
-  return decodeDiagnosticItems(parsed.diagnostics, repoDir, readOxlintLine);
+    return diagnostic === null ? [] : [diagnostic];
+  });
 };
 
 const parseRuffDiagnostics = (
@@ -368,13 +342,15 @@ const parseRuffDiagnostics = (
     return [];
   }
 
-  const parsed = parseJsonText(stdout);
+  return decodeRuffOutput(stdout).flatMap((item) => {
+    const diagnostic = formatDiagnostic(
+      item,
+      repoDir,
+      item.location?.row ?? null
+    );
 
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-
-  return decodeDiagnosticItems(parsed, repoDir, readRuffLine);
+    return diagnostic === null ? [] : [diagnostic];
+  });
 };
 
 const runHostProcess = async (
@@ -1201,23 +1177,25 @@ export const analyzeTrialsCodeCraft = async (
 ): Promise<BatchCraftReport> => {
   const passingOnly = options?.passingOnly ?? true;
 
-  const rawReports: {
-    readonly trial: TrialResult;
-    readonly metrics: CodeCraftMetrics;
-  }[] = [];
+  const eligible = passingOnly
+    ? results.filter((trial) => trial.passed)
+    : results;
 
-  for (const trial of results) {
-    if (passingOnly && !trial.passed) {
-      continue;
-    }
+  const analyzed = await Effect.runPromise(
+    Effect.forEach(
+      eligible,
+      (trial) =>
+        Effect.promise(async () => ({
+          trial,
+          metrics: await analyzeTrialCodeCraft(trial),
+        })),
+      { concurrency: 4 }
+    )
+  );
 
-    // oxlint-disable-next-line no-await-in-loop -- Analyze trial snapshots sequentially to keep host subprocess concurrency bounded.
-    const metrics = await analyzeTrialCodeCraft(trial);
-
-    if (metrics !== null) {
-      rawReports.push({ trial, metrics });
-    }
-  }
+  const rawReports = analyzed.flatMap(({ trial, metrics }) =>
+    metrics === null ? [] : [{ trial, metrics }]
+  );
 
   // Compute task-median normalized production lines from passing trials only.
   const medianProdByTask = computeMedianProdByTask(rawReports);

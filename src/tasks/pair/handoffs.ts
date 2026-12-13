@@ -1,4 +1,5 @@
 import type { SessionMessageInfo } from "@opencode/client";
+import { Predicate } from "effect";
 
 import { extractGitCommit, unwrapSimpleCommand } from "../../ast/bash.ts";
 import { withIsolatedGitDir } from "../../graders/git.ts";
@@ -9,7 +10,6 @@ import type {
   ShellRunTrace,
   ToolTraceEntry,
 } from "../../graders/types.ts";
-import { isString } from "../../util/json.ts";
 import { runTaskGit } from "../base.ts";
 
 export type ReadPairGit = (...args: string[]) => Promise<string>;
@@ -397,16 +397,16 @@ export const reviewHandoffs = async (
       tool !== "subagent" ||
       status !== "completed" ||
       input.agent !== "code-reviewer" ||
-      !isString(input.prompt)
+      !Predicate.isString(input.prompt)
     ) {
       continue;
     }
 
-    const childSessionId = isString(metadata?.sessionID)
+    const childSessionId = Predicate.isString(metadata?.sessionID)
       ? metadata.sessionID
       : metadata?.childSessionID;
 
-    if (isString(childSessionId)) {
+    if (Predicate.isString(childSessionId)) {
       reviews.push({ toolIndex: index, childSessionId, prompt: input.prompt });
     }
   }
