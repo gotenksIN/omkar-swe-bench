@@ -6,20 +6,14 @@ import {
   logTicks,
   providerLegend,
   providerVar,
-  rankedKeyHeight,
-  renderNumberedBadge,
-  renderRankedKey,
+  scatterModelLabel,
   separatePoints,
   svgHeader,
   svgLine,
   svgRect,
   svgText,
 } from "./primitives.ts";
-import type {
-  RankedKeyEntry,
-  ScatterItem,
-  SeparatedPoint,
-} from "./primitives.ts";
+import type { ScatterItem, SeparatedPoint } from "./primitives.ts";
 
 export interface ParetoChartOptions {
   readonly title: string;
@@ -31,36 +25,116 @@ export interface ParetoChartOptions {
   readonly items: readonly ScatterItem[];
 }
 
-const renderParetoStepPath = (
+interface Box {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}
+
+interface Segment {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}
+
+interface DirectPointSpec {
+  readonly x: number;
+  readonly y: number;
+  readonly origX: number;
+  readonly origY: number;
+  readonly radius: number;
+  readonly clearanceRadius?: number;
+  readonly label: string;
+  readonly provider: string;
+  readonly tip: string;
+  readonly emphasized: boolean;
+}
+
+const boxesOverlap = (a: Box, b: Box, pad = 0): boolean =>
+  a.x1 - pad < b.x2 &&
+  a.x2 + pad > b.x1 &&
+  a.y1 - pad < b.y2 &&
+  a.y2 + pad > b.y1;
+
+const boxHitsCircle = (
+  box: Box,
+  cx: number,
+  cy: number,
+  r: number
+): boolean => {
+  const nearestX = Math.max(box.x1, Math.min(cx, box.x2));
+  const nearestY = Math.max(box.y1, Math.min(cy, box.y2));
+
+  return Math.hypot(cx - nearestX, cy - nearestY) < r;
+};
+
+const boxHitsSegment = (box: Box, seg: Segment, pad = 2): boolean => {
+  const minX = Math.min(seg.x1, seg.x2) - pad;
+  const maxX = Math.max(seg.x1, seg.x2) + pad;
+  const minY = Math.min(seg.y1, seg.y2) - pad;
+  const maxY = Math.max(seg.y1, seg.y2) + pad;
+
+  return box.x1 < maxX && box.x2 > minX && box.y1 < maxY && box.y2 > minY;
+};
+
+const computeParetoStepSegments = (
   frontier: readonly ScatterItem[],
   scaleX: (value: number) => number,
   scaleY: (value: number) => number
-): string | null => {
+): readonly Segment[] => {
   if (frontier.length < 2) {
+    return [];
+  }
+
+  const segments: Segment[] = [];
+
+  for (let i = 1; i < frontier.length; i += 1) {
+    const prev = frontier[i - 1];
+    const curr = frontier[i];
+
+    if (prev === undefined || curr === undefined) {
+      continue;
+    }
+
+    const x1 = scaleX(prev.x);
+    const y1 = scaleY(prev.y);
+    const x2 = scaleX(curr.x);
+    const y2 = scaleY(curr.y);
+
+    segments.push({ x1, y1, x2, y2: y1 }, { x1: x2, y1, x2, y2 });
+  }
+
+  return segments;
+};
+
+const renderParetoStepPath = (segments: readonly Segment[]): string | null => {
+  if (segments.length === 0) {
     return null;
   }
 
-  const pts = frontier.flatMap((point, i) => {
-    const px = scaleX(point.x).toFixed(1);
-    const py = scaleY(point.y).toFixed(1);
-    const prev = frontier[i - 1];
+  const [first] = segments;
 
-    return prev === undefined
-      ? [`M ${px} ${py}`]
-      : [`L ${px} ${scaleY(prev.y).toFixed(1)}`, `L ${px} ${py}`];
-  });
+  if (first === undefined) {
+    return null;
+  }
+
+  const pts = [
+    `M ${first.x1.toFixed(1)} ${first.y1.toFixed(1)}`,
+    ...segments.map((seg) => `L ${seg.x2.toFixed(1)} ${seg.y2.toFixed(1)}`),
+  ];
 
   return `<path d="${pts.join(" ")}" fill="none" stroke="var(--c-frontier)" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.65"/>`;
 };
 
-const createScatterFrame = (itemCount: number) => {
+const createScatterFrame = () => {
   const width = 760;
-  const plotH = 290;
+  const plotH = 310;
   const left = 68;
   const right = width - 28;
-  const top = 114;
+  const top = 112;
   const bottom = top + plotH;
-  const keyTop = bottom + 56;
 
   return {
     width,
@@ -69,8 +143,7 @@ const createScatterFrame = (itemCount: number) => {
     right,
     top,
     bottom,
-    keyTop,
-    height: keyTop + rankedKeyHeight(itemCount),
+    height: bottom + 64,
     plotW: right - left,
   };
 };
@@ -139,7 +212,7 @@ const renderScatterAxes = (
     ),
     svgText(
       (frame.left + frame.right) / 2,
-      frame.bottom + 42,
+      frame.bottom + 44,
       xLabel,
       'text-anchor="middle" fill="var(--c-muted)" font-size="12.5"'
     ),
@@ -152,34 +225,232 @@ const renderScatterAxes = (
   ];
 };
 
-const renderReverseRankedBadges = <T extends { readonly provider: string }>(
-  items: readonly T[],
-  placed: readonly SeparatedPoint[],
-  badgeR: number,
-  tipOf: (item: T) => string,
-  isFrontierOf?: (item: T) => boolean
+interface LabelCandidate {
+  readonly dx: number;
+  readonly dy: number;
+  readonly anchor: "start" | "end" | "middle";
+  readonly leader: boolean;
+}
+
+interface PlacedLabel {
+  readonly score: number;
+  readonly tx: number;
+  readonly ty: number;
+  readonly anchor: "start" | "end" | "middle";
+  readonly leader: boolean;
+  readonly box: Box;
+}
+
+const buildLabelCandidates = (r: number): readonly LabelCandidate[] => [
+  { dx: r + 8, dy: 4, anchor: "start", leader: false },
+  { dx: -(r + 8), dy: 4, anchor: "end", leader: false },
+  { dx: r + 6, dy: -(r + 6), anchor: "start", leader: false },
+  { dx: -(r + 6), dy: -(r + 6), anchor: "end", leader: false },
+  { dx: r + 6, dy: r + 13, anchor: "start", leader: false },
+  { dx: -(r + 6), dy: r + 13, anchor: "end", leader: false },
+  { dx: 0, dy: -(r + 9), anchor: "middle", leader: false },
+  { dx: 0, dy: r + 16, anchor: "middle", leader: false },
+  { dx: r + 24, dy: -(r + 18), anchor: "start", leader: true },
+  { dx: r + 24, dy: r + 24, anchor: "start", leader: true },
+  { dx: -(r + 24), dy: -(r + 18), anchor: "end", leader: true },
+  { dx: -(r + 24), dy: r + 24, anchor: "end", leader: true },
+  { dx: -(r + 28), dy: 4, anchor: "end", leader: true },
+  { dx: r + 28, dy: 4, anchor: "start", leader: true },
+  { dx: 0, dy: -(r + 24), anchor: "middle", leader: true },
+  { dx: 0, dy: r + 30, anchor: "middle", leader: true },
+];
+
+const candidateBox = (
+  pt: DirectPointSpec,
+  cand: LabelCandidate,
+  labelW: number,
+  labelH: number
+) => {
+  const tx = pt.x + cand.dx;
+  const ty = pt.y + cand.dy;
+  let x1 = tx - labelW / 2;
+
+  if (cand.anchor === "start") {
+    x1 = tx - 2;
+  } else if (cand.anchor === "end") {
+    x1 = tx - labelW + 2;
+  }
+
+  return {
+    tx,
+    ty,
+    box: {
+      x1,
+      y1: ty - 11.5,
+      x2: x1 + labelW,
+      y2: ty - 11.5 + labelH,
+    },
+  };
+};
+
+const scoreLabelBox = (
+  box: Box,
+  cIdx: number,
+  pt: DirectPointSpec,
+  points: readonly DirectPointSpec[],
+  bounds: Box,
+  placedBoxes: readonly Box[],
+  avoidSegments: readonly Segment[]
+): number => {
+  let score = cIdx * 18;
+
+  if (
+    box.x1 < bounds.x1 ||
+    box.x2 > bounds.x2 ||
+    box.y1 < bounds.y1 ||
+    box.y2 > bounds.y2
+  ) {
+    score += 12_000;
+  }
+
+  for (const other of points) {
+    const baseR =
+      other === pt ? other.radius : (other.clearanceRadius ?? other.radius);
+
+    if (boxHitsCircle(box, other.x, other.y, baseR + 4)) {
+      score += 5000;
+    }
+  }
+
+  for (const seg of avoidSegments) {
+    if (boxHitsSegment(box, seg, 3)) {
+      score += 2400;
+    }
+  }
+
+  for (const existing of placedBoxes) {
+    if (boxesOverlap(box, existing, 3)) {
+      score += 3000;
+    }
+  }
+
+  return score;
+};
+
+const pickBestLabelPlacement = (
+  pt: DirectPointSpec,
+  points: readonly DirectPointSpec[],
+  bounds: Box,
+  placedBoxes: readonly Box[],
+  avoidSegments: readonly Segment[]
+): PlacedLabel => {
+  const labelW = pt.label.length * 6.3 + 8;
+  const labelH = 15;
+  const candidates = buildLabelCandidates(pt.radius);
+
+  let best: PlacedLabel = {
+    score: Number.POSITIVE_INFINITY,
+    tx: pt.x + pt.radius + 8,
+    ty: pt.y + 4,
+    anchor: "start",
+    leader: false,
+    box: { x1: 0, y1: 0, x2: 0, y2: 0 },
+  };
+
+  for (const [cIdx, cand] of candidates.entries()) {
+    const { tx, ty, box } = candidateBox(pt, cand, labelW, labelH);
+
+    const score = scoreLabelBox(
+      box,
+      cIdx,
+      pt,
+      points,
+      bounds,
+      placedBoxes,
+      avoidSegments
+    );
+
+    if (score < best.score) {
+      best = {
+        score,
+        tx,
+        ty,
+        anchor: cand.anchor,
+        leader: cand.leader,
+        box,
+      };
+    }
+  }
+
+  return best;
+};
+
+const renderDirectLabeledPoints = (
+  points: readonly DirectPointSpec[],
+  bounds: Box,
+  reservedBoxes: readonly Box[],
+  avoidSegments: readonly Segment[] = []
 ): readonly string[] => {
+  const placedBoxes: Box[] = [...reservedBoxes];
   const out: string[] = [];
 
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    const item = items[i];
-    const pt = placed[i];
+  for (let i = points.length - 1; i >= 0; i -= 1) {
+    const pt = points[i];
 
-    if (item !== undefined && pt !== undefined) {
-      out.push(
-        `<g class="chart-point" data-tip="${esc(tipOf(item))}">${renderNumberedBadge(pt.x, pt.y, i + 1, item.provider, badgeR, isFrontierOf?.(item) ?? false)}</g>`
-      );
+    if (pt === undefined) {
+      continue;
     }
+
+    const r = pt.radius;
+
+    const best = pickBestLabelPlacement(
+      pt,
+      points,
+      bounds,
+      placedBoxes,
+      avoidSegments
+    );
+
+    placedBoxes.push(best.box);
+
+    const color = providerVar(pt.provider);
+
+    const ring = pt.emphasized
+      ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${(r + 3.5).toFixed(1)}" fill="none" stroke="var(--c-frontier)" stroke-width="1.35" stroke-dasharray="3 2" opacity="0.6"/>`
+      : "";
+
+    const leaderLine = best.leader
+      ? svgLine(
+          pt.x,
+          pt.y,
+          best.tx,
+          best.ty - 3.5,
+          'stroke="var(--c-axis)" stroke-width="1" opacity="0.75"'
+        )
+      : "";
+
+    const origLine =
+      Math.hypot(pt.x - pt.origX, pt.y - pt.origY) > 6
+        ? `${svgLine(
+            pt.origX,
+            pt.origY,
+            pt.x,
+            pt.y,
+            `stroke="${color}" stroke-width="1.2" opacity="0.6"`
+          )}<circle cx="${pt.origX.toFixed(1)}" cy="${pt.origY.toFixed(1)}" r="2.2" fill="${color}"/>`
+        : "";
+
+    out.push(
+      `${origLine}<g class="chart-point" data-tip="${esc(pt.tip)}">${leaderLine}${ring}<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${r.toFixed(1)}" fill="${color}" stroke="var(--c-card)" stroke-width="2"/>${svgText(
+        best.tx,
+        best.ty,
+        pt.label,
+        `text-anchor="${best.anchor}" fill="${pt.emphasized ? "var(--c-text)" : "var(--c-muted)"}" font-size="11.5" font-weight="${pt.emphasized ? 600 : 500}" paint-order="stroke" stroke="var(--c-card)" stroke-width="3.5" stroke-linejoin="round"`
+      )}</g>`
+    );
   }
 
   return out;
 };
 
 export const renderParetoScatter = (options: ParetoChartOptions): string => {
-  const frame = createScatterFrame(options.items.length);
-
-  const { width, plotH, left, right, top, bottom, keyTop, height, plotW } =
-    frame;
+  const frame = createScatterFrame();
+  const { width, plotH, left, right, top, bottom, height, plotW } = frame;
 
   const xs = options.items.map((item) =>
     Math.max(item.x, options.logX ? 0.05 : 0)
@@ -226,23 +497,57 @@ export const renderParetoScatter = (options: ParetoChartOptions): string => {
     : linearTicks(minX, maxX, 6);
 
   const frontier = computeParetoFrontier(options.items);
-  const stepPath = renderParetoStepPath(frontier, scaleX, scaleY);
+  const stepSegments = computeParetoStepSegments(frontier, scaleX, scaleY);
+  const stepPath = renderParetoStepPath(stepSegments);
   const frontierIds = new Set(frontier.map((item) => item.id));
-  const badgeR = 10.5;
+  const dotR = 6;
 
-  const placed = separatePoints(
+  const placed: readonly SeparatedPoint[] = separatePoints(
     options.items.map((item) => ({
       x: scaleX(Math.max(item.x, options.logX ? 0.05 : 0)),
       y: scaleY(item.y),
     })),
     {
-      x1: left + badgeR + 4,
-      y1: top + badgeR + 4,
-      x2: right - badgeR - 4,
-      y2: bottom - badgeR - 4,
+      x1: left + dotR + 8,
+      y1: top + dotR + 8,
+      x2: right - dotR - 8,
+      y2: bottom - dotR - 8,
     },
-    badgeR * 2 + 3
+    dotR * 2 + 5
   );
+
+  const reserved: Box[] = [
+    { x1: left + 6, y1: top + 4, x2: left + 275, y2: top + 24 },
+  ];
+
+  if (minY > 0) {
+    reserved.push({
+      x1: left + 6,
+      y1: bottom - 22,
+      x2: left + 160,
+      y2: bottom - 4,
+    });
+  }
+
+  const pointSpecs: DirectPointSpec[] = options.items.flatMap((item, idx) => {
+    const pt = placed[idx];
+
+    return pt === undefined
+      ? []
+      : [
+          {
+            x: pt.x,
+            y: pt.y,
+            origX: pt.origX,
+            origY: pt.origY,
+            radius: frontierIds.has(item.id) ? 6.5 : dotR,
+            label: item.label,
+            provider: item.provider,
+            tip: item.tip,
+            emphasized: frontierIds.has(item.id),
+          },
+        ];
+  });
 
   const parts: string[] = [
     svgHeader(width, height, options.title, options.subtitle),
@@ -289,44 +594,14 @@ export const renderParetoScatter = (options: ParetoChartOptions): string => {
       'fill="var(--c-text)" font-size="12" font-weight="600"'
     ),
     ...(stepPath === null ? [] : [stepPath]),
-  ];
-
-  for (const [i, item] of options.items.entries()) {
-    const pt = placed[i];
-
-    if (pt !== undefined && Math.hypot(pt.x - pt.origX, pt.y - pt.origY) > 6) {
-      parts.push(
-        svgLine(
-          pt.origX,
-          pt.origY,
-          pt.x,
-          pt.y,
-          `stroke="${providerVar(item.provider)}" stroke-width="1.2" opacity="0.65"`
-        ),
-        `<circle cx="${pt.origX.toFixed(1)}" cy="${pt.origY.toFixed(1)}" r="2.2" fill="${providerVar(item.provider)}"/>`
-      );
-    }
-  }
-
-  const keyEntries: RankedKeyEntry[] = options.items.map((item, idx) => ({
-    rank: idx + 1,
-    provider: item.provider,
-    label: item.label,
-    metric: item.keyMetric,
-    emphasized: frontierIds.has(item.id),
-  }));
-
-  parts.push(
-    ...renderReverseRankedBadges(
-      options.items,
-      placed,
-      badgeR,
-      (item) => item.tip,
-      (item) => frontierIds.has(item.id)
+    ...renderDirectLabeledPoints(
+      pointSpecs,
+      { x1: left + 2, y1: top + 2, x2: right - 2, y2: bottom - 2 },
+      reserved,
+      stepSegments
     ),
-    renderRankedKey(keyEntries, 32, keyTop, width - 64),
-    "</svg>"
-  );
+    "</svg>",
+  ];
 
   return parts.join("\n");
 };
@@ -334,10 +609,8 @@ export const renderParetoScatter = (options: ParetoChartOptions): string => {
 export const renderReviewerCalibration = (
   rows: readonly ModelRoleSummary[]
 ): string => {
-  const frame = createScatterFrame(rows.length);
-
-  const { width, plotH, left, right, top, bottom, keyTop, height, plotW } =
-    frame;
+  const frame = createScatterFrame();
+  const { width, plotH, left, right, top, bottom, height, plotW } = frame;
 
   const maxAlarms = Math.max(
     4,
@@ -371,8 +644,8 @@ export const renderReviewerCalibration = (
       x: scaleX(row.weightedFalseAlarms),
       y: scaleY((row.defectRecall ?? 1) * 100),
     })),
-    { x1: left + 20, y1: top + 34, x2: right - 22, y2: bottom - 22 },
-    26
+    { x1: left + 16, y1: top + 30, x2: right - 16, y2: bottom - 16 },
+    24
   );
 
   const alarmTicks: string[] = [];
@@ -392,21 +665,39 @@ export const renderReviewerCalibration = (
     if (row !== undefined && pt !== undefined) {
       const color = providerVar(row.provider);
       bubbles.push(
-        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${scaleR(row.medianWallS).toFixed(1)}" fill="${color}" fill-opacity="0.16" stroke="${color}" stroke-width="1.5" stroke-opacity="0.55"/>`
+        `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${scaleR(row.medianWallS).toFixed(1)}" fill="${color}" fill-opacity="0.14" stroke="${color}" stroke-width="1.35" stroke-opacity="0.5"/>`
       );
     }
   }
 
-  const keyEntries: RankedKeyEntry[] = rows.map((row, idx) => {
+  const pointSpecs: DirectPointSpec[] = rows.flatMap((row, idx) => {
+    const pt = placed[idx];
+
+    if (pt === undefined) {
+      return [];
+    }
+
     const recallPct = (row.defectRecall ?? 1) * 100;
 
-    return {
-      rank: idx + 1,
-      provider: row.provider,
-      label: displayModelLabel(row.model),
-      metric: `${recallPct.toFixed(0)}% · ${row.medianWallS.toFixed(0)}s`,
-      emphasized: row.weightedFalseAlarms <= 1.5 && recallPct >= 95,
-    };
+    const precStr =
+      row.findingPrecision === null
+        ? "—"
+        : `${(row.findingPrecision * 100).toFixed(1)}%`;
+
+    return [
+      {
+        x: pt.x,
+        y: pt.y,
+        origX: pt.origX,
+        origY: pt.origY,
+        radius: 6,
+        clearanceRadius: scaleR(row.medianWallS),
+        label: scatterModelLabel(row.model),
+        provider: row.provider,
+        tip: `${displayModelLabel(row.model)} | Q ${row.quality.toFixed(1)} | Micro-Recall ${recallPct.toFixed(1)}% | Precision ${precStr} | FP ${row.falsePositiveP0P2}, P3 ${row.nitpickP3} | PAR-1 ${row.par1WallS.toFixed(1)}s | Mean attempt $${row.meanAttemptCostUsd.toFixed(3)}/task`,
+        emphasized: row.weightedFalseAlarms <= 1.5 && recallPct >= 95,
+      },
+    ];
   });
 
   return [
@@ -461,17 +752,15 @@ export const renderReviewerCalibration = (
       "Seeded Defect Recall (%)"
     ),
     ...bubbles,
-    ...renderReverseRankedBadges(rows, placed, 10, (row) => {
-      const recallPct = (row.defectRecall ?? 1) * 100;
-
-      const precStr =
-        row.findingPrecision === null
-          ? "—"
-          : `${(row.findingPrecision * 100).toFixed(1)}%`;
-
-      return `${displayModelLabel(row.model)} | Q ${row.quality.toFixed(1)} | Micro-Recall ${recallPct.toFixed(1)}% | Precision ${precStr} | FP ${row.falsePositiveP0P2}, P3 ${row.nitpickP3} | PAR-1 ${row.par1WallS.toFixed(1)}s | Mean attempt $${row.meanAttemptCostUsd.toFixed(3)}/task`;
-    }),
-    renderRankedKey(keyEntries, 32, keyTop, width - 64),
+    ...renderDirectLabeledPoints(
+      pointSpecs,
+      { x1: left + 2, y1: top + 2, x2: right - 2, y2: bottom - 2 },
+      [
+        { x1: left + 6, y1: top + 4, x2: left + 130, y2: top + 24 },
+        { x1: right - 190, y1: top + 4, x2: right - 4, y2: top + 24 },
+        { x1: right - 155, y1: bottom - 24, x2: right - 4, y2: bottom - 4 },
+      ]
+    ),
     "</svg>",
   ].join("\n");
 };

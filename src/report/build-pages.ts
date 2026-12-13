@@ -1,4 +1,6 @@
 import {
+  copyFileSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -67,6 +69,15 @@ export const buildPagesSite = (
     mkdirSync(path.dirname(targetPath), { recursive: true });
     writeFileSync(targetPath, content, "utf-8");
     written.push(relPath);
+  }
+
+  for (const asset of ["og-image.jpg", "favicon.jpg"] as const) {
+    const srcAsset = path.join(import.meta.dirname, asset);
+
+    if (existsSync(srcAsset)) {
+      copyFileSync(srcAsset, path.join(outDir, asset));
+      written.push(asset);
+    }
   }
 
   return {

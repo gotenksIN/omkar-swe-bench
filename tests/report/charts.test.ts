@@ -131,7 +131,7 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
   expect(indexHtml.startsWith("<!doctype html>")).toBe(true);
   expect(indexHtml).toContain("Claude Opus 5.5 (medium)");
   expect(indexHtml).toContain("GPT-6.2 Astra (medium)");
-  expect(indexHtml).toContain("$0.97");
+  expect(indexHtml).toContain("$0.055/task");
   expect(indexHtml).toContain('href="styles.css"');
   expect(indexHtml).toContain('src="app.js"');
   expect(indexHtml).toContain('href="coders/index.html"');
@@ -327,7 +327,9 @@ test("buildPagesSite renders single-state results from a directory or file with 
       "app.js",
       "coders/index.html",
       "diagnostics/index.html",
+      "favicon.jpg",
       "index.html",
+      "og-image.jpg",
       "pairs/index.html",
       "reviewers/index.html",
       "styles.css",

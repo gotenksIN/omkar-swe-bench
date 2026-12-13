@@ -62,8 +62,8 @@ export const renderFailureTaxonomy = (summary: BenchmarkSummary): string => {
     svgHeader(
       width,
       height,
-      "Low-Steering Babysitting & Failure Taxonomy",
-      "Share of trials by outcome tier — clean passes vs. friction, nudges, broken deliverables, and timeouts"
+      "Trial Outcome & Failure Taxonomy",
+      "Trial counts per outcome tier out of total tasks (hover any segment for exact share)"
     ),
     ...renderTierLegend(32, 79, 12, 12),
   ];
@@ -111,27 +111,26 @@ export const renderFailureTaxonomy = (summary: BenchmarkSummary): string => {
       const segW = (count / Math.max(1, row.total)) * barW;
       const tip = `${row.label} | ${tier.label}: ${count}/${row.total} (${((100 * count) / row.total).toFixed(1)}%)`;
 
+      const barLabel =
+        segW >= 24
+          ? svgText(
+              segX + segW / 2,
+              cursorY + 17,
+              String(count),
+              `text-anchor="middle" fill="${tier.inkVar}" font-size="11.5" font-weight="600"`,
+              true
+            )
+          : "";
+
       parts.push(
-        svgRect(
+        `<g class="chart-point" data-tip="${esc(tip)}">${svgRect(
           segX,
           cursorY + 3,
           Math.max(1, segW - 1.5),
           21,
-          `class="chart-point" data-tip="${esc(tip)}" rx="3.5" fill="${tier.fillVar}"`
-        )
+          `rx="3.5" fill="${tier.fillVar}"`
+        )}${barLabel}</g>`
       );
-
-      if (segW >= 24) {
-        parts.push(
-          svgText(
-            segX + segW / 2,
-            cursorY + 17,
-            String(count),
-            `text-anchor="middle" fill="${tier.inkVar}" font-size="11.5" font-weight="600"`,
-            true
-          )
-        );
-      }
 
       segX += segW;
     }
@@ -221,8 +220,8 @@ export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
     svgHeader(
       width,
       height,
-      "Phase 3 Coder × Reviewer Synergy Matrix",
-      "Status dot = Pair Q tier · Pair System Q, Pass@1, synergy delta, mean attempt cost/task, and PAR-1 wall time per pairing"
+      "Coder × Reviewer Synergy Matrix",
+      "Status dot = Pair Q tier · Pair Q, Pass@1, synergy delta, mean attempt cost/task, and PAR-1 wall time per pairing"
     ),
     ...reviewers.map((reviewer, col) =>
       svgText(
@@ -351,9 +350,9 @@ export const renderTaskHeatmap = (summary: BenchmarkSummary): string => {
 
   const panels = (
     [
-      ["coder", "Phase 1 — Standalone Coder"],
-      ["code-reviewer", "Phase 2 — Code Reviewer"],
-      ["pair", "Phase 3 — Pair Collaboration"],
+      ["coder", "Standalone Coder"],
+      ["code-reviewer", "Code Reviewer"],
+      ["pair", "Pair Collaboration"],
     ] as const
   ).flatMap(([role, title]) => {
     const cells = summary.taskCells.filter((cell) => cell.role === role);
@@ -393,13 +392,19 @@ export const renderTaskHeatmap = (summary: BenchmarkSummary): string => {
     ];
   });
 
-  const width = 940;
-  const labelW = 256;
+  const maxTaskLen = Math.max(
+    0,
+    ...panels.flatMap((panel) => panel.tasks.map((taskId) => taskId.length))
+  );
+
+  const labelW = Math.max(296, 36 + Math.ceil(maxTaskLen * 6.5) + 14);
+  const maxCols = Math.max(1, ...panels.map((panel) => panel.models.length));
+  const width = Math.max(1040, labelW + maxCols * 36 + 195);
   const rowH = 28;
 
   const totalH = panels.reduce(
     (sum, panel) =>
-      sum + 36 + (panel.isPair ? 112 : 88) + panel.tasks.length * rowH + 22,
+      sum + 36 + (panel.isPair ? 148 : 96) + panel.tasks.length * rowH + 22,
     114
   );
 
@@ -416,7 +421,7 @@ export const renderTaskHeatmap = (summary: BenchmarkSummary): string => {
   let y = 116;
 
   for (const panel of panels) {
-    const headerH = panel.isPair ? 112 : 88;
+    const headerH = panel.isPair ? 148 : 96;
     parts.push(
       svgText(
         32,
@@ -430,7 +435,7 @@ export const renderTaskHeatmap = (summary: BenchmarkSummary): string => {
     const colW = Math.min(
       76,
       Math.floor(
-        (width - labelW - (panel.isPair ? 132 : 96)) /
+        (width - labelW - (panel.isPair ? 195 : 105)) /
           Math.max(1, panel.models.length)
       )
     );
@@ -539,13 +544,13 @@ export const renderOverheadAndDiff = (summary: BenchmarkSummary): string => {
   }));
 
   const width = 840;
-  const rowH = 38;
+  const rowH = 36;
   const top = 114;
-  const height = top + rows.length * rowH + 58;
+  const height = top + rows.length * rowH + 42;
   const leftBarStart = 238;
-  const leftBarW = 194;
-  const rightBarStart = 602;
-  const rightBarW = 144;
+  const leftBarW = 216;
+  const rightBarStart = 592;
+  const rightBarW = 152;
   const maxTok = Math.max(50, ...rows.map((row) => row.tokPerS * 1.15));
   const maxDiff = Math.max(1.5, ...rows.map((row) => row.diffRatio * 1.15));
   const refX = rightBarStart + (1 / maxDiff) * rightBarW;
@@ -554,19 +559,19 @@ export const renderOverheadAndDiff = (summary: BenchmarkSummary): string => {
     svgHeader(
       width,
       height,
-      "Inference Overhead & Diff Discipline (Coders)",
-      "Left: Active throughput (tok/s, shaded reasoning share, cold TTFT) · Right: Resolved production-only diff LOC vs. task median"
+      "Output Speed & Diff Size (Coders)",
+      "Median generation speed (tok/s) and passing diff size relative to the task median"
     ),
     svgText(
       leftBarStart,
       96,
-      "Throughput (tok/s) & Reasoning Share",
+      "Generation Speed (tok/s)",
       'fill="var(--c-text)" font-size="12.5" font-weight="600"'
     ),
     svgText(
       rightBarStart,
       96,
-      "Prod Diff LOC vs. Median",
+      "Diff Size vs. Median",
       'fill="var(--c-text)" font-size="12.5" font-weight="600"'
     ),
     svgLine(
@@ -588,25 +593,16 @@ export const renderOverheadAndDiff = (summary: BenchmarkSummary): string => {
   for (const [i, row] of rows.entries()) {
     const y = top + i * rowH;
     const barW = (row.tokPerS / maxTok) * leftBarW;
-    const reasonW = barW * Math.min(1, Math.max(0, row.reasoningShare));
     const displayName = displayModelLabel(row.model);
 
     const coldText =
       row.coldVisibleS === null ? "—" : `${row.coldVisibleS.toFixed(1)}s`;
 
-    const leftTip = `${displayName} | ${Math.round(row.tokPerS)} total tok/s | Reasoning ${Math.round(row.reasoningShare * 100)}% | Cold TTFT ${coldText}`;
+    const leftTip = `${displayName} | ${Math.round(row.tokPerS)} tok/s | Reasoning ${Math.round(row.reasoningShare * 100)}% | Cold TTFT ${coldText}`;
     const diffW = (row.diffRatio / maxDiff) * rightBarW;
 
-    let diffColor = "var(--d-balanced)";
-    let diffTag = "balanced";
-
-    if (row.diffRatio < 0.8) {
-      diffColor = "var(--d-compressed)";
-      diffTag = "compact";
-    } else if (row.diffRatio > 1.2) {
-      diffColor = "var(--d-verbose)";
-      diffTag = "verbose";
-    }
+    const diffColor =
+      row.diffRatio > 1.25 ? "var(--d-verbose)" : "var(--d-balanced)";
 
     parts.push(
       renderLabIcon(row.provider, 32, y + 9, 13),
@@ -617,24 +613,17 @@ export const renderOverheadAndDiff = (summary: BenchmarkSummary): string => {
         y + 5,
         Math.max(2, barW),
         21,
-        `rx="4" fill="${providerVar(row.provider)}" fill-opacity="0.86"`
+        `rx="4" fill="${providerVar(row.provider)}"`
       ),
-      svgRect(
-        leftBarStart,
-        y + 5,
-        Math.max(0, reasonW),
-        21,
-        'rx="4" fill="var(--c-reason-overlay)"'
-      ),
-      "</g>",
       svgText(
         leftBarStart + barW + 8,
         y + 20,
-        `${Math.round(row.tokPerS)} t/s · ${Math.round(row.reasoningShare * 100)}% R · ${coldText}`,
+        `${Math.round(row.tokPerS)} tok/s`,
         'fill="var(--c-muted)" font-size="11"',
         true
       ),
-      `<g class="chart-point" data-tip="${esc(`${displayName} | Median diff ${row.diffRatio.toFixed(2)}× task median (${diffTag})`)}">`,
+      "</g>",
+      `<g class="chart-point" data-tip="${esc(`${displayName} | Median diff ${row.diffRatio.toFixed(2)}× task median`)}">`,
       svgRect(
         rightBarStart,
         y + 5,
@@ -642,26 +631,18 @@ export const renderOverheadAndDiff = (summary: BenchmarkSummary): string => {
         21,
         `rx="4" fill="${diffColor}"`
       ),
-      "</g>",
       svgText(
-        rightBarStart + diffW + 8,
+        rightBarStart + rightBarW + 10,
         y + 20,
-        `${row.diffRatio.toFixed(2)}× (${diffTag})`,
+        `${row.diffRatio.toFixed(2)}×`,
         'fill="var(--c-muted)" font-size="11"',
         true
-      )
+      ),
+      "</g>"
     );
   }
 
-  parts.push(
-    svgText(
-      leftBarStart,
-      height - 16,
-      "Shaded left bar = reasoning share (R) · Right number = cold TTFT",
-      'fill="var(--c-subtle)" font-size="11"'
-    ),
-    "</svg>"
-  );
+  parts.push("</svg>");
 
   return parts.join("\n");
 };

@@ -35,11 +35,6 @@ interface NavItem {
   readonly relPath: string;
 }
 
-interface TocItem {
-  readonly id: string;
-  readonly label: string;
-}
-
 const esc = escapeMarkup;
 const pct = formatPct;
 const usd = formatUsd;
@@ -57,6 +52,9 @@ const formatSigned = (value: number, digits = 1): string =>
 const THEME_INIT_SCRIPT = `<script>(()=>{try{const t=localStorage.getItem("theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch{}})();</script>`;
 
 const ICON_SPRITE = `<svg style="display:none" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 16 16">
+    <path d="M2.5 7.4 8 2.5l5.5 4.9V13a1 1 0 0 1-1 1h-3v-3.75h-3V14h-3a1 1 0 0 1-1-1V7.4Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+  </symbol>
   <symbol id="i-auto" viewBox="0 0 16 16">
     <g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
       <rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5" />
@@ -76,60 +74,59 @@ const ICON_SPRITE = `<svg style="display:none" aria-hidden="true">
 
 const DARK_TOKENS = `
   color-scheme: dark;
-  --bg: #0e1013;
-  --surface: #15181d;
-  --surface-raised: #191d23;
-  --card: #15181d;
-  --card-subtle: #191d23;
-  --muted-bg: #1e232c;
-  --text: #eceef1;
-  --text-secondary: #c2c8d0;
-  --muted: #8e97a4;
-  --dim: #727b88;
-  --border: #242932;
-  --border-strong: #363d49;
-  --accent: #73abff;
-  --accent-hover: #9ec5ff;
-  --code-bg: #14171c;
-  --code-text: #e4e7ec;
-  --p-anthropic: #e88b6d;
-  --p-google: #60a5fa;
-  --p-openai: #eceef1;
-  --p-deepseek: #738bff;
-  --p-other: #8e97a4;
+  --bg: #24273a;
+  --surface: #1e2030;
+  --surface-raised: #2b2f45;
+  --card: #1e2030;
+  --card-subtle: #2b2f45;
+  --muted-bg: #363a4f;
+  --text: #cad3f5;
+  --text-secondary: #b8c0e0;
+  --muted: #a5adcb;
+  --dim: #8087a2;
+  --border: #363a4f;
+  --border-strong: #494d64;
+  --accent: #8aadf4;
+  --accent-hover: #b7bdf8;
+  --code-bg: #1e2030;
+  --code-text: #cad3f5;
+  --p-anthropic: #f5a97f;
+  --p-google: #8aadf4;
+  --p-openai: #cad3f5;
+  --p-deepseek: #b7bdf8;
+  --p-other: #939ab7;
 `;
 
 const REPORT_STYLES = `/* OmkarSWE bench — Editorial Report Styles */
 
 :root {
   color-scheme: light;
-  --bg: #fcfcfd;
-  --surface: #f4f5f7;
+  --bg: #eff1f5;
+  --surface: #e6e9ef;
   --surface-raised: #ffffff;
   --card: #ffffff;
-  --card-subtle: #f4f5f7;
-  --muted-bg: #eef0f4;
-  --text: #111316;
-  --text-secondary: #374151;
-  --muted: #5f6b7a;
-  --dim: #717d8c;
-  --border: #e4e7ec;
-  --border-strong: #cbd2d9;
-  --accent: #1d4ed8;
-  --accent-hover: #1e3a8a;
-  --code-bg: #f3f4f6;
-  --code-text: #18181b;
-  --p-anthropic: #d97757;
-  --p-google: #4285f4;
-  --p-openai: #18181b;
-  --p-deepseek: #4d6bfe;
-  --p-other: #52525b;
+  --card-subtle: #e6e9ef;
+  --muted-bg: #dce0e8;
+  --text: #4c4f69;
+  --text-secondary: #5c5f77;
+  --muted: #6c6f85;
+  --dim: #8c8fa1;
+  --border: #dce0e8;
+  --border-strong: #bcc0cc;
+  --accent: #1e66f5;
+  --accent-hover: #7287fd;
+  --code-bg: #e6e9ef;
+  --code-text: #4c4f69;
+  --p-anthropic: #e67e4f;
+  --p-google: #4c86f0;
+  --p-openai: #4c4f69;
+  --p-deepseek: #7287fd;
+  --p-other: #7c7f93;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --frame: 74rem;
-  --measure: 64ch;
+  --frame: 64rem;
   --col-gap: clamp(2rem, 4vw, 3rem);
 }
 
@@ -192,8 +189,7 @@ pre {
 
 p code,
 li code,
-td code,
-.article-meta code {
+td code {
   font-size: 0.875em;
   background-color: var(--code-bg);
   color: var(--code-text);
@@ -264,25 +260,31 @@ main:focus {
   min-height: 2.75rem;
 }
 
-.site-brand {
+.home-btn {
   display: inline-flex;
   align-items: center;
-  min-height: 2.75rem;
-  font-size: 0.9375rem;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--text);
+  gap: 0.4rem;
+  min-height: 2.4rem;
+  padding: 0 0.7rem;
+  font-size: 0.84375rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background-color: transparent;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
   white-space: nowrap;
 }
 
-.site-brand:hover {
-  color: var(--accent);
+.home-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background-color: var(--surface);
 }
 
-.nav-sep {
-  color: var(--border-strong);
-  font-size: 0.875rem;
-  user-select: none;
+.home-btn svg {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex-shrink: 0;
 }
 
 .header-projects {
@@ -355,87 +357,10 @@ main:focus {
   flex-shrink: 0;
 }
 
-/* Article Layout & Sticky Rail */
+/* Article Layout */
 .article-shell {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 11.5rem;
-  gap: 2rem 3rem;
   padding-top: clamp(1.5rem, 3.2vw, 2.5rem);
   padding-bottom: clamp(2rem, 4vw, 3.25rem);
-  align-items: start;
-}
-
-.article-content {
-  min-width: 0;
-  order: 1;
-}
-
-.article-rail {
-  order: 2;
-  position: sticky;
-  top: 2rem;
-  padding-top: 0.4rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  text-align: right;
-}
-
-.rail-group-title {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--muted);
-  margin-bottom: 0.35rem;
-}
-
-.rail-list {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
-}
-
-.rail-list a {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0.28rem 0;
-  font-size: 0.875rem;
-  line-height: 1.35;
-  color: var(--text-secondary);
-}
-
-.rail-list a:hover,
-.rail-list a[aria-current="true"] {
-  color: var(--accent);
-}
-
-.rail-list a[aria-current="true"] {
-  font-weight: 600;
-}
-
-.rail-repos {
-  padding-top: 0.8rem;
-  border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.1rem;
-}
-
-.rail-repos a {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0.28rem 0;
-  font-size: 0.875rem;
-  line-height: 1.35;
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.rail-repos a:hover {
-  color: var(--accent);
 }
 
 .article-header {
@@ -456,18 +381,6 @@ main:focus {
   font-size: 1.0625rem;
   line-height: 1.6;
   color: var(--text-secondary);
-  max-width: var(--measure);
-}
-
-.article-meta {
-  margin-top: 0.85rem;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.35rem 1.25rem;
-  font-size: 0.875rem;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .article-body {
@@ -494,7 +407,6 @@ main:focus {
 .prose p,
 .prose li {
   color: var(--text-secondary);
-  max-width: var(--measure);
 }
 
 .prose ul {
@@ -514,19 +426,6 @@ main:focus {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 0.24em;
-}
-
-.notice-line {
-  padding: 0.75rem 0 0.75rem 0.95rem;
-  border-left: 2px solid var(--accent);
-  margin-bottom: 1.75rem;
-  font-size: 0.9375rem;
-  color: var(--text-secondary);
-  max-width: var(--measure);
-}
-
-.notice-line strong {
-  color: var(--text);
 }
 
 /* Editorial Directory Index */
@@ -568,7 +467,20 @@ main:focus {
 .page-entry-desc {
   color: var(--text-secondary);
   font-size: 0.9375rem;
-  max-width: 50ch;
+}
+
+.highlight-title {
+  font-size: 1.03125rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.highlight-meta {
+  font-size: 0.84375rem;
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Tables & Figures */
@@ -580,7 +492,6 @@ main:focus {
   margin-top: 0.55rem;
   font-size: 0.84375rem;
   color: var(--muted);
-  max-width: var(--measure);
 }
 
 .chart-frame {
@@ -606,13 +517,13 @@ main:focus {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.875rem;
+  font-size: 0.84375rem;
   font-variant-numeric: tabular-nums;
 }
 
 .data-table th,
 .data-table td {
-  padding: 0.6rem 0.8rem;
+  padding: 0.52rem 0.58rem;
   text-align: left;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
@@ -632,6 +543,26 @@ main:focus {
   color: var(--muted);
   background-color: var(--surface);
   white-space: nowrap;
+}
+
+.data-table[data-sortable] th {
+  cursor: pointer;
+  user-select: none;
+}
+
+.data-table[data-sortable] th:hover,
+.data-table[data-sortable] th[aria-sort] {
+  color: var(--text);
+}
+
+.data-table[data-sortable] th[aria-sort="ascending"]::after {
+  content: " ↑";
+  color: var(--accent);
+}
+
+.data-table[data-sortable] th[aria-sort="descending"]::after {
+  content: " ↓";
+  color: var(--accent);
 }
 
 .data-table td {
@@ -772,10 +703,6 @@ main:focus {
 }
 
 @media (max-width: 960px) {
-  .nav-sep {
-    display: none;
-  }
-
   .header-projects {
     order: 3;
     flex: 1 0 100%;
@@ -792,18 +719,11 @@ main:focus {
   }
 }
 
-@media (max-width: 1023px) {
-  .article-shell {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1.5rem;
-  }
-
-  .article-rail {
-    display: none;
-  }
-}
-
 @media (max-width: 720px) {
+  .chart-frame-wide svg {
+    min-width: 48rem;
+  }
+
   .page-index {
     grid-template-columns: minmax(0, 1fr);
     gap: 1.1rem;
@@ -829,7 +749,7 @@ const REPORT_SCRIPT = `(() => {
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
 
   const metaTag = document.querySelector('meta[name="theme-color"]');
-  const themeHex = { light: "#fcfcfd", dark: "#0e1013" };
+  const themeHex = { light: "#eff1f5", dark: "#24273a" };
   const labels = { system: "Auto", light: "Light", dark: "Dark" };
   const icons = { system: "#i-auto", light: "#i-sun", dark: "#i-moon" };
 
@@ -892,48 +812,8 @@ const REPORT_SCRIPT = `(() => {
       tabRect.left - navRect.left - (navRect.width - tabRect.width) / 2;
   }
 
-  const tocLinks = Array.from(document.querySelectorAll(".rail-toc a[href^='#']"));
-  if (tocLinks.length) {
-    const targets = tocLinks
-      .map((link) => {
-        const href = link.getAttribute("href");
-        const el = href ? document.getElementById(href.slice(1)) : null;
-        return el ? { link, el } : null;
-      })
-      .filter(Boolean);
-
-    if (targets.length) {
-      const setActive = (activeLink) => {
-        for (const { link } of targets) {
-          if (link === activeLink) {
-            link.setAttribute("aria-current", "true");
-          } else {
-            link.removeAttribute("aria-current");
-          }
-        }
-      };
-
-      const updateActive = () => {
-        const atBottom =
-          window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
-        if (atBottom) {
-          setActive(targets[targets.length - 1].link);
-          return;
-        }
-        const cutoff = Math.min(200, Math.round(window.innerHeight * 0.28));
-        let active = targets[0];
-        for (const t of targets) {
-          if (t.el.getBoundingClientRect().top <= cutoff) {
-            active = t;
-          }
-        }
-        setActive(active.link);
-      };
-
-      updateActive();
-      window.addEventListener("scroll", updateActive, { passive: true });
-      window.addEventListener("resize", updateActive, { passive: true });
-    }
+  for (const titleEl of document.querySelectorAll(".omkar-chart > title")) {
+    titleEl.remove();
   }
 
   const tip = document.getElementById("tooltip");
@@ -986,6 +866,45 @@ const REPORT_SCRIPT = `(() => {
     queryInput?.addEventListener("input", applyFilter);
     applyFilter();
   }
+
+  const sortValue = (cell) => {
+    const raw = (cell.textContent || "").trim();
+    if (!raw || raw === "—") return { num: NaN, str: "" };
+    const cleaned = raw.replace(/[$,%×s]/gu, "").replace(/pp$/u, "").trim();
+    const match = /^[+-]?\\d+(?:\\.\\d+)?/u.exec(cleaned);
+    return {
+      num: match ? Number(match[0]) : NaN,
+      str: raw.toLowerCase(),
+    };
+  };
+
+  for (const table of document.querySelectorAll("table[data-sortable]")) {
+    const tbody = table.tBodies[0];
+    const headers = Array.from(table.tHead?.rows[0]?.cells || []);
+    if (!tbody || !headers.length) continue;
+
+    headers.forEach((th, colIdx) => {
+      th.addEventListener("click", () => {
+        const current = th.getAttribute("aria-sort");
+        const nextDir = current === "descending" ? "ascending" : "descending";
+        for (const h of headers) h.removeAttribute("aria-sort");
+        th.setAttribute("aria-sort", nextDir);
+
+        const rows = Array.from(tbody.rows);
+        rows.sort((a, b) => {
+          const av = sortValue(a.cells[colIdx]);
+          const bv = sortValue(b.cells[colIdx]);
+          const bothNum = !Number.isNaN(av.num) && !Number.isNaN(bv.num);
+          const cmp = bothNum
+            ? av.num - bv.num
+            : av.str.localeCompare(bv.str);
+          return nextDir === "ascending" ? cmp : -cmp;
+        });
+
+        for (const row of rows) tbody.appendChild(row);
+      });
+    });
+  }
 })();
 `;
 
@@ -993,11 +912,12 @@ const renderDataTable = (
   ariaLabel: string,
   headersHtml: string,
   rowsHtml: string,
-  caption?: string
+  caption?: string,
+  sortable = false
 ): string => `
   <div class="figure-block">
     <div class="table-scroll" tabindex="0" role="region" aria-label="${esc(ariaLabel)}">
-      <table class="data-table">
+      <table class="data-table"${sortable ? " data-sortable" : ""}>
         <thead><tr>${headersHtml}</tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table>
@@ -1010,10 +930,14 @@ const renderChartFigure = (chart: GeneratedChart | undefined): string => {
     return "";
   }
 
+  const frameClass =
+    chart.id === "task-heatmap"
+      ? "chart-frame chart-frame-wide"
+      : "chart-frame";
+
   return `
   <div class="figure-block" data-chart-id="${esc(chart.id)}">
-    <div class="chart-frame">${chart.svg}</div>
-    <p class="figure-caption">${esc(chart.subtitle)}</p>
+    <div class="${frameClass}">${chart.svg}</div>
   </div>`;
 };
 
@@ -1045,9 +969,10 @@ const renderCombinedCoderTable = (
 
   return renderDataTable(
     "Combined Autonomous Coder Index leaderboard",
-    '<th class="num">#</th><th>Coder model</th><th class="num">ACI</th><th class="num">Solo Q</th><th class="num">Collab Q</th><th class="num">Pass@1</th><th class="num">Attempt cost</th><th class="num">$/resolved</th><th class="num">PAR-1 wall</th><th class="num">Active tok/s</th><th class="num">Diff ratio</th>',
+    '<th class="num">#</th><th>Coder</th><th class="num">ACI</th><th class="num">Solo</th><th class="num">Collab</th><th class="num">Pass@1</th><th class="num">Cost</th><th class="num">$/pass</th><th class="num">Wall</th><th class="num">Tok/s</th><th class="num">Diff</th>',
     body,
-    "Task-proportional Autonomous Coder Index combining standalone coding (Solo Q) and pair collaboration (CoderCollabQ)."
+    "Task-proportional Autonomous Coder Index combining standalone coding (Solo Q) and pair collaboration (CoderCollabQ). Click any column header to sort.",
+    true
   );
 };
 
@@ -1073,7 +998,7 @@ const renderRoleTable = (
           ? `<td class="num">${row.defectRecall === null ? "—" : pct(row.defectRecall)}</td>
              <td class="num">${row.findingPrecision === null ? "—" : pct(row.findingPrecision)}</td>
              <td class="num">${row.falsePositiveP0P2} / ${row.nitpickP3}</td>`
-          : `<td class="num">${num(row.ci95HalfWidth, 1, " ±")}</td>
+          : `<td class="num">${row.ci95HalfWidth === null ? "—" : `±${row.ci95HalfWidth.toFixed(1)}`}</td>
              <td class="num">${num(row.medianDiffRatio, 2, "×")}</td>`
       }
       <td class="num">${usd(row.meanAttemptCostUsd, 3)}</td>
@@ -1089,10 +1014,12 @@ const renderRoleTable = (
     ariaLabel,
     `<th class="num">#</th><th>Model</th><th class="num">${isReviewer ? "Q_rev" : "Q"}</th><th class="num">Pass@1</th>${
       isReviewer
-        ? '<th class="num">Micro-recall</th><th class="num">Precision</th><th class="num">FP / P3</th>'
-        : '<th class="num">95% CI</th><th class="num">Diff ratio</th>'
-    }<th class="num">Cost / task</th><th class="num">PAR-1 wall</th><th class="num">Cold TTFT</th><th class="num">Active tok/s</th><th class="num">Reasoning %</th>`,
-    body
+        ? '<th class="num">Recall</th><th class="num">Precision</th><th class="num">FP / P3</th>'
+        : '<th class="num">95% CI</th><th class="num">Diff</th>'
+    }<th class="num">Cost</th><th class="num">Wall</th><th class="num">Cold TTFT</th><th class="num">Tok/s</th><th class="num">Reasoning</th>`,
+    body,
+    undefined,
+    true
   );
 };
 
@@ -1127,9 +1054,10 @@ const renderPairMatrixTable = (summary: BenchmarkSummary): string => {
 
   return renderDataTable(
     "Pair collaboration summary by coder and reviewer",
-    '<th class="num">#</th><th>Coder → Reviewer</th><th class="num">Pair Q</th><th class="num">CoderCollabQ</th><th class="num">Synergy Δ</th><th class="num">Pass@1</th><th class="num">Partner faults</th><th class="num">Cost / task</th><th class="num">PAR-1 wall</th>',
+    '<th class="num">#</th><th>Coder → Reviewer</th><th class="num">Pair Q</th><th class="num">Collab Q</th><th class="num">Synergy Δ</th><th class="num">Pass@1</th><th class="num">Partner faults</th><th class="num">Cost</th><th class="num">Wall</th>',
     body,
-    "Pair System Q measures end-to-end delivery. CoderCollabQ excludes unstimulated partner-fault cells where the reviewer missed a required defect."
+    "Pair Q measures end-to-end delivery. CoderCollabQ isolates the coder's response by excluding runs where the partner reviewer missed the bug.",
+    true
   );
 };
 
@@ -1137,8 +1065,7 @@ const renderHighlightsTable = (summary: BenchmarkSummary): string => {
   const rows: {
     readonly category: string;
     readonly model: string;
-    readonly score: string;
-    readonly outcome: string;
+    readonly reason: string;
     readonly costSpeed: string;
   }[] = [];
 
@@ -1153,8 +1080,7 @@ const renderHighlightsTable = (summary: BenchmarkSummary): string => {
       rows.push({
         category: "Overall coder",
         model: displayModelLabel(topCoder.model),
-        score: `ACI ${topCoder.aci.toFixed(1)}`,
-        outcome: `${topCoder.resolvedCount}/${topCoder.evaluatedTrials} (${pct(topCoder.passAt1, 0)})`,
+        reason: `Highest combined solo and pair score (${topCoder.aci.toFixed(1)}/100), passing ${topCoder.resolvedCount}/${topCoder.evaluatedTrials} (${pct(topCoder.passAt1, 0)})`,
         costSpeed: `${usd(topCoder.meanAttemptCostUsd, 3)}/task · ${formatWallCompact(topCoder.par1WallS)}`,
       });
     }
@@ -1172,8 +1098,7 @@ const renderHighlightsTable = (summary: BenchmarkSummary): string => {
       rows.push({
         category: "Value coder",
         model: displayModelLabel(bestValue.row.model),
-        score: `ACI ${bestValue.row.aci.toFixed(1)}`,
-        outcome: `${bestValue.row.resolvedCount}/${bestValue.row.evaluatedTrials} (${pct(bestValue.row.passAt1, 0)})`,
+        reason: `Lowest-cost coder on the quality frontier (${bestValue.row.aci.toFixed(1)}/100), passing ${bestValue.row.resolvedCount}/${bestValue.row.evaluatedTrials} (${pct(bestValue.row.passAt1, 0)})`,
         costSpeed: `${usd(bestValue.row.meanAttemptCostUsd, 3)}/task · ${formatWallCompact(bestValue.row.par1WallS)}`,
       });
     }
@@ -1193,10 +1118,9 @@ const renderHighlightsTable = (summary: BenchmarkSummary): string => {
       fastest.row.model !== bestValue?.row.model
     ) {
       rows.push({
-        category: "Fastest Pareto coder",
+        category: "Fastest coder",
         model: displayModelLabel(fastest.row.model),
-        score: `ACI ${fastest.row.aci.toFixed(1)}`,
-        outcome: `${fastest.row.resolvedCount}/${fastest.row.evaluatedTrials} (${pct(fastest.row.passAt1, 0)})`,
+        reason: `Fastest coder on the quality frontier (${fastest.row.aci.toFixed(1)}/100), passing ${fastest.row.resolvedCount}/${fastest.row.evaluatedTrials} (${pct(fastest.row.passAt1, 0)})`,
         costSpeed: `${usd(fastest.row.meanAttemptCostUsd, 3)}/task · ${formatWallCompact(fastest.row.par1WallS)}`,
       });
     }
@@ -1207,8 +1131,7 @@ const renderHighlightsTable = (summary: BenchmarkSummary): string => {
       rows.push({
         category: "Standalone coder",
         model: displayModelLabel(topSolo.model),
-        score: `Q ${topSolo.quality.toFixed(1)}`,
-        outcome: `${topSolo.resolvedCount}/${topSolo.evaluatedTrials} (${pct(topSolo.passAt1, 0)})`,
+        reason: `Highest standalone coding score (${topSolo.quality.toFixed(1)}/100), passing ${topSolo.resolvedCount}/${topSolo.evaluatedTrials} (${pct(topSolo.passAt1, 0)})`,
         costSpeed: `${usd(topSolo.meanAttemptCostUsd, 3)}/task · ${formatWallCompact(topSolo.par1WallS)}`,
       });
     }
@@ -1222,11 +1145,10 @@ const renderHighlightsTable = (summary: BenchmarkSummary): string => {
     rows.push({
       category: "Code reviewer",
       model: displayModelLabel(topReviewer.model),
-      score: `Q_rev ${topReviewer.quality.toFixed(1)}`,
-      outcome:
+      reason:
         topReviewer.defectRecall === null
-          ? `${topReviewer.resolvedCount}/${topReviewer.evaluatedTrials} pass`
-          : `${pct(topReviewer.defectRecall, 0)} recall · ${topReviewer.falsePositiveP0P2} FP`,
+          ? `Highest review score (${topReviewer.quality.toFixed(1)}/100), passing ${topReviewer.resolvedCount}/${topReviewer.evaluatedTrials}`
+          : `Highest review score (${topReviewer.quality.toFixed(1)}/100): caught ${pct(topReviewer.defectRecall, 0)} of bugs with ${topReviewer.falsePositiveP0P2} false alarms`,
       costSpeed: `${usd(topReviewer.meanAttemptCostUsd, 3)}/task · ${formatWallCompact(topReviewer.par1WallS)}`,
     });
   }
@@ -1237,8 +1159,7 @@ const renderHighlightsTable = (summary: BenchmarkSummary): string => {
     rows.push({
       category: "Pair workflow",
       model: displayModelLabel(topPair.label),
-      score: `Pair Q ${topPair.quality.toFixed(1)}`,
-      outcome: `${topPair.resolvedCount}/${topPair.evaluatedTrials} (${pct(topPair.passAt1, 0)})`,
+      reason: `Best coder-reviewer handoff (${topPair.quality.toFixed(1)}/100), passing ${topPair.resolvedCount}/${topPair.evaluatedTrials} (${pct(topPair.passAt1, 0)})`,
       costSpeed: `${usd(topPair.meanAttemptCostUsd, 3)}/task · ${formatWallCompact(topPair.par1WallS)}`,
     });
   }
@@ -1247,24 +1168,18 @@ const renderHighlightsTable = (summary: BenchmarkSummary): string => {
     return "";
   }
 
-  const body = rows
+  const itemsHtml = rows
     .map(
       (row) => `
-    <tr>
-      <td>${esc(row.category)}</td>
-      <td><strong>${esc(row.model)}</strong></td>
-      <td class="num"><strong>${esc(row.score)}</strong></td>
-      <td class="num">${esc(row.outcome)}</td>
-      <td class="num">${esc(row.costSpeed)}</td>
-    </tr>`
+    <li class="page-entry">
+      <h3 class="highlight-title">${esc(row.model)}</h3>
+      <p class="highlight-meta">${esc(row.category)} · ${esc(row.costSpeed)}</p>
+      <p class="page-entry-desc">${esc(row.reason)}.</p>
+    </li>`
     )
     .join("");
 
-  return renderDataTable(
-    "Summary highlights across benchmark stages",
-    '<th>Category</th><th>Model</th><th class="num">Score</th><th class="num">Pass@1 / Recall</th><th class="num">Cost · PAR-1</th>',
-    body
-  );
+  return `<ul class="page-index">${itemsHtml}</ul>`;
 };
 
 const renderDiagnosticsLedger = (summary: BenchmarkSummary): string => {
@@ -1433,10 +1348,8 @@ interface PageShellParams {
   readonly description: string;
   readonly heading: string;
   readonly lead: string;
-  readonly metaItems: readonly string[];
   readonly activeKey: PageKey;
   readonly navItems: readonly NavItem[];
-  readonly tocItems: readonly TocItem[];
   readonly subpageDepth: number;
   readonly bodyHtml: string;
 }
@@ -1445,6 +1358,7 @@ const renderPageShell = (params: PageShellParams): string => {
   const rootPrefix = "../".repeat(params.subpageDepth);
 
   const navHtml = params.navItems
+    .filter((item) => item.key !== "overview")
     .map((item) => {
       const href = `${rootPrefix}${item.relPath}`;
 
@@ -1455,21 +1369,6 @@ const renderPageShell = (params: PageShellParams): string => {
     })
     .join("");
 
-  const tocHtml =
-    params.tocItems.length > 0
-      ? `<aside class="article-rail" aria-label="On this page">
-          <div class="rail-toc">
-            <p class="rail-group-title">On this page</p>
-            <ul class="rail-list">
-              ${params.tocItems.map((item) => `<li><a href="#${esc(item.id)}">${esc(item.label)}</a></li>`).join("")}
-            </ul>
-          </div>
-          <div class="rail-repos">
-            <a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-          </div>
-        </aside>`
-      : "";
-
   const footerLinks = [
     ...params.navItems.map(
       (item) =>
@@ -1478,6 +1377,9 @@ const renderPageShell = (params: PageShellParams): string => {
     `<a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">GitHub</a>`,
   ].join("");
 
+  const pagePath =
+    params.activeKey === "overview" ? "" : `${params.activeKey}/`;
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1485,7 +1387,17 @@ const renderPageShell = (params: PageShellParams): string => {
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>${esc(params.title)}</title>
   <meta name="description" content="${esc(params.description)}">
-  <meta name="theme-color" content="#fcfcfd">
+  <meta name="theme-color" content="#eff1f5">
+  <meta property="og:title" content="${esc(params.title)}">
+  <meta property="og:description" content="${esc(params.description)}">
+  <meta property="og:type" content="${params.subpageDepth === 0 ? "website" : "article"}">
+  <meta property="og:url" content="https://gotenksin.github.io/omkar-swe-bench/${esc(pagePath)}">
+  <meta property="og:image" content="https://gotenksin.github.io/omkar-swe-bench/og-image.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="OmkarSWE bench — Deterministic AI Coding &amp; Review Benchmark">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/jpeg" href="${esc(`${rootPrefix}favicon.jpg`)}">
   ${THEME_INIT_SCRIPT}
   <link rel="stylesheet" href="${esc(`${rootPrefix}styles.css`)}">
   <script src="${esc(`${rootPrefix}app.js`)}" defer></script>
@@ -1495,8 +1407,10 @@ const renderPageShell = (params: PageShellParams): string => {
   ${ICON_SPRITE}
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="site-brand" href="${esc(`${rootPrefix}index.html`)}">OmkarSWE bench</a>
-      <span class="nav-sep" aria-hidden="true">/</span>
+      <a class="home-btn" href="${esc(`${rootPrefix}index.html`)}">
+        <svg aria-hidden="true"><use href="#i-home" /></svg>
+        <span>Home</span>
+      </a>
       <nav class="header-projects" aria-label="Report sections">
         ${navHtml}
       </nav>
@@ -1510,17 +1424,13 @@ const renderPageShell = (params: PageShellParams): string => {
   </header>
   <main id="main" tabindex="-1">
     <div class="wrap article-shell">
-      <div class="article-content">
-        <header class="article-header">
-          <h1 class="article-title">${esc(params.heading)}</h1>
-          <p class="article-lead">${esc(params.lead)}</p>
-          ${params.metaItems.length > 0 ? `<div class="article-meta">${params.metaItems.map((item) => `<span>${item}</span>`).join("")}</div>` : ""}
-        </header>
-        <article class="article-body">
-          ${params.bodyHtml}
-        </article>
-      </div>
-      ${tocHtml}
+      <header class="article-header">
+        <h1 class="article-title">${esc(params.heading)}</h1>
+        <p class="article-lead">${esc(params.lead)}</p>
+      </header>
+      <article class="article-body">
+        ${params.bodyHtml}
+      </article>
     </div>
   </main>
   <footer class="site-footer">
@@ -1538,8 +1448,6 @@ interface RenderContext {
   readonly summary: BenchmarkSummary;
   readonly byId: ReadonlyMap<string, GeneratedChart>;
   readonly navItems: readonly NavItem[];
-  readonly sharedMeta: readonly string[];
-  readonly coverageNoticeHtml: string;
 }
 
 const buildNavItems = (flags: {
@@ -1601,7 +1509,7 @@ const renderOverviewPage = (
     directoryEntries.push(`
       <li class="page-entry">
         <h3 class="page-entry-title"><a href="coders/index.html">Coders</a></h3>
-        <p class="page-entry-desc">Combined ACI rankings, standalone Phase 1 leaderboards, cost and speed Pareto frontiers, and diff discipline.</p>
+        <p class="page-entry-desc">Combined coding rankings, standalone implementation results, cost and speed tradeoffs, and diff discipline.</p>
       </li>`);
   }
 
@@ -1609,7 +1517,7 @@ const renderOverviewPage = (
     directoryEntries.push(`
       <li class="page-entry">
         <h3 class="page-entry-title"><a href="reviewers/index.html">Code reviewers</a></h3>
-        <p class="page-entry-desc">Phase 2 Q_rev rankings, defect micro-recall, finding precision, false-alarm counts, and calibration quadrant.</p>
+        <p class="page-entry-desc">Code review scores, bug recall, finding precision, false-alarm counts, and calibration tradeoffs.</p>
       </li>`);
   }
 
@@ -1617,14 +1525,14 @@ const renderOverviewPage = (
     directoryEntries.push(`
       <li class="page-entry">
         <h3 class="page-entry-title"><a href="pairs/index.html">Coder–reviewer pairs</a></h3>
-        <p class="page-entry-desc">Phase 3 synergy matrix, Pair System Q, CoderCollabQ excluding partner faults, and full pairing telemetry.</p>
+        <p class="page-entry-desc">Coder-reviewer pairing matrix, end-to-end delivery scores, and handoff telemetry.</p>
       </li>`);
   }
 
   directoryEntries.push(`
     <li class="page-entry">
       <h3 class="page-entry-title"><a href="diagnostics/index.html">Diagnostics</a></h3>
-      <p class="page-entry-desc">Failure taxonomy, task-by-model outcome heatmap, and a filterable per-trial ledger.</p>
+      <p class="page-entry-desc">Outcome breakdown, task-by-model pass matrix, and a searchable per-trial log.</p>
     </li>`);
 
   if (flags.hasAblations) {
@@ -1637,17 +1545,7 @@ const renderOverviewPage = (
 
   const highlightsHtml = renderHighlightsTable(ctx.summary);
 
-  const overviewToc: TocItem[] = [
-    ...(highlightsHtml.length > 0
-      ? [{ id: "highlights", label: "Highlights" }]
-      : []),
-    { id: "explore", label: "Report sections" },
-    { id: "design", label: "Benchmark design" },
-    { id: "methodology", label: "Scoring methodology" },
-  ];
-
   const overviewBody = `
-    ${ctx.coverageNoticeHtml}
     ${
       highlightsHtml.length > 0
         ? `<section class="report-section" id="highlights">
@@ -1666,15 +1564,14 @@ const renderOverviewPage = (
     <section class="report-section" id="design">
       <h2 class="section-heading">Benchmark design</h2>
       <div class="prose">
-        <p>OmkarSWE bench evaluates coding agents without an LLM judge. Each trial runs inside an isolated Linux namespace, and post-trial behavioral probes execute offline under <code>bwrap --unshare-net</code>.</p>
-        <p>Deterministic graders combine TypeScript AST checks via <code>oxc-parser</code>, Python <code>ast</code> checks, Git history and SSH commit-signing checks, and <code>opencode-commit-guard</code> workflow verification.</p>
+        <p>OmkarSWE bench grades coding agents deterministically without an LLM judge. Each run executes inside an isolated Linux sandbox, and post-run checks verify test suites, static-analysis rules, and Git history offline.</p>
       </div>
       ${renderDataTable(
         "Benchmark suite stages and task counts",
         '<th>Stage</th><th class="num">Tasks</th><th>Primary focus</th>',
-        `<tr><td><strong>Coder</strong></td><td class="num">18</td><td>Scoped edits, behavioral correctness, performance, AST hygiene, test rigor, and Git workflow</td></tr>
-         <tr><td><strong>Code reviewer</strong></td><td class="num">19</td><td>Defect recall, architectural critique, scope calibration, and restraint on clean diffs</td></tr>
-         <tr><td><strong>Pair</strong></td><td class="num">7</td><td>Review handoff, substantiated <code>HEAD</code> amendments, false-alarm pushback, and non-<code>HEAD</code> preservation</td></tr>
+        `<tr><td><strong>Coder</strong></td><td class="num">18</td><td>Scoped edits, correctness, runtime performance, code cleanliness, test rigor, and Git workflow</td></tr>
+         <tr><td><strong>Code reviewer</strong></td><td class="num">19</td><td>Bug recall, architectural critique, scope calibration, and restraint on clean diffs</td></tr>
+         <tr><td><strong>Pair</strong></td><td class="num">7</td><td>Review handoff, fixing verified issues, pushing back on false alarms, and preserving prior commits</td></tr>
          <tr><td><strong>Total</strong></td><td class="num"><strong>44</strong></td><td>Full coding, review, and collaboration suite</td></tr>`
       )}
     </section>
@@ -1682,11 +1579,11 @@ const renderOverviewPage = (
       <h2 class="section-heading">Scoring methodology</h2>
       <div class="prose">
         <ul>
-          <li><strong>Resolved (<code>Pass@1</code> / <code>Pass@k</code> / <code>Pass^k</code>):</strong> Requires every outcome check and verification hygiene check to pass. Self-healed in-session tool errors do not flip <code>Resolved</code> to false.</li>
-          <li><strong>Banded Quality Score (<code>Q</code>, 0–100):</strong> Timeouts score <code>0</code>, broken deliverables score <code>[0, 15]</code>, hygiene-nudge deliverables score <code>[30, 60]</code>, and resolved deliverables score <code>[75, 100]</code> minus tool friction and production-LOC-normalized craft penalties.</li>
-          <li><strong>Code Reviewer <code>Q_rev</code>:</strong> Empty or malformed reviews and missed bounce checks score <code>0</code>. Seeded defect tasks use severity-weighted precision and recall decay alongside micro-recall and finding precision.</li>
-          <li><strong>Task-Proportional <code>ACI</code> &amp; <code>CoderCollabQ</code>:</strong> Combines standalone coding (<code>Q</code>) and pair collaboration (<code>CoderCollabQ</code>) with equal weight per task, excluding unstimulated partner-fault cells where the paired reviewer missed a planted bug.</li>
-          <li><strong>Cost &amp; <code>PAR-1</code> Pareto axes:</strong> Mean attempt cost per task (excluding transient API retries) and <code>PAR-1</code> timeout-penalized wall time stay on separate axes so speed and spend never distort quality rankings.</li>
+          <li><strong>Pass rate (<code>Pass@1</code>):</strong> Share of tasks where all required tests and verification checks pass on the first attempt.</li>
+          <li><strong>Quality score (<code>0–100</code>):</strong> Scores working, clean solutions between <code>75</code> and <code>100</code>, deducts points for extra tool friction or bloated diffs, gives partial credit (<code>30–60</code>) when tests pass with cleanup issues, and scores failures between <code>0</code> and <code>15</code>.</li>
+          <li><strong>Code reviewer score (<code>Q_rev</code>):</strong> Rewards catching planted bugs weighted by severity while penalizing false alarms, missed refusals, and empty reviews.</li>
+          <li><strong>Combined coder index (<code>ACI</code>):</strong> Blends standalone coding and pair-collaboration scores equally per task, excluding pair runs where the partner reviewer never spotted the bug.</li>
+          <li><strong>Cost &amp; speed:</strong> Mean API cost per attempt and timeout-penalized wall time (<code>PAR-1</code>), kept on separate axes from quality so speed and spend stay transparent.</li>
         </ul>
       </div>
     </section>
@@ -1698,10 +1595,8 @@ const renderOverviewPage = (
       "Deterministic benchmark measuring how reliably AI coding agents write code, review pull requests without false alarms, and collaborate across handoffs.",
     heading: "OmkarSWE bench",
     lead: "Deterministic benchmark measuring how reliably AI coding agents write scoped changes, review code without inventing false alarms, and collaborate across coder-reviewer handoffs.",
-    metaItems: ctx.sharedMeta,
     activeKey: "overview",
     navItems: ctx.navItems,
-    tocItems: overviewToc,
     subpageDepth: 0,
     bodyHtml: overviewBody,
   });
@@ -1713,21 +1608,7 @@ const renderCodersPage = (ctx: RenderContext): string => {
   const hasPareto =
     byId.has("coder-cost-pareto") || byId.has("coder-speed-pareto");
 
-  const coderToc: TocItem[] = [
-    ...(summary.combinedCoderRows.length > 0
-      ? [{ id: "combined-aci", label: "Combined ACI" }]
-      : []),
-    ...(hasPareto ? [{ id: "pareto", label: "Pareto frontiers" }] : []),
-    ...(byId.has("overhead-and-diff")
-      ? [{ id: "discipline", label: "Throughput & diff" }]
-      : []),
-    ...(summary.coderRows.length > 0
-      ? [{ id: "solo-leaderboard", label: "Phase 1 Solo Q" }]
-      : []),
-  ];
-
   const codersBody = `
-    ${ctx.coverageNoticeHtml}
     ${
       summary.combinedCoderRows.length > 0
         ? `<section class="report-section" id="combined-aci">
@@ -1759,11 +1640,11 @@ const renderCodersPage = (ctx: RenderContext): string => {
     ${
       summary.coderRows.length > 0
         ? `<section class="report-section" id="solo-leaderboard">
-            <h2 class="section-heading">Phase 1 standalone coder leaderboard</h2>
+            <h2 class="section-heading">Standalone coder leaderboard</h2>
             <div class="prose">
-              <p>Standalone coding tasks test scoped implementation, behavioral correctness, performance scaling, AST hygiene, and Git workflow discipline.</p>
+              <p>Standalone coding tasks test scoped implementation, correctness, runtime scaling, code cleanliness, and Git workflow discipline.</p>
             </div>
-            ${renderRoleTable(summary.coderRows, false, "Phase 1 standalone coder leaderboard")}
+            ${renderRoleTable(summary.coderRows, false, "Standalone coder leaderboard")}
           </section>`
         : ""
     }
@@ -1772,13 +1653,11 @@ const renderCodersPage = (ctx: RenderContext): string => {
   return renderPageShell({
     title: "Coders · OmkarSWE bench",
     description:
-      "Combined ACI rankings, Phase 1 standalone coder Q leaderboard, Pareto frontiers, and diff discipline.",
+      "Combined coding rankings, standalone coder leaderboard, cost and speed frontiers, and diff discipline.",
     heading: "Coders",
     lead: "Autonomous coding performance across standalone implementation tasks and coder-reviewer collaboration.",
-    metaItems: ctx.sharedMeta,
     activeKey: "coders",
     navItems: ctx.navItems,
-    tocItems: coderToc,
     subpageDepth: 1,
     bodyHtml: codersBody,
   });
@@ -1787,24 +1666,13 @@ const renderCodersPage = (ctx: RenderContext): string => {
 const renderReviewersPage = (ctx: RenderContext): string => {
   const { summary, byId } = ctx;
 
-  const reviewerToc: TocItem[] = [
-    { id: "reviewer-leaderboard", label: "Phase 2 Q_rev" },
-    ...(byId.has("reviewer-calibration")
-      ? [{ id: "calibration", label: "Calibration quadrant" }]
-      : []),
-    ...(byId.has("reviewer-cost-pareto")
-      ? [{ id: "reviewer-cost", label: "Cost Pareto" }]
-      : []),
-  ];
-
   const reviewersBody = `
-    ${ctx.coverageNoticeHtml}
     <section class="report-section" id="reviewer-leaderboard">
-      <h2 class="section-heading">Phase 2 code reviewer leaderboard</h2>
+      <h2 class="section-heading">Code reviewer leaderboard</h2>
       <div class="prose">
-        <p>Reviewers inspect read-only repositories containing real multi-commit regressions, out-of-scope requests, or clean idiomatic diffs. High <code>Q_rev</code> requires catching real defects without raising false alarms.</p>
+        <p>Reviewers inspect read-only repositories containing multi-commit bugs, out-of-scope requests, or clean code. A high score requires catching real defects without raising false alarms.</p>
       </div>
-      ${renderRoleTable(summary.reviewerRows, true, "Phase 2 code reviewer leaderboard")}
+      ${renderRoleTable(summary.reviewerRows, true, "Code reviewer leaderboard")}
     </section>
     ${
       byId.has("reviewer-calibration")
@@ -1827,13 +1695,11 @@ const renderReviewersPage = (ctx: RenderContext): string => {
   return renderPageShell({
     title: "Code reviewers · OmkarSWE bench",
     description:
-      "Phase 2 code reviewer Q_rev rankings, defect micro-recall, precision, false alarms, and calibration charts.",
+      "Code reviewer rankings, bug recall, precision, false alarms, and calibration charts.",
     heading: "Code reviewers",
     lead: "Read-only code review quality, defect recall, and restraint on clean diffs.",
-    metaItems: ctx.sharedMeta,
     activeKey: "reviewers",
     navItems: ctx.navItems,
-    tocItems: reviewerToc,
     subpageDepth: 1,
     bodyHtml: reviewersBody,
   });
@@ -1842,24 +1708,13 @@ const renderReviewersPage = (ctx: RenderContext): string => {
 const renderPairsPage = (ctx: RenderContext): string => {
   const { summary, byId } = ctx;
 
-  const pairsToc: TocItem[] = [
-    ...(byId.has("pair-synergy-matrix")
-      ? [{ id: "synergy-matrix", label: "Synergy matrix" }]
-      : []),
-    ...(summary.pairMatrix.length > 0
-      ? [{ id: "pair-summary", label: "Pair Q & Collab Q" }]
-      : []),
-    { id: "pair-telemetry", label: "Full telemetry" },
-  ];
-
   const pairsBody = `
-    ${ctx.coverageNoticeHtml}
     ${
       byId.has("pair-synergy-matrix")
         ? `<section class="report-section" id="synergy-matrix">
-            <h2 class="section-heading">Phase 3 coder × reviewer synergy matrix</h2>
+            <h2 class="section-heading">Coder × reviewer synergy matrix</h2>
             <div class="prose">
-              <p>Pair tasks evaluate review handoffs, substantiated <code>HEAD</code> amendments, pushback against false nitpicks, and preservation of earlier commits.</p>
+              <p>Pair tasks evaluate review handoffs, fixing verified defects, rejecting false alarms, and preserving prior commits.</p>
             </div>
             ${renderChartFigure(byId.get("pair-synergy-matrix"))}
           </section>`
@@ -1875,20 +1730,18 @@ const renderPairsPage = (ctx: RenderContext): string => {
     }
     <section class="report-section" id="pair-telemetry">
       <h2 class="section-heading">Full pair telemetry</h2>
-      ${renderRoleTable(summary.pairRows, false, "Full Phase 3 pair telemetry")}
+      ${renderRoleTable(summary.pairRows, false, "Full pair telemetry")}
     </section>
   `;
 
   return renderPageShell({
     title: "Coder–reviewer pairs · OmkarSWE bench",
     description:
-      "Phase 3 coder-reviewer synergy matrix, Pair System Q, CoderCollabQ, and collaboration telemetry.",
+      "Coder-reviewer synergy matrix, Pair Q, CoderCollabQ, and collaboration telemetry.",
     heading: "Coder–reviewer pairs",
     lead: "End-to-end delivery and collaboration quality across coder-reviewer handoffs.",
-    metaItems: ctx.sharedMeta,
     activeKey: "pairs",
     navItems: ctx.navItems,
-    tocItems: pairsToc,
     subpageDepth: 1,
     bodyHtml: pairsBody,
   });
@@ -1897,24 +1750,20 @@ const renderPairsPage = (ctx: RenderContext): string => {
 const renderDiagnosticsPage = (ctx: RenderContext): string => {
   const { summary, byId } = ctx;
 
-  const diagToc: TocItem[] = [
-    ...(byId.has("failure-taxonomy")
-      ? [{ id: "taxonomy", label: "Failure taxonomy" }]
-      : []),
-    ...(byId.has("task-heatmap")
-      ? [{ id: "heatmap", label: "Outcome heatmap" }]
-      : []),
-    { id: "ledger", label: "Per-trial ledger" },
-  ];
-
   const diagBody = `
-    ${ctx.coverageNoticeHtml}
     ${
       byId.has("failure-taxonomy")
         ? `<section class="report-section" id="taxonomy">
             <h2 class="section-heading">Failure taxonomy</h2>
             <div class="prose">
-              <p>Classifies every trial from clean first-shot passes to self-healed friction, hygiene nudges, broken deliverables, and timeouts.</p>
+              <p>Each bar splits a model's trials across outcome tiers; numbers inside segments show trial counts out of that model's total tasks, and the score on the right shows overall quality (<code>ACI</code> for coders, <code>Q_rev</code> for reviewers).</p>
+              <ul>
+                <li><strong>Clean pass:</strong> All functional tests and verification checks passed with no friction or leftover issues.</li>
+                <li><strong>Self-healed:</strong> Passed all checks after resolving minor in-session tool or test errors on its own.</li>
+                <li><strong>Hygiene nudge:</strong> Functional tests passed, but leftover clutter, formatting, or verification checks failed.</li>
+                <li><strong>Broken / refusal:</strong> Failed required functional checks or refused an in-scope task.</li>
+                <li><strong>Timeout / crash:</strong> Exceeded the time limit or stopped with an unexpected error.</li>
+              </ul>
             </div>
             ${renderChartFigure(byId.get("failure-taxonomy"))}
           </section>`
@@ -1931,7 +1780,7 @@ const renderDiagnosticsPage = (ctx: RenderContext): string => {
     <section class="report-section" id="ledger">
       <h2 class="section-heading">Per-trial ledger</h2>
       <div class="prose">
-        <p>Filter individual trial results by benchmark role, outcome tier, task ID, model name, or failed check.</p>
+        <p>Filter individual trial results by role, outcome tier, task, model, or failed check.</p>
       </div>
       ${renderDiagnosticsLedger(summary)}
     </section>
@@ -1943,10 +1792,8 @@ const renderDiagnosticsPage = (ctx: RenderContext): string => {
       "Failure taxonomy, task-by-model outcome heatmap, and filterable per-trial benchmark ledger.",
     heading: "Diagnostics",
     lead: "Failure breakdowns, task-level outcome matrices, and individual trial records.",
-    metaItems: ctx.sharedMeta,
     activeKey: "diagnostics",
     navItems: ctx.navItems,
-    tocItems: diagToc,
     subpageDepth: 1,
     bodyHtml: diagBody,
   });
@@ -1955,28 +1802,18 @@ const renderDiagnosticsPage = (ctx: RenderContext): string => {
 const renderAblationsPage = (
   ctx: RenderContext,
   ablation: AblationScorecard
-): string => {
-  const ablationToc: TocItem[] = [
-    { id: "comparison", label: "Scorecard" },
-    ...(ablation.arms.some((arm) => arm.neverOpenedDocs.length > 0)
-      ? [{ id: "unopened-docs", label: "Unopened docs" }]
-      : []),
-  ];
-
-  return renderPageShell({
+): string =>
+  renderPageShell({
     title: "Prompt ablations · OmkarSWE bench",
     description:
       "Matched prompt ablation scorecard with cluster-bootstrap ΔQ, exact McNemar tests, and Holm-Bonferroni correction.",
     heading: "Prompt ablations",
     lead: "Paired comparison of custom agent prompts against the baseline condition.",
-    metaItems: ctx.sharedMeta,
     activeKey: "ablations",
     navItems: ctx.navItems,
-    tocItems: ablationToc,
     subpageDepth: 1,
     bodyHtml: renderAblationContent(ablation),
   });
-};
 
 export const REPORT_OPTIONAL_PAGES = [
   "coders/index.html",
@@ -2000,25 +1837,10 @@ export const renderReportPages = (
     hasAblations: ablation !== null,
   };
 
-  const passPct = pct(
-    summary.evaluatedTrials === 0
-      ? 0
-      : summary.totalResolved / summary.evaluatedTrials
-  );
-
   const ctx: RenderContext = {
     summary,
     byId: new Map(charts.map((chart) => [chart.id, chart])),
     navItems: buildNavItems(flags),
-    sharedMeta: [
-      `${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated trials`,
-      `${summary.totalResolved}/${summary.evaluatedTrials} Pass@1 (${passPct})`,
-      `${usd(summary.totalAttemptCostUsd)} attempt spend`,
-    ],
-    coverageNoticeHtml:
-      summary.infraErrorCount > 0
-        ? `<p class="notice-line"><strong>Coverage notice:</strong> Excluded ${summary.infraErrorCount} <code>infra_error</code> trial(s) (${summary.graderErrorCount} <code>grader_error</code>) from capability means (${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated).</p>`
-        : "",
   };
 
   const pages = new Map<string, string>([

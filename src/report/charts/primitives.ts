@@ -13,7 +13,6 @@ export interface GeneratedChart {
 export interface ScatterItem {
   readonly id: string;
   readonly label: string;
-  readonly keyMetric: string;
   readonly provider: string;
   readonly x: number;
   readonly y: number;
@@ -27,8 +26,8 @@ const FONT_MONO =
   "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 
 export const REPORT_THEME_CSS_VARS = {
-  light: `--c-bg:#fcfcfd;--c-card:#ffffff;--c-muted-bg:#f4f5f7;--c-border:#e4e7ec;--c-grid:#eceef2;--c-axis:#cbd2d9;--c-text:#111316;--c-muted:#5f6b7a;--c-subtle:#717d8c;--c-frontier:#111316;--c-quadrant:#f4f5f7;--c-reason-overlay:rgba(17,19,22,0.22);--p-anthropic:#d97757;--p-google:#4285f4;--p-openai:#18181b;--p-deepseek:#4d6bfe;--p-other:#52525b;--p-badge-ink:#ffffff;--p-openai-ink:#ffffff;--t-clean:#111316;--t-clean-ink:#ffffff;--t-friction:#1d4ed8;--t-friction-ink:#ffffff;--t-nudge:#d97706;--t-nudge-ink:#ffffff;--t-broken:#dc2626;--t-broken-ink:#ffffff;--t-timeout:#94a3b8;--t-timeout-ink:#111316;--t-grader:#7c3aed;--t-grader-ink:#ffffff;--m-top:#111316;--m-high:#1d4ed8;--m-mid:#d97706;--m-low:#dc2626;--d-balanced:#111316;--d-compressed:#d97706;--d-verbose:#dc2626;`,
-  dark: `--c-bg:#0e1013;--c-card:#15181d;--c-muted-bg:#191d23;--c-border:#242932;--c-grid:#1e232c;--c-axis:#363d49;--c-text:#eceef1;--c-muted:#8e97a4;--c-subtle:#727b88;--c-frontier:#eceef1;--c-quadrant:#191d23;--c-reason-overlay:rgba(0,0,0,0.45);--p-anthropic:#e88b6d;--p-google:#60a5fa;--p-openai:#eceef1;--p-deepseek:#738bff;--p-other:#8e97a4;--p-badge-ink:#ffffff;--p-openai-ink:#0e1013;--t-clean:#eceef1;--t-clean-ink:#0e1013;--t-friction:#73abff;--t-friction-ink:#0e1013;--t-nudge:#f5a623;--t-nudge-ink:#0e1013;--t-broken:#f2555a;--t-broken-ink:#0e1013;--t-timeout:#525b68;--t-timeout-ink:#eceef1;--t-grader:#a78bfa;--t-grader-ink:#0e1013;--m-top:#eceef1;--m-high:#73abff;--m-mid:#f5a623;--m-low:#f2555a;--d-balanced:#eceef1;--d-compressed:#f5a623;--d-verbose:#f2555a;`,
+  light: `--c-bg:#eff1f5;--c-card:#ffffff;--c-muted-bg:#e6e9ef;--c-border:#dce0e8;--c-grid:#e6e9ef;--c-axis:#bcc0cc;--c-text:#4c4f69;--c-muted:#6c6f85;--c-subtle:#8c8fa1;--c-frontier:#4c4f69;--c-quadrant:#e6e9ef;--c-reason-overlay:rgba(76,79,105,0.16);--p-anthropic:#e67e4f;--p-google:#4c86f0;--p-openai:#4c4f69;--p-deepseek:#7287fd;--p-other:#7c7f93;--p-badge-ink:#ffffff;--p-openai-ink:#ffffff;--t-clean:#cde8d2;--t-clean-ink:#1e5a31;--t-friction:#cfe2fa;--t-friction-ink:#1b4d8f;--t-nudge:#f7e5be;--t-nudge-ink:#784f10;--t-broken:#f6ced4;--t-broken-ink:#8f2536;--t-timeout:#dce0e8;--t-timeout-ink:#5c5f77;--t-grader:#e5d6f7;--t-grader-ink:#5c2d91;--m-top:#40a02b;--m-high:#1e66f5;--m-mid:#df8e1d;--m-low:#d20f39;--d-balanced:#8c8fa1;--d-compressed:#df8e1d;--d-verbose:#e67e8b;`,
+  dark: `--c-bg:#24273a;--c-card:#1e2030;--c-muted-bg:#2b2f45;--c-border:#363a4f;--c-grid:#2b2f45;--c-axis:#5b6078;--c-text:#cad3f5;--c-muted:#a5adcb;--c-subtle:#8087a2;--c-frontier:#cad3f5;--c-quadrant:#2b2f45;--c-reason-overlay:rgba(24,25,38,0.45);--p-anthropic:#f5a97f;--p-google:#8aadf4;--p-openai:#cad3f5;--p-deepseek:#b7bdf8;--p-other:#939ab7;--p-badge-ink:#181926;--p-openai-ink:#181926;--t-clean:#89c286;--t-clean-ink:#181926;--t-friction:#8aadf4;--t-friction-ink:#181926;--t-nudge:#e8cf94;--t-nudge-ink:#181926;--t-broken:#e68c99;--t-broken-ink:#181926;--t-timeout:#6e738d;--t-timeout-ink:#cad3f5;--t-grader:#c6a0f6;--t-grader-ink:#181926;--m-top:#a6da95;--m-high:#8aadf4;--m-mid:#eed49f;--m-low:#ed8796;--d-balanced:#939ab7;--d-compressed:#eed49f;--d-verbose:#ed8796;`,
 } as const;
 
 const SVG_THEME_STYLE = `<style>.omkar-chart{${REPORT_THEME_CSS_VARS.light}}@media (prefers-color-scheme: dark){.omkar-chart{${REPORT_THEME_CSS_VARS.dark}}}</style>`;
@@ -61,9 +60,6 @@ const PROVIDER_META = new Map<
   ["openai", { cssKey: "p-openai", display: "OpenAI" }],
   ["deepseek", { cssKey: "p-deepseek", display: "DeepSeek" }],
 ]);
-
-const providerBadgeInk = (provider: string): string =>
-  provider === "openai" ? "var(--p-openai-ink)" : "var(--p-badge-ink)";
 
 export const providerCssKey = (provider: string): string =>
   PROVIDER_META.get(provider)?.cssKey ?? "p-other";
@@ -308,79 +304,6 @@ export const separatePoints = (
     x: xs[idx] ?? pt.x,
     y: ys[idx] ?? pt.y,
   }));
-};
-
-export const renderNumberedBadge = (
-  cx: number,
-  cy: number,
-  rank: number,
-  provider: string,
-  radius: number,
-  isFrontier: boolean
-): string => {
-  const ring = isFrontier
-    ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(radius + 3.5).toFixed(1)}" fill="none" stroke="var(--c-frontier)" stroke-width="1.35" stroke-dasharray="3 2" opacity="0.55"/>`
-    : "";
-
-  return `${ring}<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${radius.toFixed(1)}" fill="${providerVar(provider)}" stroke="var(--c-card)" stroke-width="2"/>${svgText(cx, cy + 3.8, String(rank), `text-anchor="middle" fill="${providerBadgeInk(provider)}" font-size="${rank >= 10 ? 10 : 11}" font-weight="700"`)}`;
-};
-
-export interface RankedKeyEntry {
-  readonly rank: number;
-  readonly provider: string;
-  readonly label: string;
-  readonly metric: string;
-  readonly emphasized: boolean;
-}
-
-export const rankedKeyHeight = (count: number): number =>
-  26 + Math.ceil(count / 2) * 26 + 12;
-
-export const renderRankedKey = (
-  entries: readonly RankedKeyEntry[],
-  startX: number,
-  startY: number,
-  totalWidth: number
-): string => {
-  const parts: string[] = [
-    svgLine(startX, startY, startX + totalWidth, startY),
-  ];
-
-  const rowsPerCol = Math.ceil(entries.length / 2);
-  const colW = (totalWidth - 24) / 2;
-
-  for (const [i, entry] of entries.entries()) {
-    const x = startX + Math.floor(i / rowsPerCol) * (colW + 24);
-    const y = startY + 24 + (i % rowsPerCol) * 26;
-    const badgeCx = x + 10.5;
-    const badgeCy = y - 4;
-
-    parts.push(
-      `<circle cx="${badgeCx.toFixed(1)}" cy="${badgeCy.toFixed(1)}" r="8.5" fill="${providerVar(entry.provider)}"/>`,
-      svgText(
-        badgeCx,
-        badgeCy + 3.5,
-        String(entry.rank),
-        `text-anchor="middle" fill="${providerBadgeInk(entry.provider)}" font-size="${entry.rank >= 10 ? 9.5 : 10.5}" font-weight="700"`
-      ),
-      renderLabIcon(entry.provider, x + 25, y - 10.5, 13),
-      svgText(
-        x + 44,
-        y,
-        entry.label,
-        `fill="${entry.emphasized ? "var(--c-text)" : "var(--c-muted)"}" font-size="12" font-weight="${entry.emphasized ? 600 : 500}"`
-      ),
-      svgText(
-        x + colW - 2,
-        y,
-        entry.metric,
-        'text-anchor="end" fill="var(--c-muted)" font-size="11"',
-        true
-      )
-    );
-  }
-
-  return parts.join("\n");
 };
 
 export const providerLegend = (

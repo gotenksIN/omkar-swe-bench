@@ -4,6 +4,7 @@ import {
   renderPairSynergyMatrix,
   renderTaskHeatmap,
 } from "./charts/categorical.ts";
+import { scatterModelLabel } from "./charts/primitives.ts";
 import type { GeneratedChart, ScatterItem } from "./charts/primitives.ts";
 import {
   renderParetoScatter,
@@ -59,8 +60,7 @@ export const renderBenchmarkCharts = (
   if (evaluatedCombined.length > 0) {
     const costItems: ScatterItem[] = evaluatedCombined.map((row) => ({
       id: row.model,
-      label: displayModelLabel(row.model),
-      keyMetric: `${row.aci.toFixed(1)} · $${row.meanAttemptCostUsd.toFixed(3)}`,
+      label: scatterModelLabel(row.model),
       provider: row.provider,
       x: row.meanAttemptCostUsd,
       y: row.aci,
@@ -69,8 +69,7 @@ export const renderBenchmarkCharts = (
 
     const speedItems: ScatterItem[] = evaluatedCombined.map((row) => ({
       id: row.model,
-      label: displayModelLabel(row.model),
-      keyMetric: `${row.aci.toFixed(1)} · ${row.par1WallS.toFixed(0)}s`,
+      label: scatterModelLabel(row.model),
       provider: row.provider,
       x: row.par1WallS,
       y: row.aci,
@@ -84,7 +83,7 @@ export const renderBenchmarkCharts = (
           filename: "coder-cost-pareto.svg",
           title: "Coder Autonomy vs. Cost Pareto Frontier",
           subtitle:
-            "Task-proportional ACI vs. mean attempt inference cost per evaluated task (USD, log scale, excludes 429/5xx retries)",
+            "Task-proportional ACI vs. mean attempt cost per evaluated task (USD, log scale)",
           category: "coder",
         },
         {
@@ -101,7 +100,7 @@ export const renderBenchmarkCharts = (
           filename: "coder-speed-pareto.svg",
           title: "Coder Autonomy vs. PAR-1 Wall Time Pareto Frontier",
           subtitle:
-            "Task-proportional ACI vs. PAR-1 timeout-penalized mean wall time per evaluated task (seconds)",
+            "Task-proportional ACI vs. timeout-penalized mean wall time per task (seconds)",
           category: "coder",
         },
         {
@@ -131,8 +130,7 @@ export const renderBenchmarkCharts = (
           formatX: formatCostAxis,
           items: evaluatedCoders.map((row) => ({
             id: row.label,
-            label: displayModelLabel(row.model),
-            keyMetric: `${row.quality.toFixed(1)} · $${row.meanAttemptCostUsd.toFixed(3)}`,
+            label: scatterModelLabel(row.model),
             provider: row.provider,
             x: row.meanAttemptCostUsd,
             y: row.quality,
@@ -152,7 +150,7 @@ export const renderBenchmarkCharts = (
           id: "reviewer-cost-pareto",
           filename: "reviewer-cost-pareto.svg",
           title: "Code Reviewer Quality vs. Cost Pareto Frontier",
-          subtitle: `Code Reviewer Quality Score (Q_rev, ${calNote}) vs. mean attempt inference cost per evaluated task (USD, log scale)`,
+          subtitle: `Code Reviewer Quality Score (Q_rev, ${calNote}) vs. mean attempt cost per evaluated task (USD, log scale)`,
           category: "reviewer",
         },
         {
@@ -162,8 +160,7 @@ export const renderBenchmarkCharts = (
           formatX: formatCostAxis,
           items: evaluatedReviewers.map((row) => ({
             id: row.label,
-            label: displayModelLabel(row.model),
-            keyMetric: `${row.quality.toFixed(1)} · $${row.meanAttemptCostUsd.toFixed(3)}`,
+            label: scatterModelLabel(row.model),
             provider: row.provider,
             x: row.meanAttemptCostUsd,
             y: row.quality,
@@ -186,7 +183,7 @@ export const renderBenchmarkCharts = (
     charts.push({
       id: "failure-taxonomy",
       filename: "failure-taxonomy.svg",
-      title: "Low-Steering Babysitting & Failure Taxonomy",
+      title: "Trial Outcome & Failure Taxonomy",
       subtitle:
         "Breakdown of every model's trials from clean first-shot passes to self-healed friction, hygiene nudges, broken deliverables, and timeouts",
       category: "overview",
@@ -198,9 +195,9 @@ export const renderBenchmarkCharts = (
     charts.push({
       id: "pair-synergy-matrix",
       filename: "pair-synergy-matrix.svg",
-      title: "Phase 3 Coder × Reviewer Synergy Matrix",
+      title: "Coder × Reviewer Synergy Matrix",
       subtitle:
-        "Pair System Q, Pass@1, synergy delta, attempt cost, and PAR-1 wall time across every coder → reviewer pairing",
+        "Pair Q, Pass@1, synergy delta, attempt cost, and PAR-1 wall time across every coder → reviewer pairing",
       category: "pair",
       svg: renderPairSynergyMatrix(summary),
     });
@@ -212,7 +209,7 @@ export const renderBenchmarkCharts = (
       filename: "task-heatmap.svg",
       title: "Diagnostic Task × Model Outcome Heatmap",
       subtitle:
-        "All trials colored by 5-tier babysitting taxonomy and annotated with wall time",
+        "All trials colored by 5-tier outcome taxonomy and annotated with wall time",
       category: "overview",
       svg: renderTaskHeatmap(summary),
     });
@@ -222,9 +219,9 @@ export const renderBenchmarkCharts = (
     charts.push({
       id: "overhead-and-diff",
       filename: "overhead-and-diff.svg",
-      title: "Inference Overhead & Diff Discipline (Coders)",
+      title: "Output Speed & Diff Size (Coders)",
       subtitle:
-        "Active model throughput (total_model_tok_per_s), reasoning token share, and passing diff size relative to task median",
+        "Median generation speed (tok/s) and passing diff size relative to the task median",
       category: "coder",
       svg: renderOverheadAndDiff(summary),
     });
