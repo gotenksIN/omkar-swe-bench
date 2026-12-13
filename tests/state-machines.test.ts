@@ -541,4 +541,32 @@ test("pair handoff git-history model allows HEAD amendments without rewriting an
   });
 
   expect(checked.result.status).toBe("ok");
+
+  const trace = [
+    {
+      action: "Review",
+      state: { ancestors: [1, 2], headRev: 3, phase: "reviewed" },
+    },
+    {
+      action: "AmendHead",
+      state: { ancestors: [1, 2], headRev: 4, phase: "amended" },
+    },
+    {
+      action: "ReReview",
+      state: { ancestors: [1, 2], headRev: 4, phase: "reviewed" },
+    },
+    {
+      action: "Complete",
+      state: { ancestors: [1, 2], headRev: 4, phase: "complete" },
+    },
+  ];
+
+  const conformance = conform({
+    root: "PairGitHistory",
+    modules: { PairGitHistory: PAIR_HISTORY_SPEC },
+    config: PAIR_HISTORY_CONFIG,
+    trace: JSON.stringify(trace),
+  });
+
+  expect(conformance.status).toBe("conforms");
 });

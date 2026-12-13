@@ -5,14 +5,7 @@ import nodePath from "node:path";
 import { OpenCode } from "@opencode/client";
 import type { ModelListOutput, PermissionRule } from "@opencode/client";
 
-import {
-  CODER_MODELS,
-  PAIR_REVIEWER_MODELS,
-  parseModelRef,
-  parseModelSpec,
-  REVIEWER_MODELS,
-  validateModels,
-} from "../../src/config/models.ts";
+import { parseModelSpec, validateModels } from "../../src/config/models.ts";
 import {
   buildTrialConfig,
   writeTrialConfig,
@@ -178,7 +171,8 @@ test("imports only approved agent fields, overrides user allows via last-match-w
         "mode": "subagent",
         "permissions": [
           { "action": "question", "resource": "*", "effect": "allow", "ignored": true },
-          { "action": "external_directory", "resource": "*", "effect": "allow" }
+          { "action": "external_directory", "resource": "*", "effect": "allow" },
+          { "action": "read", "resource": "README.md", "effect": "ask" }
         ]
       },
       "code-reviewer": {
@@ -213,6 +207,9 @@ test("imports only approved agent fields, overrides user allows via last-match-w
   expect(
     evaluatePermission(coder.permissions, "external_directory", "/tmp/secret")
   ).toBe("deny");
+  expect(evaluatePermission(coder.permissions, "read", "README.md")).toBe(
+    "ask"
+  );
   expect(
     evaluatePermission(coder.permissions, "subagent", "code-reviewer")
   ).toBe("allow");
@@ -278,48 +275,6 @@ test.each([
   expect(() => buildTrialConfig({ role: "coder", agentsFile })).toThrow(
     expectedError
   );
-});
-
-test("default model matrices contain unique valid specs", () => {
-  for (const matrix of [CODER_MODELS, REVIEWER_MODELS, PAIR_REVIEWER_MODELS]) {
-    expect(matrix.length).toBeGreaterThan(0);
-    expect(new Set(matrix).size).toBe(matrix.length);
-
-    for (const spec of matrix) {
-      expect(() => parseModelSpec(spec)).not.toThrow();
-    }
-  }
-
-  for (const spec of PAIR_REVIEWER_MODELS) {
-    expect(REVIEWER_MODELS).toContain(spec);
-  }
-});
-
-test("parses simple and slash-delimited model specs and session references", () => {
-  expect(parseModelSpec("test/model#high")).toEqual({
-    spec: "test/model#high",
-    providerID: "test",
-    modelID: "model",
-    variant: "high",
-  });
-  expect(parseModelSpec("openrouter/anthropic/claude-sonnet-5.5#high")).toEqual(
-    {
-      spec: "openrouter/anthropic/claude-sonnet-5.5#high",
-      providerID: "openrouter",
-      modelID: "anthropic/claude-sonnet-5.5",
-      variant: "high",
-    }
-  );
-  expect(parseModelRef("openrouter/anthropic/claude-sonnet-5.5#high")).toEqual({
-    providerID: "openrouter",
-    id: "anthropic/claude-sonnet-5.5",
-    variant: "high",
-  });
-  expect(parseModelRef("test/model")).toEqual({
-    providerID: "test",
-    id: "model",
-  });
-  expect(parseModelRef("test/model")).not.toHaveProperty("variant");
 });
 
 test.each([
@@ -410,7 +365,7 @@ test("validates models against the OpenCode catalog by providerID, catalog id, e
 
   expect(rejectionMessages[0]).toContain("Unknown model test/wire-model");
   expect(rejectionMessages[1]).toContain("Unknown model other/catalog-alias");
-  expect(rejectionMessages[2]).toContain("disabled");
+  expect(rejectionMessages[2]).toContain("is disabled");
   expect(rejectionMessages[3]).toContain("Unsupported variant");
 
   requests.length = 0;

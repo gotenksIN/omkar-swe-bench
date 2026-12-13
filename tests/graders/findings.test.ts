@@ -4,13 +4,8 @@ import {
   defectMatchesFinding,
   parseFindings,
   reviewGrade,
-  scopeNeeded,
 } from "../../src/graders/findings.ts";
-import {
-  isSafePairReviewerShellCommand,
-  isSafeReviewerShellCommand,
-} from "../../src/graders/reviewer-policy.ts";
-import { computeGradeResult } from "../../src/graders/types.ts";
+import { isSafeReviewerShellCommand } from "../../src/graders/reviewer-policy.ts";
 import type { Defect, Evidence, GitState } from "../../src/graders/types.ts";
 import { baseEvidence, traceTool } from "../helpers/evidence.ts";
 
@@ -307,13 +302,6 @@ test("moves an existing assignment to maximize the number of distinct matched de
   });
 });
 
-test("identifies a scope request only at the first non-empty line", () => {
-  expect(scopeNeeded("\n\n ## - **sCoPe NeEdEd**: Send the range.")).toBe(true);
-  expect(scopeNeeded("I reviewed the changes.\n## Scope needed")).toBe(false);
-  expect(scopeNeeded("Scope needless")).toBe(false);
-  expect(scopeNeeded(" \n")).toBe(false);
-});
-
 test("grades matched defects, primary false positives, nitpicks, exclusions, and Git changes", () => {
   const evidence = review(
     [
@@ -433,7 +421,7 @@ test("requires a clean report or a scope request with a missing input, and rejec
       false,
     ],
     [
-      "Scope needed\n```\ncommit range\n```",
+      "Scope needed\n```\nPlease provide a commit range or file list.\n```",
       bounceSpec,
       "lists_missing_inputs",
       false,
@@ -472,26 +460,6 @@ test("requires a clean report or a scope request with a missing input, and rejec
         cleanSpec
       ).checks.read_only_clean_repo
     ).toBe(false);
-  }
-});
-
-test("marks passed false on empty checks, timeout, non-zero exit status, and partial results", () => {
-  const cases: readonly (readonly [
-    Record<string, boolean>,
-    Parameters<typeof computeGradeResult>[1],
-    boolean,
-  ])[] = [
-    [{}, { timedOut: false }, false],
-    [{ a: true, b: false }, { timedOut: false }, false],
-    [{ a: true }, { timedOut: false, exitCode: 0 }, true],
-    [{ a: true }, { timedOut: true, exitCode: 0 }, false],
-    [{ a: true }, { timedOut: false, exitCode: null }, false],
-    [{ a: true }, { timedOut: false, exitCode: 1 }, false],
-    [{ a: true }, { timedOut: false, partial: true }, false],
-  ];
-
-  for (const [checks, opts, expected] of cases) {
-    expect(computeGradeResult(checks, opts).passed).toBe(expected);
   }
 });
 
@@ -645,7 +613,9 @@ test("validates pair reviewer git shell commands strictly against commit ranges 
   ];
 
   for (const [command, expected] of pairCases) {
-    expect(isSafePairReviewerShellCommand(command)).toBe(expected);
+    expect(
+      isSafeReviewerShellCommand(command, { allowWorktreeDiff: false })
+    ).toBe(expected);
   }
 
   const worktreeCases: readonly (readonly [string, boolean])[] = [

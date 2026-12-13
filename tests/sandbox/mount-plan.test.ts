@@ -14,10 +14,7 @@ import { homedir } from "node:os";
 import nodePath from "node:path";
 
 import { buildTrialEnv, toBwrapEnvArgs } from "../../src/sandbox/env.ts";
-import {
-  compileMountPlan,
-  SANDBOX_REPO_DIR,
-} from "../../src/sandbox/mount-plan.ts";
+import { compileMountPlan } from "../../src/sandbox/mount-plan.ts";
 import type { MountPlanInput } from "../../src/sandbox/mount-plan.ts";
 import { probeSandbox } from "../../src/sandbox/process.ts";
 import {
@@ -179,9 +176,27 @@ test("orders system mounts, tmpfs masks, the workspace bind, and file-level conf
     "/tmp",
     input.hostHome,
   ]);
-  expect(flagArgIndex(plan.bwrapArgs, "--tmpfs", input.hostHome)).toBeLessThan(
-    flagArgIndex(plan.bwrapArgs, "--bind", input.trialDir)
+  const usrIndex = flagArgIndex(plan.bwrapArgs, "--ro-bind", "/usr");
+  const homeMaskIndex = flagArgIndex(plan.bwrapArgs, "--tmpfs", input.hostHome);
+  const trialBindIndex = flagArgIndex(plan.bwrapArgs, "--bind", input.trialDir);
+
+  const repoOverlayIndex = flagArgIndex(
+    plan.bwrapArgs,
+    "--ro-bind",
+    input.repoDir
   );
+
+  const configOverlayIndex = flagArgIndex(
+    plan.bwrapArgs,
+    "--ro-bind",
+    nodePath.join(config, "opencode.json")
+  );
+
+  expect(usrIndex).toBeGreaterThanOrEqual(0);
+  expect(usrIndex).toBeLessThan(homeMaskIndex);
+  expect(homeMaskIndex).toBeLessThan(trialBindIndex);
+  expect(trialBindIndex).toBeLessThan(repoOverlayIndex);
+  expect(trialBindIndex).toBeLessThan(configOverlayIndex);
 
   for (const [target, isFile] of [
     [input.repoDir, false],
@@ -399,25 +414,6 @@ test("binds optional caches before the minimal compiler packages and links them 
   ).toThrow();
 });
 
-test("binds virtualRepoDir to a neutral sandbox path with --chdir", () => {
-  const plan = compileMountPlan({
-    ...input,
-    virtualRepoDir: SANDBOX_REPO_DIR,
-  });
-
-  expect(
-    plan.binds.some(
-      ({ source, target, readOnly }) =>
-        source === input.repoDir &&
-        target === SANDBOX_REPO_DIR &&
-        readOnly === input.readOnlyRepo
-    )
-  ).toBe(true);
-  expect(
-    flagArgIndex(plan.bwrapArgs, "--chdir", SANDBOX_REPO_DIR)
-  ).toBeGreaterThanOrEqual(0);
-});
-
 const expectInvalidTsMount = (
   sourceDir: string,
   packageSubpath: string
@@ -439,12 +435,15 @@ test("rejects forbidden TypeScript destinations and aliases to forbidden sources
     "@types"
   );
 
+  const unlistedPkg = nodePath.join(workspace, "vendor", "some-other-pkg");
   const alias = nodePath.join(workspace, "alias");
 
   mkdirSync(antiSlopTypes, { recursive: true });
+  mkdirSync(unlistedPkg, { recursive: true });
   symlinkSync(antiSlopTypes, alias);
 
   for (const [sourceDir, packageSubpath] of [
+    [unlistedPkg, "some-other-pkg"],
     [workspace, "oxlint"],
     [alias, "@types"],
     [workspace, "@types"],
@@ -594,11 +593,13 @@ test("refreshOpenCodeModelsCache handles overrides, 404 fallback, non-200 preser
   ]);
 
   let mode: "fallback" | "error" | "non-object" = "fallback";
+  const seenPaths: string[] = [];
 
   const server = Bun.serve({
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
+      seenPaths.push(url.pathname);
 
       if (mode === "fallback") {
         if (url.pathname.startsWith("/experimental/")) {
@@ -655,8 +656,10 @@ test("refreshOpenCodeModelsCache handles overrides, 404 fallback, non-200 preser
         OPENCODE_MODELS_URL: server.url.toString(),
       },
       async () => {
+        seenPaths.length = 0;
         const cachedPath = await refreshOpenCodeModelsCache(signal);
 
+        expect(seenPaths).toEqual(["/experimental/v2.0/api.json", "/api.json"]);
         expect(cachedPath).toBe(
           realpathSync(nodePath.join(cacheHome, "opencode", "models.json"))
         );
@@ -667,8 +670,10 @@ test("refreshOpenCodeModelsCache handles overrides, 404 fallback, non-200 preser
 
         expect(readFileSync(cachedPath, "utf-8")).toContain('"openai"');
 
+        seenPaths.length = 0;
         mode = "error";
         expect(await refreshOpenCodeModelsCache(signal)).toBe(cachedPath);
+        expect(seenPaths).toEqual(["/experimental/v2.0/api.json"]);
         expect(readFileSync(cachedPath, "utf-8")).toContain('"openai"');
 
         mode = "non-object";

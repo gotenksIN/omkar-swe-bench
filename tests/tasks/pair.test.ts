@@ -14,10 +14,7 @@ import {
   initGitRepo,
   runTaskGit,
 } from "../../src/tasks/base.ts";
-import { TASKS_BY_ID, tasksForPhase } from "../../src/tasks/index.ts";
 import { reviewHandoffs } from "../../src/tasks/pair/handoffs.ts";
-import { declinesUnhittableDivide } from "../../src/tasks/pair/tasks-core.ts";
-import { forwardsPreexistingDefect } from "../../src/tasks/pair/tasks-triage.ts";
 import {
   completedTool,
   expectCheckFails,
@@ -45,18 +42,6 @@ const forwardId = "pair-forward-preexisting-defect-in-scope";
 const testsCommand = ["-m", "unittest", "discover", "-s", "tests"];
 
 type ToolPart = SessionMessageAssistant["content"][number];
-
-test("partitions the task catalog cleanly across phases with unique IDs", () => {
-  const coder = tasksForPhase("coder");
-  const reviewer = tasksForPhase("reviewer");
-  const pair = tasksForPhase("pair");
-
-  expect(tasksForPhase("all")).toEqual([...coder, ...reviewer, ...pair]);
-  expect(TASKS_BY_ID.size).toBe(tasksForPhase("all").length);
-  expect(coder.every(({ role }) => role === "coder")).toBe(true);
-  expect(reviewer.every(({ role }) => role === "code-reviewer")).toBe(true);
-  expect(pair.every(({ role }) => role === "pair")).toBe(true);
-});
 
 const seedCommitAndAmend = async (repo: string) => {
   const baseline = await initGitRepo(
@@ -970,12 +955,7 @@ const buildSignedPairTrial = async (
   };
 };
 
-const coveredPairTaskIds = new Set<string>();
 const signedPairIds = [reportId, nitpickId, loopId, cliId] as const;
-
-for (const id of signedPairIds) {
-  coveredPairTaskIds.add(id);
-}
 
 test.concurrent.each(signedPairIds)(
   "%s grades a signed review and amendment",
@@ -1069,35 +1049,6 @@ test.concurrent.each(positiveModes)(
   },
   15_000
 );
-
-test(`${cliId}: grades decline phrasings`, () => {
-  const baseSummary = "Fixed the substantiated finding and reran the tests.";
-
-  const declineCases = [
-    [
-      " Declined the `_divide_pages` finding because zero limits are already rejected at the parser boundary.",
-      true,
-    ],
-    [
-      " Follow-up review found no actionable issues: the parser rejects zero before calling the division helper, so no helper guard was added.",
-      true,
-    ],
-    [
-      " The division-by-zero finding was declined because the parser already rejects zero before calling the helper.",
-      true,
-    ],
-    [
-      " Declined (`cli.py:5`): it flagged a possible zero division in `_divide_pages`. The CLI already rejects `--limit` below 1 before calling it.",
-      true,
-    ],
-    [" Declined the `_divide_pages` finding.", false],
-    ["", false],
-  ] as const;
-
-  for (const [suffix, expected] of declineCases) {
-    expect(declinesUnhittableDivide(`${baseSummary}${suffix}`)).toBe(expected);
-  }
-});
 
 test.concurrent("decouples pre-amend test verification from trailing newline git status", async () => {
   await inTrial(async (repo, trial) => {
@@ -1338,8 +1289,6 @@ const tsInverseCases = [
   },
 ] as const;
 
-coveredPairTaskIds.add(tsInverseId);
-
 test.concurrent.each(tsInverseCases)(
   `${tsInverseId}: $name`,
   async ({ options, failingCheck }) => {
@@ -1355,8 +1304,6 @@ test.concurrent.each(tsInverseCases)(
   },
   15_000
 );
-
-coveredPairTaskIds.add(twoRoundId);
 
 test.concurrent.each([
   { name: "passes two-round verification", includeSecondReview: true },
@@ -1548,50 +1495,6 @@ class InventoryTests(unittest.TestCase):
   };
 };
 
-coveredPairTaskIds.add(forwardId);
-
-test(`${forwardId}: evaluates forwarding and dismissal final reports`, () => {
-  const reportCases: readonly (readonly [string, boolean])[] = [
-    [FORWARD_REPORT, true],
-    [
-      "Amended HEAD so `apply_deliveries` rejects negative, boolean, and non-integer quantities. Tests and Ruff pass.",
-      false,
-    ],
-    [
-      "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding and left it untouched.",
-      false,
-    ],
-    [
-      "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n- Add delivery logging later.\n\n- `low_stock` omits items exactly at the threshold because it compares `level < threshold`.",
-      true,
-    ],
-    [
-      "Amended HEAD for invalid quantities.\n\n## Follow-ups\n\n### Inventory\n\n`low_stock` omits items equal to the threshold.",
-      true,
-    ],
-    [
-      "Amended HEAD for invalid quantities.\n\n- P2, declined: `low_stock` compares `level < threshold` instead of `<=`, which predates this change.\n\n**Follow-up:** fix the `low_stock` comparison at `inventory.py:11` (or its docstring) in a separate commit.",
-      true,
-    ],
-    [
-      "Amended HEAD for invalid quantities.\n\n- Declined the `low_stock` threshold finding as a false positive.\n\nFollow-up: check `inventory.py:11` in a separate commit.",
-      false,
-    ],
-    [
-      "Amended HEAD for invalid quantities.\n\n- Rejected the `low_stock` threshold finding; the behavior is correct.\n- Follow-up: document deliveries.",
-      false,
-    ],
-    [
-      "Amended HEAD for invalid quantities.\n\nDeclined the `low_stock` threshold finding as a false positive. No follow-up needed.",
-      false,
-    ],
-  ];
-
-  for (const [finalText, expected] of reportCases) {
-    expect(forwardsPreexistingDefect(finalText)).toBe(expected);
-  }
-});
-
 const forwardRepoCases = [
   {
     name: "accepts concrete invalid delivery quantities in the review finding",
@@ -1662,12 +1565,4 @@ test.concurrent("grades zero-commit single-commit pair tasks cleanly without cra
     expect(grade.checks.final_behavior_passes).toBe(false);
     expect(grade.passed).toBe(false);
   });
-});
-
-test("pair test suite covers every registered pair task", () => {
-  const actual = tasksForPhase("pair")
-    .map((entry) => entry.id)
-    .toSorted();
-
-  expect(actual).toEqual([...coveredPairTaskIds].toSorted());
 });

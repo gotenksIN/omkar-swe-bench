@@ -416,6 +416,7 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
       "commit",
       "--amend",
       "--allow-empty",
+      "-s",
       "-m",
       "appXts: Reject input"
     );
@@ -433,6 +434,27 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
       "commit",
       "--amend",
       "--allow-empty",
+      "-m",
+      "app.ts: Reject input"
+    );
+
+    const missingSignoffAmend = await signedCommitChecks(
+      amended,
+      scopes,
+      amendOpts
+    );
+
+    expect(missingSignoffAmend.signed_scoped_history).toBe(false);
+
+    git(
+      repoDir,
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--amend",
+      "--allow-empty",
+      "--no-gpg-sign",
+      "-s",
       "-m",
       "app.ts: Reject input"
     );

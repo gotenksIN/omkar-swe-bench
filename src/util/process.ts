@@ -17,12 +17,6 @@ export interface BufferedProcessResult {
   readonly stderr: string;
 }
 
-interface BufferedSubprocess {
-  readonly exited: Promise<number>;
-  readonly stdout: ReadableStream<Uint8Array>;
-  readonly stderr: ReadableStream<Uint8Array>;
-}
-
 interface BufferedProcessOptions {
   readonly cwd?: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -55,18 +49,6 @@ const readLimitedStream = async (
   }
 
   return (text + decoder.decode()).slice(-limit);
-};
-
-export const collectBufferedProcess = async (
-  child: BufferedSubprocess
-): Promise<BufferedProcessResult> => {
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-
-  return { exitCode, stdout, stderr };
 };
 
 const resolveStdin = (

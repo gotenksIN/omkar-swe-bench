@@ -1,4 +1,4 @@
-import { collectBufferedProcess } from "../../src/util/process.ts";
+import { runBufferedProcess } from "../../src/util/process.ts";
 
 interface BwrapRunOptions {
   readonly chdir: string;
@@ -16,12 +16,10 @@ export const runBwrap = async (
   bwrapArgs: readonly string[],
   options: BwrapRunOptions
 ): Promise<BwrapRunResult> => {
-  const child = Bun.spawn(
+  const { exitCode, stdout, stderr } = await runBufferedProcess(
     ["bwrap", ...bwrapArgs, "--chdir", options.chdir, "--", ...options.command],
-    { env: {}, stdout: "pipe", stderr: "pipe" }
+    { env: {} }
   );
-
-  const { exitCode, stdout, stderr } = await collectBufferedProcess(child);
 
   return {
     code: exitCode,

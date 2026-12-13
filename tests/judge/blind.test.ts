@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 
 import {
-  assertCrossVendorJudge,
   buildPairwiseJudgeCases,
   exportBlindJudgePacket,
   exportCoderDiffJudgePacket,
@@ -331,30 +330,38 @@ test("validates exact case IDs, rubric keys, and booleans fail-closed", () => {
 });
 
 test.concurrent("enforces cross-vendor judge policy and runs order-swapped pairwise judging", async () => {
-  expect(() => {
-    assertCrossVendorJudge("openai/gpt-6.3-astra#medium", [
-      "openai/gpt-6.3-sol#medium",
-    ]);
-  }).toThrow("Cross-vendor judge required");
+  const candidates = [
+    blindTrial({
+      task_id: "t-pair",
+      role: "coder",
+      model: "anthropic/claude-opus-5-5#medium",
+      passed: true,
+      git_diff: "## Unstaged\ndiff --git a/a.py b/a.py\n+return 1\n",
+    }),
+    blindTrial({
+      task_id: "t-pair",
+      role: "coder",
+      model: "openai/gpt-6.3-astra#medium",
+      passed: true,
+      git_diff:
+        "## Unstaged\ndiff --git a/a.py b/a.py\n+x = 1\n+y = 2\n+return x + y\n",
+    }),
+  ];
+
+  let sameVendorError = "";
+
+  try {
+    await buildPairwiseJudgeCases(candidates, "openai/gpt-6.3-sol#medium", {
+      normalize: false,
+    });
+  } catch (error) {
+    sameVendorError = error instanceof Error ? error.message : "";
+  }
+
+  expect(sameVendorError).toContain("Cross-vendor judge required");
 
   const pairs = await buildPairwiseJudgeCases(
-    [
-      blindTrial({
-        task_id: "t-pair",
-        role: "coder",
-        model: "anthropic/claude-opus-5-5#medium",
-        passed: true,
-        git_diff: "## Unstaged\ndiff --git a/a.py b/a.py\n+return 1\n",
-      }),
-      blindTrial({
-        task_id: "t-pair",
-        role: "coder",
-        model: "openai/gpt-6.3-astra#medium",
-        passed: true,
-        git_diff:
-          "## Unstaged\ndiff --git a/a.py b/a.py\n+x = 1\n+y = 2\n+return x + y\n",
-      }),
-    ],
+    candidates,
     "google/gemini-4-neon#medium",
     { normalize: false }
   );

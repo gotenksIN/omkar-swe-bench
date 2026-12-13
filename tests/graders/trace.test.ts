@@ -324,11 +324,22 @@ test("recognizes real commands after edits in the trial repository, not help mod
       expect(ranCommand(evidence, tokens, opts)).toBe(expected);
     }
 
+    const flaggedRuff = extractSessionEvidence(
+      [assistantMessage([completedShell("ruff --no-cache check .", repoDir)])],
+      { timedOut: false }
+    );
+
+    expect(
+      ranCommand({ ...flaggedRuff, repoDir }, ["ruff", "check"], {
+        afterLastEdit: true,
+        success: true,
+      })
+    ).toBe(true);
+
     const relaxed = extractSessionEvidence(
       [
         assistantMessage([
           completedShell("bun run test", repoDir),
-          completedShell("ruff --no-cache check .", repoDir),
           completedShell(
             "set -e\npython3 -m unittest discover -s tests\nuvx ruff check .",
             repoDir
@@ -439,12 +450,6 @@ test("uses matching output to disambiguate pipeline status only for a command in
           "4 pass"
         ),
         completedShell("bun run lint; echo done | cat", undefined, 1, "done"),
-        completedShell(
-          "uvx ruff check .; echo '",
-          undefined,
-          0,
-          "All checks passed"
-        ),
         completedShell("bun run typecheck; echo done", undefined, 0, "done"),
         completedShell("uvx ruff check . && echo done", undefined, 0, "done"),
         completedTool(
@@ -486,6 +491,27 @@ test("uses matching output to disambiguate pipeline status only for a command in
   for (const [tokens, opts, expected] of pipelineCases) {
     expect(ranCommand(evidence, tokens, opts)).toBe(expected);
   }
+
+  const malformed = extractSessionEvidence(
+    [
+      assistantMessage([
+        completedShell(
+          "uvx ruff check .; echo '",
+          undefined,
+          0,
+          "All checks passed"
+        ),
+      ]),
+    ],
+    { timedOut: false }
+  );
+
+  expect(
+    ranCommand({ ...malformed, repoDir: "/tmp/opencode/repo" }, [
+      "ruff",
+      "check",
+    ])
+  ).toBe(false);
 });
 
 const bunPassOutput = (output: string): boolean =>

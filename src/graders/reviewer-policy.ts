@@ -246,9 +246,6 @@ export const isSafeReviewerShellCommand = (
   );
 };
 
-export const isSafePairReviewerShellCommand = (command: string): boolean =>
-  isSafeReviewerShellCommand(command, { allowWorktreeDiff: false });
-
 export const isDisallowedReviewerToolEntry = (
   entry: Pick<ToolTraceEntry, "tool" | "status" | "input">,
   options?: { readonly allowWorktreeDiff?: boolean }

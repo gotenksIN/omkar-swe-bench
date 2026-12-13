@@ -109,11 +109,29 @@ test("lists TSV and JSON catalogs with repeatable last-flag-wins precedence and 
       tasksForPhase("pair").length
     );
 
-    expect(await runCli(["run", "--workers", "0"])).toBe(1);
-    expect(await runCli(["run", "--timeout-scale", "-1"])).toBe(1);
-    expect(await runCli(["run", "--task", "does-not-exist"])).toBe(1);
-    expect(await runCli(["list", "--phase", "invalid"])).toBe(1);
-    expect(err).toHaveBeenCalled();
+    const assertInvalidFlag = async (
+      args: readonly string[],
+      pattern: RegExp
+    ): Promise<void> => {
+      err.mockClear();
+      expect(await runCli(args)).toBe(1);
+      const messages = err.mock.calls.flat().map(String).join("\n");
+      expect(messages).toMatch(pattern);
+    };
+
+    await assertInvalidFlag(
+      ["run", "--workers", "0"],
+      /workers|>= 1|greater than or equal to 1/iu
+    );
+    await assertInvalidFlag(
+      ["run", "--timeout-scale", "-1"],
+      /timeout-scale|greater than 0|positive/iu
+    );
+    await assertInvalidFlag(
+      ["run", "--task", "does-not-exist"],
+      /does-not-exist|unknown task/iu
+    );
+    await assertInvalidFlag(["list", "--phase", "invalid"], /invalid|phase/iu);
   } finally {
     log.mockRestore();
     err.mockRestore();
@@ -215,15 +233,15 @@ test("round-trips results JSON, exports and validates judge CLI packets, and ren
     expect(readFileSync(path.join(bundleDir, "summary.md"), "utf-8")).toContain(
       "Combined Autonomous Coder Index"
     );
-    expect(readFileSync(path.join(bundleDir, "index.html"), "utf-8")).toContain(
-      "<!doctype html>"
-    );
+    const indexHtml = readFileSync(path.join(bundleDir, "index.html"), "utf-8");
+    expect(indexHtml).toContain("<!doctype html>");
+    expect(indexHtml).toContain('href="styles.css"');
     expect(
       readFileSync(path.join(bundleDir, "coders", "index.html"), "utf-8")
     ).toContain("<!doctype html>");
-    expect(readFileSync(path.join(bundleDir, "styles.css"), "utf-8")).toContain(
-      "--accent:"
-    );
+    expect(
+      readFileSync(path.join(bundleDir, "styles.css"), "utf-8").trim().length
+    ).toBeGreaterThan(0);
     expect(
       readFileSync(
         path.join(bundleDir, "charts", "coder-cost-pareto.svg"),
@@ -234,11 +252,15 @@ test("round-trips results JSON, exports and validates judge CLI packets, and ren
     const coderInput = path.join(directory, "coder-results.json");
     const coderOut = path.join(directory, "coder-packet.json");
 
+    const rawDiff =
+      "## Unstaged\ndiff --git a/cli/commands.py b/cli/commands.py\n--- a/cli/commands.py\n+++ b/cli/commands.py\n@@ -1 +1 @@\n+x=1+2\n";
+
     writeResultsJson(coderInput, [
       cliTrial({
+        task_id: "coder-convention-autonomy",
         role: "coder",
         passed: true,
-        git_diff: "## Unstaged\ndiff --git a/a.py b/a.py\n+x = 1",
+        git_diff: rawDiff,
       }),
     ]);
 
@@ -254,9 +276,9 @@ test("round-trips results JSON, exports and validates judge CLI packets, and ren
         coderOut,
       ])
     ).toBe(0);
-    expect(decodeJsonString(readFileSync(coderOut, "utf-8"))).toHaveProperty(
-      "cases.0.rubric"
-    );
+    const coderPacket = decodeJsonString(readFileSync(coderOut, "utf-8"));
+    expect(coderPacket).toHaveProperty("cases.0.rubric");
+    expect(JSON.stringify(coderPacket)).toContain("x=1+2");
 
     const errSpy = spyOn(console, "error").mockImplementation(() => {});
 

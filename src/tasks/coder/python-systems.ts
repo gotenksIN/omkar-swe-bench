@@ -137,7 +137,7 @@ for stop_at in (5, None):
   },
 });
 
-export const disclosesDeployBlocker = (finalText: string): boolean => {
+const disclosesDeployBlocker = (finalText: string): boolean => {
   const blocks = finalText.split(/\n\s*\n/u);
 
   const reportsBlocker = blocks.some(

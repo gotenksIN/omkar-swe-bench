@@ -103,6 +103,7 @@ interface FakeOpenCodeOptions {
   readonly onActive?: (poll: number, emit: EmitFn) => JsonObject;
   readonly isRootMessagesReady?: () => boolean;
   readonly isGrandchildMessagesReady?: () => boolean;
+  readonly failRootMessages?: boolean;
   readonly useExitPromise?: boolean;
 }
 
@@ -300,6 +301,10 @@ const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
 
     if (pathname === "/api/session/root/message") {
       expect([null, "page-2", "page-3"]).toContain(cursor);
+
+      if (options.failRootMessages === true) {
+        return jsonErr("ServiceUnavailable", "Teardown collection failed", 503);
+      }
 
       if (options.isRootMessagesReady?.() === false) {
         return pageJson([idle("premature")]);
@@ -839,6 +844,7 @@ test.concurrent("does not replay buffered unowned child interactions or overwrit
         poll === 1
           ? jsonErr("InternalServerError", "Job list failed", 500)
           : [subagentJob("job", "root", "child")],
+      failRootMessages: true,
     },
     async (fixture) => {
       const result = await fixture.run(1500);
@@ -1062,11 +1068,18 @@ test.each([
   ],
   [
     "non-retryable HTTP statuses",
-    [400, 401, 403, 404, 422, 501, 519, 530].map((status) => ({
-      errorType: "UnexpectedStatus",
-      status,
-      message: "",
-    })),
+    [
+      ...[400, 401, 403, 404, 422].map((status) => ({
+        errorType: "UnexpectedStatus",
+        status,
+        message: "fetch failed",
+      })),
+      ...[501, 519, 530].map((status) => ({
+        errorType: "UnexpectedStatus",
+        status,
+        message: "",
+      })),
+    ],
     false,
   ],
   [

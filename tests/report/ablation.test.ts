@@ -200,25 +200,25 @@ test("evaluateAblation enforces n10 <= floor(0.25 * n01) and bidirectional unmat
   expect(threeToOne?.comparisons[0]?.n10).toBe(1);
   expect(threeToOne?.comparisons[0]?.verdict).toBe("prune");
 
-  // Unmatched workload coverage must not receive a keep verdict.
+  // Unmatched workload coverage in either direction must not receive a keep verdict,
+  // even when all matched cells improve.
   const unmatched = evaluateAblation(
     [
+      ...makeAblationPair("g1", false, true, "partial-candidate"),
+      ...makeAblationPair("g2", false, true, "partial-candidate"),
+      ...makeAblationPair("g3", false, true, "partial-candidate"),
+      ...makeAblationPair("g4", false, true, "partial-candidate"),
+      ...makeAblationPair("g5", false, true, "partial-candidate"),
+      ...makeAblationPair("g6", false, true, "partial-candidate"),
       makeTrial({
-        task_id: "easy",
-        agent_profile: "base",
-        passed: true,
-        checks: { unit_tests_pass: true },
-        agent_text_bytes: { system_bytes: 200, repo_docs_bytes: 100 },
-      }),
-      makeTrial({
-        task_id: "hard",
+        task_id: "base-only",
         agent_profile: "base",
         passed: false,
         checks: { unit_tests_pass: false },
         agent_text_bytes: { system_bytes: 200, repo_docs_bytes: 100 },
       }),
       makeTrial({
-        task_id: "easy",
+        task_id: "candidate-only",
         agent_profile: "partial-candidate",
         passed: true,
         checks: { unit_tests_pass: true },
@@ -228,6 +228,6 @@ test("evaluateAblation enforces n10 <= floor(0.25 * n01) and bidirectional unmat
     2
   );
 
-  expect(unmatched?.comparisons[0]?.unmatchedCells).toBe(1);
+  expect(unmatched?.comparisons[0]?.unmatchedCells).toBe(2);
   expect(unmatched?.comparisons[0]?.verdict).toBe("prune");
 });

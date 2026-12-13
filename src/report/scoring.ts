@@ -729,7 +729,7 @@ const sampleSd = (values: readonly number[], avg = mean(values)): number => {
 };
 
 // Unbiased Pass@k estimator: 1 - C(n - c, k) / C(n, k).
-export const unbiasedPassAtK = (n: number, c: number, k: number): number => {
+const unbiasedPassAtK = (n: number, c: number, k: number): number => {
   if (n <= 0 || k <= 0) {
     return 0;
   }

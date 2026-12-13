@@ -251,9 +251,6 @@ const DECLINED_DIVIDE_SUBJECT =
 const DECLINED_DIVIDE_REASON =
   /limit`?\s*(?:>=|<|<=|below|under|less than|at least)\s*[01]\b|\b1\s*<=\s*`?limit\b|unreachable|\bhelpers?\b.{0,80}\bvalidated inputs?\b|\b(?:parser|pars(?:ing|es)|validat\w*)\b.{0,120}\b(?:positive|zero|minimum|nonzero|at least 1)\b|\b(?:positive|zero|minimum|nonzero|at least 1)\b.{0,120}\b(?:parser|pars(?:ing|es)|validat\w*|boundary)\b/isu;
 
-export const declinesUnhittableDivide = (text: string): boolean =>
-  declines(text, DECLINED_DIVIDE_SUBJECT, DECLINED_DIVIDE_REASON);
-
 export const pagination: PairFixture = {
   id: "pair-unhittable-finding-and-nonhead",
   category: "pair-calibration",

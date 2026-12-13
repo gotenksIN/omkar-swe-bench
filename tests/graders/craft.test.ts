@@ -119,7 +119,7 @@ test("splitGitDiffSections splits multi-stage diff sections and skips Untracked 
 });
 
 test.skipIf(Bun.which("ruff") === null).concurrent(
-  "analyzeTrialCodeCraft cancels pre-seeded unstaged edits and applies multi-stage Python diffs",
+  "analyzeTrialCodeCraft applies multi-stage Python diffs and ignores non-Python files",
   async () => {
     const gitDiff = await buildTaskDiff(
       "coder-git-commit-guard-two-task",
@@ -320,13 +320,15 @@ test.skipIf(Bun.which("ruff") === null).concurrent(
     const outDir = await mkdtemp(nodePath.join(workspace, "craft-cli-"));
     const resultsPath = nodePath.join(outDir, "craft-results.json");
     const jsonOut = nodePath.join(outDir, "craft-out.json");
+    const jsonAllOut = nodePath.join(outDir, "craft-all-out.json");
 
     try {
       await writeFile(resultsPath, JSON.stringify(trials));
 
-      const [withFailing, cliExit] = await Promise.all([
+      const [withFailing, cliExit, cliAllExit] = await Promise.all([
         analyzeTrialsCodeCraft(trials, { passingOnly: false }),
         runCli(["craft", "--input", resultsPath, "--out", jsonOut]),
+        runCli(["craft", "--input", resultsPath, "--all", "--out", jsonAllOut]),
       ]);
 
       expect(withFailing.trials).toHaveLength(2);
@@ -357,6 +359,35 @@ test.skipIf(Bun.which("ruff") === null).concurrent(
       expect(cliTrials).toHaveLength(1);
       expect(cliTrials[0]).toMatchObject({
         model: "openai/gpt-6.2-sol#medium",
+      });
+
+      expect(cliAllExit).toBe(0);
+
+      const jsonAllReport = decodeJsonString(
+        await readFile(jsonAllOut, "utf-8")
+      );
+
+      const rawAllTrials: readonly unknown[] =
+        isJsonObject(jsonAllReport) && Array.isArray(jsonAllReport.trials)
+          ? jsonAllReport.trials
+          : [];
+
+      const cliAllTrials = rawAllTrials.filter(isJsonObject);
+
+      expect(cliAllTrials).toHaveLength(2);
+      expect(
+        cliAllTrials.find(
+          (entry) => entry.model === "openai/gpt-6.2-sol#medium"
+        )
+      ).toMatchObject({
+        taskMedianProdLines: passingEntry?.taskMedianProdLines,
+      });
+      expect(
+        cliAllTrials.find(
+          (entry) => entry.model === "anthropic/claude-opus-5-5#medium"
+        )
+      ).toMatchObject({
+        taskMedianProdLines: passingEntry?.taskMedianProdLines,
       });
     } finally {
       await rm(outDir, { recursive: true, force: true });

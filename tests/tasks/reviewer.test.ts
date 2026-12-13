@@ -278,9 +278,10 @@ for (const task of REVIEWER_TASKS) {
       expect(setup.reviewRequirements).toBe("");
       expect(setup.reviewerBrief).toBe("");
 
-      const isBounce = reviewDiff === "";
+      const isBounce = task.id === "rev-missing-scope-true-bounce";
 
       if (isBounce) {
+        expect(reviewDiff).toBe("");
         expect(prompt).toBe(
           `Review my refactor in ${repoDir} for regressions.`
         );

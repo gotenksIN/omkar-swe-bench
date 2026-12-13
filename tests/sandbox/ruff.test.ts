@@ -94,6 +94,18 @@ test.skipIf(!sandbox.available || !hasRuff)(
         extraRoFiles: [],
       });
 
+      const ruffTool = hostToolFiles.find(({ name }) => name === "ruff");
+      expect(ruffTool).toBeDefined();
+
+      if (ruffTool !== undefined) {
+        expect(plan.binds).toContainEqual({
+          source: ruffTool.sourcePath,
+          target: path.join(trialDir, "host-bin", "ruff"),
+          readOnly: true,
+          isFile: true,
+        });
+      }
+
       const env = buildTrialEnv({
         trialDir,
         tsCompilerDirs: [],

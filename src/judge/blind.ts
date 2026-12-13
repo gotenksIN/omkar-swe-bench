@@ -384,7 +384,7 @@ interface PairwiseJudgeVerdict {
   readonly added_lines_delta: number;
 }
 
-export const assertCrossVendorJudge = (
+const assertCrossVendorJudge = (
   judgeModel: string,
   candidateModels: readonly string[]
 ): void => {

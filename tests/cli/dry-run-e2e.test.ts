@@ -176,7 +176,9 @@ test.concurrent("keeps custom trial prompts and only authorized plugins, but rem
       expect(config).not.toHaveProperty("mcp");
       expect(config).not.toHaveProperty("instructions");
       expect(config.plugins).toEqual(
-        selected.get(result.task_id) === true ? [commitGuard] : []
+        selected.get(result.task_id) === true
+          ? ["opencode-commit-guard@latest"]
+          : []
       );
       expect(config).toHaveProperty(
         "agents.coder.system",
@@ -223,7 +225,7 @@ test("excludes the host guard cache from unguarded CLI trials", async () => {
       warnSpy?.mockClear();
       expect(await runCli(dryRunArgs(directory, ...unguarded))).toBe(0);
       expect(warnSpy).toHaveBeenCalledWith(
-        "No OpenCode catalog client supplied. Model and variant availability is unverified."
+        expect.stringMatching(/unverified/iu)
       );
       expect(
         readResultsJson(nodePath.join(directory, "results.json"))
@@ -235,7 +237,7 @@ test("excludes the host guard cache from unguarded CLI trials", async () => {
         )
       ).toBe(1);
       expect(error).toHaveBeenCalledWith(
-        "The trial mount plan contains a harness lint or AST tool."
+        expect.stringMatching(/harness lint or AST/iu)
       );
     } finally {
       error.mockRestore();

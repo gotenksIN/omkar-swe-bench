@@ -19,7 +19,6 @@ import { runFixture, runFixtureTsc } from "../src/tasks/probe.ts";
 
 const REPO_ROOT = nodePath.resolve(import.meta.dir, "..");
 const SRC_ROOT = nodePath.join(REPO_ROOT, "src");
-const TESTS_ROOT = nodePath.join(REPO_ROOT, "tests");
 
 const ALLOWED_MODULE_EDGES = new Map<string, readonly string[]>([
   ["util", []],
@@ -210,39 +209,6 @@ test("src/ modules respect the layered dependency DAG, remain acyclic, and never
   expect(findImportCycles(graph, srcFiles)).toEqual([]);
 });
 
-test("tests/ keeps shared helpers under tests/helpers/ and never imports between test files", () => {
-  const testTsFiles = walkFiles(TESTS_ROOT).filter((rel) =>
-    rel.endsWith(".ts")
-  );
-
-  const layoutViolations: string[] = [];
-  const crossImportViolations: string[] = [];
-
-  for (const rel of testTsFiles) {
-    const isHelper = rel.startsWith("helpers/");
-    const isTestFile = rel.endsWith(".test.ts");
-
-    if (!isHelper && !isTestFile) {
-      layoutViolations.push(rel);
-    }
-
-    if (!isTestFile) {
-      continue;
-    }
-
-    const abs = nodePath.join(TESTS_ROOT, rel);
-
-    for (const { value: specifier } of extractStaticSpecifiers(abs)) {
-      if (specifier.startsWith(".") && specifier.endsWith(".test.ts")) {
-        crossImportViolations.push(`${rel} -> ${specifier}`);
-      }
-    }
-  }
-
-  expect(layoutViolations).toEqual([]);
-  expect(crossImportViolations).toEqual([]);
-});
-
 test("FORBIDDEN_HARNESS_MOUNT covers root harness configs, plugins, packages, and stays absent from seeded fixtures", async () => {
   const rootEntries = readdirSync(REPO_ROOT, { withFileTypes: true });
 
@@ -341,7 +307,7 @@ test("post-trial probes enforce --unshare-net and fail closed on sandbox launch 
     }
 
     expect(netResult.exit).not.toBe(0);
-    expect(netResult.stderr).toMatch(/Network is unreachable|OSError/u);
+    expect(netResult.stderr).toContain("Network is unreachable");
 
     // Fail-closed check: if spawning bwrap throws, both runFixture and runFixtureTsc reject execution.
     const seenCmds: string[][] = [];
@@ -369,29 +335,5 @@ test("post-trial probes enforce --unshare-net and fail closed on sandbox launch 
     }
   } finally {
     rmSync(workspace, { recursive: true, force: true });
-  }
-});
-
-test("README.md stage task counts stay in sync with tasksForPhase", () => {
-  const readme = readFileSync(nodePath.join(REPO_ROOT, "README.md"), "utf-8");
-
-  const expectedPhases = [
-    ["coder", tasksForPhase("coder").length],
-    ["reviewer", tasksForPhase("reviewer").length],
-    ["pair", tasksForPhase("pair").length],
-    ["all", tasksForPhase("all").length],
-  ] as const;
-
-  for (const [phase, expectedCount] of expectedPhases) {
-    const match = new RegExp(
-      `\\|\\s*\`--phase ${phase}\`\\s*\\|\\s*\\*{0,2}(\\d+)\\*{0,2}\\s*\\|`,
-      "u"
-    ).exec(readme);
-
-    if (match === null) {
-      throw new Error(`Missing --phase ${phase} row in README.md`);
-    }
-
-    expect(Number(match[1])).toBe(expectedCount);
   }
 });

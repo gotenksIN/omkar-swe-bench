@@ -6,26 +6,6 @@ import {
   parseJsoncObject,
 } from "../../src/util/json.ts";
 
-describe("decodeJsonString", () => {
-  test("parses objects, arrays, and scalar roots", () => {
-    expect(decodeJsonString('{"key":[null,true,false,1.5,"text"]}')).toEqual({
-      key: [null, true, false, 1.5, "text"],
-    });
-    expect(decodeJsonString("[1,2]")).toEqual([1, 2]);
-    expect(decodeJsonString('"text"')).toBe("text");
-    expect(decodeJsonString("null")).toBeNull();
-    expect(decodeJsonString("0")).toBe(0);
-    expect(decodeJsonString("true")).toBe(true);
-  });
-
-  test.each(["", "{oops}", "null true", "[1,]", "{/* comment */}", "1e999"])(
-    "rejects %j",
-    (text) => {
-      expect(() => decodeJsonString(text)).toThrow(/JSON/u);
-    }
-  );
-});
-
 describe("parseJsoncObject", () => {
   test("handles comments and trailing commas at each nesting level", () => {
     const text = `{

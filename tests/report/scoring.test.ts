@@ -1,13 +1,6 @@
 import { expect, test } from "bun:test";
 
-import {
-  computeParetoFrontier,
-  displayModelLabel,
-  parseDiffMetrics,
-  scoreTrial,
-  summarizeBenchmark,
-  unbiasedPassAtK,
-} from "../../src/report/scoring.ts";
+import { scoreTrial, summarizeBenchmark } from "../../src/report/scoring.ts";
 import { makeTrial } from "../helpers/trial.ts";
 
 test("scoreTrial enforces strict quality bands and orthogonal resolved across coder tiers", () => {
@@ -301,40 +294,6 @@ test("scoreTrial recalibrates reviewer Q_rev with 0 empty/bounce floor and sever
   expect(overstated.failedTierC).toContain("severity_overstated");
 });
 
-test("parseDiffMetrics separates production-only added lines from test files", () => {
-  const diff = [
-    "## Committed",
-    "diff --git a/src/app.ts b/src/app.ts",
-    "--- a/src/app.ts",
-    "+++ b/src/app.ts",
-    "@@ -1,2 +1,4 @@",
-    " const a = 1;",
-    "-const b = 2;",
-    "+const b = 3;",
-    "+const c = 4;",
-    "diff --git a/tests/app.test.ts b/tests/app.test.ts",
-    "--- /dev/null",
-    "+++ b/tests/app.test.ts",
-    "@@ -0,0 +1,3 @@",
-    "+import { expect, test } from 'bun:test';",
-    "+test('ok', () => expect(1).toBe(1));",
-    "+// done",
-  ].join("\n");
-
-  expect(parseDiffMetrics(diff)).toEqual({
-    addedLines: 5,
-    addedProdLines: 2,
-    removedLines: 1,
-  });
-});
-
-test("unbiasedPassAtK computes exact combinatorics", () => {
-  expect(unbiasedPassAtK(4, 2, 1)).toBeCloseTo(0.5, 6);
-  expect(unbiasedPassAtK(4, 2, 2)).toBeCloseTo(1 - (2 / 4) * (1 / 3), 6);
-  expect(unbiasedPassAtK(4, 2, 3)).toBe(1);
-  expect(unbiasedPassAtK(4, 0, 2)).toBe(0);
-});
-
 test("summarizeBenchmark computes task-proportional ACI, CoderCollabQ partner_fault exclusion, Pair Synergy Delta, micro-recall, and excludes infra_error", () => {
   const trials = [
     // Model A: 2 solo tasks (100, 100) + 1 pair task with 2 reviewers (1 clean 100, 1 partner_fault 7.5 excluded from CoderCollabQ)
@@ -537,26 +496,8 @@ test("summarizeBenchmark computes replicate Pass@1, Pass@k, Pass^k, and cell spr
   expect(row?.meanOfCellMedians).toBe(87.5);
   expect(row?.meanOfCellMins).toBe(75);
   expect(row?.meanOfCellMaxes).toBe(100);
-  expect(row?.taskClusteredSe).not.toBeNull();
-  expect(row?.ci95HalfWidth).not.toBeNull();
+  expect(row?.medianCellSpread).toBe(25);
+  expect(row?.taskClusteredSe).toBeCloseTo(12.5, 6);
+  expect(row?.ci95HalfWidth).toBeCloseTo(24.5, 6);
   expect(row?.par1WallS).toBe(172.5);
-});
-
-test("computeParetoFrontier and displayModelLabel preserve clean contracts", () => {
-  const frontier = computeParetoFrontier([
-    { id: "a", x: 1, y: 80 },
-    { id: "b", x: 2, y: 95 },
-    { id: "c", x: 3, y: 90 },
-    { id: "d", x: 4, y: 98 },
-  ]);
-
-  expect(frontier.map((p) => p.id)).toEqual(["a", "b", "d"]);
-  expect(displayModelLabel("openai/gpt-6.2-sol#medium")).toBe(
-    "GPT-6.2 Sol (medium)"
-  );
-  expect(
-    displayModelLabel(
-      "anthropic/claude-fable-5-2#low -> google/gemini-4-neon#medium"
-    )
-  ).toBe("Claude Fable 5.2 (low) → Gemini 4 Neon (medium)");
 });

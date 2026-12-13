@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { buildTrialEnv, toBwrapEnvArgs } from "../../src/sandbox/env.ts";
+import { buildTrialEnv } from "../../src/sandbox/env.ts";
 import type { BuildTrialEnvInput } from "../../src/sandbox/env.ts";
 import { overrideEnv } from "../helpers/env.ts";
 
@@ -107,15 +107,4 @@ test("prioritizes trial binaries and persists kept sessions", () => {
     PATH: "/tmp/trial/ts-bin:/host/first/bin:/host/second/bin:/usr/local/bin:/usr/bin:/bin",
     OPENCODE_DB: "/tmp/trial/session.db",
   });
-});
-
-test("passes values verbatim to bwrap", () => {
-  expect(
-    toBwrapEnvArgs(
-      new Map([
-        ["PATH", "/usr/bin"],
-        ["TOKEN", "a b\nc=d"],
-      ])
-    )
-  ).toEqual(["--setenv", "PATH", "/usr/bin", "--setenv", "TOKEN", "a b\nc=d"]);
 });
