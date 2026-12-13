@@ -1,4 +1,12 @@
-import { Deferred, Effect, Exit, Result, TxRef, TxSemaphore } from "effect";
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Option,
+  Result,
+  TxRef,
+  TxSemaphore,
+} from "effect";
 
 import type { EvalTask } from "../tasks/base.ts";
 import { jobProviderIds } from "./types.ts";
@@ -74,15 +82,12 @@ interface PoolOptions {
   readonly onResult?: (completed: readonly TrialResult[]) => void;
 }
 
-const registerSignalStop = (
-  signal: AbortSignal,
-  stopRef: TxRef.TxRef<boolean>
-) =>
-  Effect.gen(function* wireAbortSignal() {
-    const abortDeferred = yield* Deferred.make<boolean>();
+export const makeAbortDeferred = (signal: AbortSignal) =>
+  Effect.gen(function* createAbortDeferred() {
+    const deferred = yield* Deferred.make<boolean>();
 
     const onAbort = (): void => {
-      Deferred.doneUnsafe(abortDeferred, Exit.succeed(true));
+      Deferred.doneUnsafe(deferred, Exit.succeed(true));
     };
 
     yield* Effect.acquireRelease(
@@ -99,11 +104,7 @@ const registerSignalStop = (
         })
     );
 
-    yield* Effect.forkScoped(
-      Deferred.await(abortDeferred).pipe(
-        Effect.andThen(Effect.tx(TxRef.set(stopRef, true)))
-      )
-    );
+    return deferred;
   });
 
 export const runPool = async (
@@ -136,8 +137,10 @@ export const runPool = async (
         const workerSemaphore = yield* TxSemaphore.make(workers);
         const providerSemaphores = new Map<string, TxSemaphore.TxSemaphore>();
         const stopRef = yield* TxRef.make(signal.aborted);
-        let hasError = false;
-        let firstError: unknown;
+
+        const firstErrorRef = yield* TxRef.make<Option.Option<unknown>>(
+          Option.none()
+        );
 
         for (const { providers } of planned) {
           for (const provider of providers) {
@@ -153,26 +156,28 @@ export const runPool = async (
         const completedResults = (): TrialResult[] =>
           results.flatMap((entry) => (entry === undefined ? [] : [entry]));
 
-        const recordFailure = (cause: unknown): Effect.Effect<void> => {
-          if (hasError) {
-            return Effect.void;
-          }
+        const recordFailure = (cause: unknown): Effect.Effect<void> =>
+          Effect.tx(
+            Effect.gen(function* recordPoolFailure() {
+              const existing = yield* TxRef.get(firstErrorRef);
 
-          hasError = true;
-          firstError = cause;
+              if (Option.isNone(existing)) {
+                yield* TxRef.set(firstErrorRef, Option.some(cause));
+                yield* TxRef.set(stopRef, true);
+              }
+            })
+          );
 
-          return Effect.tx(TxRef.set(stopRef, true));
-        };
-
-        yield* registerSignalStop(signal, stopRef);
+        const abortDeferred = yield* makeAbortDeferred(signal);
+        yield* Effect.forkScoped(
+          Deferred.await(abortDeferred).pipe(
+            Effect.andThen(Effect.tx(TxRef.set(stopRef, true)))
+          )
+        );
 
         const runJob = ({ index, job, providers }: (typeof planned)[number]) =>
           Effect.scoped(
             Effect.gen(function* runPooledJob() {
-              if (hasError || signal.aborted) {
-                return;
-              }
-
               const jobProviderSems = providers.flatMap((provider) => {
                 const sem = providerSemaphores.get(provider);
 
@@ -212,23 +217,15 @@ export const runPool = async (
                     : Effect.void
               );
 
-              if (!acquired || hasError || signal.aborted) {
-                return;
-              }
-
-              let work: Promise<TrialResult>;
-
-              try {
-                work = execute(job, signal);
-              } catch (error) {
-                yield* recordFailure(error);
-
+              if (!acquired || signal.aborted) {
                 return;
               }
 
               const outcome = yield* Effect.result(
                 Effect.tryPromise({
-                  try: async () => await work,
+                  // oxlint-disable-next-line typescript/promise-function-async -- Keep synchronous executor throws synchronous so stopRef trips before sibling workers start.
+                  try: (abortSignal) =>
+                    execute(job, AbortSignal.any([signal, abortSignal])),
                   catch: (cause) => cause,
                 })
               );
@@ -258,8 +255,10 @@ export const runPool = async (
           discard: true,
         });
 
-        if (hasError) {
-          return yield* Effect.fail(firstError);
+        const firstError = yield* Effect.tx(TxRef.get(firstErrorRef));
+
+        if (Option.isSome(firstError)) {
+          return yield* Effect.fail(firstError.value);
         }
 
         return completedResults();

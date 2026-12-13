@@ -3,15 +3,7 @@ import { cpSync, readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import nodePath from "node:path";
 
-import {
-  Data,
-  Deferred,
-  Duration,
-  Effect,
-  Exit,
-  Result,
-  Schedule,
-} from "effect";
+import { Data, Deferred, Duration, Effect, Result, Schedule } from "effect";
 
 import { validateModels } from "../config/models.ts";
 import { buildTrialConfig, writeTrialConfig } from "../config/prompts.ts";
@@ -67,6 +59,7 @@ import {
   HARNESS_ROOT,
   walkRegularFiles,
 } from "../util/fs.ts";
+import { makeAbortDeferred } from "./pool.ts";
 import { jobProviderIds, serializeSeededDefects } from "./types.ts";
 import type { RunConfig, TrialJob, TrialResult } from "./types.ts";
 
@@ -128,20 +121,6 @@ const unlinkProvider = (path: string | undefined): void => {
       throw error;
     }
   }
-};
-
-const retryDelayMs = (
-  attempt: number,
-  retryAfterMs: number | null,
-  retryBaseMs = 1000
-): number => {
-  const jitteredMs =
-    retryBaseMs <= 0
-      ? 0
-      : 2 ** (attempt - 1) * retryBaseMs +
-        Math.floor(Math.random() * Math.min(500, retryBaseMs));
-
-  return Math.min(30_000, Math.max(jitteredMs, retryAfterMs ?? 0));
 };
 
 const loadProvidersForTrial = (
@@ -306,34 +285,11 @@ const captureFinalGit = async (
 const trySync = <A>(work: () => A) =>
   Effect.try({ try: work, catch: (cause) => cause });
 
-const tryPromise = <A>(work: () => Promise<A>) =>
+const tryPromise = <A>(work: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({
-    try: async () => await work(),
+    try: async (abortSignal) => await work(abortSignal),
     catch: (cause) => cause,
   });
-
-const registerAbortDeferred = (
-  signal: AbortSignal,
-  abortDeferred: Deferred.Deferred<boolean>
-) => {
-  const onAbort = (): void => {
-    Deferred.doneUnsafe(abortDeferred, Exit.succeed(true));
-  };
-
-  return Effect.acquireRelease(
-    Effect.sync(() => {
-      if (signal.aborted) {
-        onAbort();
-      } else {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-    }),
-    () =>
-      Effect.sync(() => {
-        signal.removeEventListener("abort", onAbort);
-      })
-  );
-};
 
 const acquireOpenCodeServer = (options: {
   readonly repoDir: string;
@@ -344,7 +300,12 @@ const acquireOpenCodeServer = (options: {
 }) =>
   Effect.acquireRelease(
     tryPromise(
-      async () => await startOpenCodeServer({ ...options, startupTimeoutMs })
+      async (abortSignal) =>
+        await startOpenCodeServer({
+          ...options,
+          signal: AbortSignal.any([options.signal, abortSignal]),
+          startupTimeoutMs,
+        })
     ),
     (server) =>
       Effect.promise(async () => {
@@ -791,8 +752,7 @@ const runTrialLifecycle = async (
           })
         );
 
-        const abortDeferred = yield* Deferred.make<boolean>();
-        yield* registerAbortDeferred(signal, abortDeferred);
+        const abortDeferred = yield* makeAbortDeferred(signal);
 
         let isolateFailure = false;
 
@@ -872,12 +832,12 @@ const runTrialLifecycle = async (
                   });
 
                   if (!signal.aborted) {
-                    yield* tryPromise(async () => {
+                    yield* tryPromise(async (abortSignal) => {
                       await waitForLocationReady(
                         server.client,
                         agentRepoDir,
                         activeProviderIds,
-                        signal
+                        AbortSignal.any([signal, abortSignal])
                       );
                     });
 
@@ -969,7 +929,7 @@ const runTrialLifecycle = async (
                   : fixture.prompt;
 
                 return yield* tryPromise(
-                  async () =>
+                  async (abortSignal) =>
                     await runSession({
                       client: server.client,
                       exitPromise: server.exitPromise,
@@ -985,7 +945,7 @@ const runTrialLifecycle = async (
                       wallTimeoutMs: Math.round(
                         task.timeoutSeconds * options.timeoutScale * 1000
                       ),
-                      signal,
+                      signal: AbortSignal.any([signal, abortSignal]),
                     })
                 );
               })
@@ -993,12 +953,39 @@ const runTrialLifecycle = async (
 
           let state = yield* tryPromise(prepareAttempt);
 
-          const retrySchedule = Schedule.recurs(options.apiRetries).pipe(
+          const retryBaseMs = Math.max(0, options.retryBaseMs ?? 1000);
+
+          const retrySchedule = Schedule.exponential(
+            Duration.millis(retryBaseMs)
+          ).pipe(
+            Schedule.jittered,
             Schedule.while(
-              ({ input }) =>
-                !signal.aborted && input instanceof RetryableTrialAttemptError
+              ({ attempt, input }) =>
+                attempt <= options.apiRetries &&
+                !signal.aborted &&
+                input instanceof RetryableTrialAttemptError
             ),
-            Schedule.tap(({ attempt, input }) =>
+            Schedule.modifyDelay(({ duration, input }) => {
+              const retryAfterMs =
+                input instanceof RetryableTrialAttemptError
+                  ? (input.retryAfterMs ?? 0)
+                  : 0;
+
+              const clampedMs = Math.min(
+                30_000,
+                Math.max(Duration.toMillis(duration), retryAfterMs)
+              );
+
+              if (clampedMs <= 0) {
+                return Effect.succeed(Duration.zero);
+              }
+
+              return Effect.raceFirst(
+                Effect.sleep(Duration.millis(clampedMs)),
+                Deferred.await(abortDeferred)
+              ).pipe(Effect.as(Duration.zero));
+            }),
+            Schedule.tap(({ input }) =>
               Effect.gen(function* prepareRetryAttempt() {
                 if (!(input instanceof RetryableTrialAttemptError)) {
                   return;
@@ -1008,24 +995,16 @@ const runTrialLifecycle = async (
                   computeTelemetry(run);
 
                 spentRetryUsd += root_cost_usd + subagent_cost_usd;
+
+                if (signal.aborted) {
+                  return;
+                }
+
                 outerRetries += 1;
                 run = emptyRun();
                 setup = undefined;
                 resetAttempt(trialDir);
                 state = yield* tryPromise(prepareAttempt);
-
-                const delayMs = retryDelayMs(
-                  attempt,
-                  input.retryAfterMs,
-                  options.retryBaseMs
-                );
-
-                if (delayMs > 0) {
-                  yield* Effect.raceFirst(
-                    Effect.sleep(Duration.millis(delayMs)),
-                    Deferred.await(abortDeferred)
-                  );
-                }
               })
             )
           );
