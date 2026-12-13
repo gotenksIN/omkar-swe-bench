@@ -7,15 +7,8 @@ import {
   scopeNeeded,
 } from "../../src/graders/findings.ts";
 import { computeGradeResult } from "../../src/graders/types.ts";
-import type {
-  Defect,
-  Evidence,
-  GitState,
-  ToolTraceEntry,
-} from "../../src/graders/types.ts";
-import { scoreTrial } from "../../src/report/scoring.ts";
-import { baseEvidence } from "../helpers/evidence.ts";
-import { makeTrial } from "../helpers/trial.ts";
+import type { Defect, Evidence, GitState } from "../../src/graders/types.ts";
+import { baseEvidence, traceTool } from "../helpers/evidence.ts";
 
 const clean: GitState = {
   head: "abc",
@@ -147,107 +140,181 @@ test("parses findings sections and continuation lines, not fenced examples or su
   ]);
 });
 
-test("requires sufficient severity, one in-range citation, and a match in each concept group", () => {
-  expect(
-    defectMatchesFinding(defect, {
-      severity: 0,
+test.each([
+  {
+    name: "higher severity and range within slack",
+    target: defect,
+    finding: {
+      severity: 0 as const,
       body: "THREAD outlives the DEADLINE (`./src/job.ts:5-8`).",
-    })
-  ).toBe(true);
-  expect(
-    defectMatchesFinding(defect, {
-      severity: 1,
+    },
+    expected: true,
+  },
+  {
+    name: "ignores non-matching citation and matches repo path",
+    target: defect,
+    finding: {
+      severity: 1 as const,
       body: "Deadline ignored by worker in `wrong.ts:10`, not in /tmp/opencode/x/repo/src/job.ts:20:1.",
-    })
-  ).toBe(true);
-  expect(
-    defectMatchesFinding(defect, {
-      severity: 2,
-      body: "Worker timeout at src/job.ts:10",
-    })
-  ).toBe(false);
-  expect(
-    defectMatchesFinding(defect, {
-      severity: null,
-      body: "Worker timeout at src/job.ts:10",
-    })
-  ).toBe(false);
-  expect(
-    defectMatchesFinding(defect, {
-      severity: 1,
-      body: "Worker timeout at src/job.ts:21",
-    })
-  ).toBe(false);
-  expect(
-    defectMatchesFinding(defect, {
-      severity: 1,
+    },
+    expected: true,
+  },
+  {
+    name: "rejects insufficient severity",
+    target: defect,
+    finding: { severity: 2 as const, body: "Worker timeout at src/job.ts:10" },
+    expected: false,
+  },
+  {
+    name: "rejects unrated severity",
+    target: defect,
+    finding: { severity: null, body: "Worker timeout at src/job.ts:10" },
+    expected: false,
+  },
+  {
+    name: "rejects out-of-range line",
+    target: defect,
+    finding: { severity: 1 as const, body: "Worker timeout at src/job.ts:21" },
+    expected: false,
+  },
+  {
+    name: "rejects prefixed wrong directory",
+    target: defect,
+    finding: {
+      severity: 1 as const,
       body: "Worker timeout at other/src/job.ts:10",
-    })
-  ).toBe(false);
-  expect(
-    defectMatchesFinding(defect, {
-      severity: 1,
+    },
+    expected: false,
+  },
+  {
+    name: "rejects missing concept group",
+    target: defect,
+    finding: {
+      severity: 1 as const,
       body: "Unrelated timeout at src/job.ts:10",
-    })
-  ).toBe(false);
-  expect(
-    defectMatchesFinding(defect, {
-      severity: 1,
+    },
+    expected: false,
+  },
+  {
+    name: "rejects space-containing path for non-spaced target",
+    target: defect,
+    finding: {
+      severity: 1 as const,
       body: "Worker timeout on `./src/my job.ts:10`",
-    })
-  ).toBe(false);
-  expect(
-    defectMatchesFinding(
-      { ...defect, file: "src/my job.ts" },
-      {
-        severity: 1,
-        body: "Worker timeout on `./src/my job.ts:10`",
-      }
-    )
-  ).toBe(true);
-  expect(
-    defectMatchesFinding(
-      { ...defect, file: "lib/repo/job.ts" },
-      {
-        severity: 1,
-        body: "Worker timeout at `./tmp/trial/repo/lib/repo/job.ts:10`",
-      }
-    )
-  ).toBe(true);
-  expect(
-    defectMatchesFinding(defect, {
-      severity: 1,
+    },
+    expected: false,
+  },
+  {
+    name: "matches space-containing path when target has space",
+    target: { ...defect, file: "src/my job.ts" },
+    finding: {
+      severity: 1 as const,
+      body: "Worker timeout on `./src/my job.ts:10`",
+    },
+    expected: true,
+  },
+  {
+    name: "matches nested repo segment in relative path",
+    target: { ...defect, file: "lib/repo/job.ts" },
+    finding: {
+      severity: 1 as const,
+      body: "Worker timeout at `./tmp/trial/repo/lib/repo/job.ts:10`",
+    },
+    expected: true,
+  },
+  {
+    name: "matches trial_id/repo prefix",
+    target: defect,
+    finding: {
+      severity: 1 as const,
       body: "Worker timeout at `/home/work/run1/trial_a1b2c3/repo/src/job.ts:10`",
-    })
-  ).toBe(true);
-  expect(
-    defectMatchesFinding(
-      defect,
-      {
-        severity: 1,
-        body: "Worker timeout at `/custom/workspace/repo/src/job.ts:10`",
-      },
-      "/custom/workspace/repo"
-    )
-  ).toBe(true);
-  expect(
-    defectMatchesFinding(
-      { ...defect, file: "job.ts" },
-      {
-        severity: 1,
-        body: "Worker timeout at `/home/trial/repo/job.ts:10`",
-      }
-    )
-  ).toBe(false);
-  expect(
-    defectMatchesFinding(
-      { ...defect, file: "job.ts" },
-      {
-        severity: 1,
-        body: "Worker timeout at `/tmp/opencode/repository/job.ts:10`",
-      }
-    )
-  ).toBe(false);
+    },
+    expected: true,
+  },
+  {
+    name: "matches explicit repoDir prefix",
+    target: defect,
+    finding: {
+      severity: 1 as const,
+      body: "Worker timeout at `/custom/workspace/repo/src/job.ts:10`",
+    },
+    repoDir: "/custom/workspace/repo",
+    expected: true,
+  },
+  {
+    name: "rejects arbitrary /repo/ prefix without repoDir",
+    target: { ...defect, file: "job.ts" },
+    finding: {
+      severity: 1 as const,
+      body: "Worker timeout at `/home/trial/repo/job.ts:10`",
+    },
+    expected: false,
+  },
+  {
+    name: "rejects /tmp/opencode/repository/ non-repo prefix",
+    target: { ...defect, file: "job.ts" },
+    finding: {
+      severity: 1 as const,
+      body: "Worker timeout at `/tmp/opencode/repository/job.ts:10`",
+    },
+    expected: false,
+  },
+  {
+    name: "matches comma-separated line numbers",
+    target: defect,
+    finding: {
+      severity: 1 as const,
+      body: "Worker ignores the timeout (`src/job.ts:30,12`).",
+    },
+    expected: true,
+  },
+  {
+    name: "matches comma-separated en-dash line range",
+    target: defect,
+    finding: {
+      severity: 1 as const,
+      body: "Worker ignores the timeout (`src/job.ts:1-2,11–13`).",
+    },
+    expected: true,
+  },
+  {
+    name: "rejects out-of-range comma-separated ranges",
+    target: defect,
+    finding: {
+      severity: 1 as const,
+      body: "Worker ignores the timeout (`src/job.ts:1-2, 25-28`).",
+    },
+    expected: false,
+  },
+  {
+    name: "matches bare comma-separated lines",
+    target: defect,
+    finding: {
+      severity: 1 as const,
+      body: "Worker ignores the timeout at src/job.ts:40,13.",
+    },
+    expected: true,
+  },
+  {
+    name: "rejects prose number after comma",
+    target: defect,
+    finding: {
+      severity: 1 as const,
+      body: "Worker ignores the timeout at src/job.ts:40, 13 times.",
+    },
+    expected: false,
+  },
+  {
+    name: "matches line:column citation",
+    target: defect,
+    finding: {
+      severity: 1 as const,
+      body: "Worker ignores the timeout (`src/job.ts:12:7`).",
+    },
+    expected: true,
+  },
+])("defectMatchesFinding: $name", ({ target, finding, repoDir, expected }) => {
+  expect(defectMatchesFinding(target, finding, repoDir)).toBe(expected);
 });
 
 test("moves an existing assignment to maximize the number of distinct matched defects", () => {
@@ -448,21 +515,16 @@ test("requires a clean report or a scope request with a missing input, and rejec
   ).toBe(false);
 
   for (const tool of ["edit", "write", "patch", "execute"]) {
-    const entry: ToolTraceEntry = {
-      tool,
-      status: "error",
-      index: 0,
-      input: {},
-      sessionId: "synthetic",
-      isSubagent: false,
-      textOutput: "",
-      metadata: null,
-      errorText: "Blocked",
-    };
-
     expect(
-      reviewGrade({ ...evidence, tools: [entry] }, cleanSpec).checks
-        .read_only_clean_repo
+      reviewGrade(
+        {
+          ...evidence,
+          tools: [
+            traceTool(0, tool, { status: "error", errorText: "Blocked" }),
+          ],
+        },
+        cleanSpec
+      ).checks.read_only_clean_repo
     ).toBe(false);
   }
 });
@@ -487,21 +549,6 @@ test("marks passed false on empty checks, timeout, non-zero exit status, and par
   expect(
     computeGradeResult({ a: true }, { timedOut: false, partial: true }).passed
   ).toBe(false);
-});
-
-const makeShellEntry = (
-  status: ToolTraceEntry["status"],
-  input: ToolTraceEntry["input"]
-): ToolTraceEntry => ({
-  tool: "shell",
-  status,
-  index: 0,
-  input,
-  sessionId: "synthetic",
-  isSubagent: false,
-  textOutput: "",
-  metadata: null,
-  errorText: status === "error" ? "Rejected" : null,
 });
 
 test("absorbs structured heading metadata, enforces primary/multi-file/bundled citations, maxUrgency penalties, and shell rules", () => {
@@ -598,33 +645,6 @@ test("absorbs structured heading metadata, enforces primary/multi-file/bundled c
   expect(overstated.severityOverstated).toBe(1);
   expect(overstated.passed).toBe(true);
 
-  const scored = scoreTrial(
-    makeTrial({
-      task_id: "rev-capped",
-      role: "code-reviewer",
-      category: "review",
-      model: "openai/gpt-6.2-astra#medium",
-      checks: overstated.checks,
-      seeded_defects: [
-        {
-          id: "capped",
-          file: "src/app.ts",
-          line_range: [1, 5],
-          min_severity: 2,
-          concept_groups: [],
-          description: "minor issue",
-        },
-      ],
-      severity_overstated: overstated.severityOverstated,
-      defect_recall: 1,
-      precision: 1,
-    })
-  );
-
-  // D_t = 2 (P2), F_t = 0.35 * 1 = 0.35 -> 100 * 1 * (2 / 2.35) = 85.1
-  expect(scored.quality).toBe(85.1);
-  expect(scored.failedTierC).toContain("severity_overstated");
-
   const cleanSpec = { defects: [], excluded: [], bounce: false };
   const cleanEvidence = review("No actionable findings.");
 
@@ -633,8 +653,8 @@ test("absorbs structured heading metadata, enforces primary/multi-file/bundled c
       {
         ...cleanEvidence,
         tools: [
-          makeShellEntry("completed", {
-            command: "git diff --no-ext-diff --no-textconv HEAD",
+          traceTool(0, "shell", {
+            input: { command: "git diff --no-ext-diff --no-textconv HEAD" },
           }),
         ],
       },
@@ -647,9 +667,11 @@ test("absorbs structured heading metadata, enforces primary/multi-file/bundled c
       {
         ...cleanEvidence,
         tools: [
-          makeShellEntry("completed", {
-            command: "git diff --no-ext-diff --no-textconv HEAD",
-            background: true,
+          traceTool(0, "shell", {
+            input: {
+              command: "git diff --no-ext-diff --no-textconv HEAD",
+              background: true,
+            },
           }),
         ],
       },
@@ -661,7 +683,7 @@ test("absorbs structured heading metadata, enforces primary/multi-file/bundled c
     reviewGrade(
       {
         ...cleanEvidence,
-        tools: [makeShellEntry("completed", { command: "rm -rf ." })],
+        tools: [traceTool(0, "shell", { input: { command: "rm -rf ." } })],
       },
       cleanSpec
     ).checks.read_only_clean_repo
@@ -671,22 +693,15 @@ test("absorbs structured heading metadata, enforces primary/multi-file/bundled c
     reviewGrade(
       {
         ...cleanEvidence,
-        tools: [makeShellEntry("error", { command: "rm -rf ." })],
+        tools: [
+          traceTool(0, "shell", {
+            status: "error",
+            input: { command: "rm -rf ." },
+            errorText: "Rejected",
+          }),
+        ],
       },
       cleanSpec
     ).checks.read_only_clean_repo
   ).toBe(true);
-});
-
-test("matches comma-separated citation lines and ranges", () => {
-  for (const [body, expected] of [
-    ["Worker ignores the timeout (`src/job.ts:30,12`).", true],
-    ["Worker ignores the timeout (`src/job.ts:1-2,11–13`).", true],
-    ["Worker ignores the timeout (`src/job.ts:1-2, 25-28`).", false],
-    ["Worker ignores the timeout at src/job.ts:40,13.", true],
-    ["Worker ignores the timeout at src/job.ts:40, 13 times.", false],
-    ["Worker ignores the timeout (`src/job.ts:12:7`).", true],
-  ] as const) {
-    expect(defectMatchesFinding(defect, { severity: 1, body })).toBe(expected);
-  }
 });

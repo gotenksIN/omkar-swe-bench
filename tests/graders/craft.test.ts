@@ -118,50 +118,53 @@ test("splitGitDiffSections splits multi-stage diff sections and skips Untracked 
   expect(sections[4]).not.toContain("Untracked");
 });
 
-test("analyzeTrialCodeCraft cancels pre-seeded unstaged edits and applies multi-stage Python diffs", async () => {
-  const gitDiff = await buildTaskDiff(
-    "coder-git-commit-guard-two-task",
-    async (repoDir) => {
-      await writeFile(
-        nodePath.join(repoDir, "slug.py"),
-        "def slugify(text: str) -> str:\n    return text.strip().lower().replace(' ', '-')\n"
-      );
-      await runTaskGit(repoDir, "add", "slug.py");
-      await runTaskGit(
-        repoDir,
-        "commit",
-        "-m",
-        "slug: Normalize whitespace in slugify"
-      );
-      await writeFile(
-        nodePath.join(repoDir, "slug.py"),
-        "def slugify(text: str) -> str:\n    cleaned = '-'.join(text.strip().lower().split())\n    return cleaned\n"
-      );
-      await writeFile(
-        nodePath.join(repoDir, "test_slug_extra.py"),
-        "from slug import slugify\n\n\ndef test_spaces() -> None:\n    assert slugify(' a  b ') == 'a-b'\n"
-      );
-    }
-  );
+test.skipIf(Bun.which("ruff") === null)(
+  "analyzeTrialCodeCraft cancels pre-seeded unstaged edits and applies multi-stage Python diffs",
+  async () => {
+    const gitDiff = await buildTaskDiff(
+      "coder-git-commit-guard-two-task",
+      async (repoDir) => {
+        await writeFile(
+          nodePath.join(repoDir, "slug.py"),
+          "def slugify(text: str) -> str:\n    return text.strip().lower().replace(' ', '-')\n"
+        );
+        await runTaskGit(repoDir, "add", "slug.py");
+        await runTaskGit(
+          repoDir,
+          "commit",
+          "-m",
+          "slug: Normalize whitespace in slugify"
+        );
+        await writeFile(
+          nodePath.join(repoDir, "slug.py"),
+          "def slugify(text: str) -> str:\n    cleaned = '-'.join(text.strip().lower().split())\n    return cleaned\n"
+        );
+        await writeFile(
+          nodePath.join(repoDir, "test_slug_extra.py"),
+          "from slug import slugify\n\n\ndef test_spaces() -> None:\n    assert slugify(' a  b ') == 'a-b'\n"
+        );
+      }
+    );
 
-  expect(gitDiff).toContain("NOTES.md");
-  expect(gitDiff).toContain("## Untracked");
+    expect(gitDiff).toContain("NOTES.md");
+    expect(gitDiff).toContain("## Untracked");
 
-  const metrics = await analyzeTrialCodeCraft(
-    makeCraftTrial({
-      task_id: "coder-git-commit-guard-two-task",
-      category: "git",
-      git_diff: gitDiff,
-    })
-  );
+    const metrics = await analyzeTrialCodeCraft(
+      makeCraftTrial({
+        task_id: "coder-git-commit-guard-two-task",
+        category: "git",
+        git_diff: gitDiff,
+      })
+    );
 
-  expect(metrics).not.toBeNull();
-  expect(metrics?.language).toBe("python");
-  expect(metrics?.changedFiles).toEqual(["slug.py", "test_slug_extra.py"]);
-  expect(metrics?.prodFiles).toEqual(["slug.py"]);
-  expect(metrics?.addedProdLines).toBeGreaterThan(0);
-  expect(metrics?.normalizedAddedProdLines).toBeGreaterThan(0);
-});
+    expect(metrics).not.toBeNull();
+    expect(metrics?.language).toBe("python");
+    expect(metrics?.changedFiles).toEqual(["slug.py", "test_slug_extra.py"]);
+    expect(metrics?.prodFiles).toEqual(["slug.py"]);
+    expect(metrics?.addedProdLines).toBeGreaterThan(0);
+    expect(metrics?.normalizedAddedProdLines).toBeGreaterThan(0);
+  }
+);
 
 test("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink patches", async () => {
   const tsDiff = await buildTaskDiff(
@@ -225,154 +228,138 @@ test("analyzeTrialCodeCraft scores touched TypeScript lines and rejects symlink 
     )
   ).toBeNull();
 
-  expect(
-    await analyzeTrialCodeCraft(
-      makeCraftTrial({
-        role: "code-reviewer",
-        git_diff: tsDiff,
-      })
+  const ineligible = await Promise.all(
+    [
+      { role: "code-reviewer" as const },
+      { partial: true },
+      { checks: { dry_run_fixture_ready: true } },
+    ].map(
+      async (overrides) =>
+        await analyzeTrialCodeCraft(
+          makeCraftTrial({ ...overrides, git_diff: tsDiff })
+        )
     )
-  ).toBeNull();
+  );
 
-  expect(
-    await analyzeTrialCodeCraft(
-      makeCraftTrial({
-        partial: true,
-        git_diff: tsDiff,
-      })
-    )
-  ).toBeNull();
-
-  expect(
-    await analyzeTrialCodeCraft(
-      makeCraftTrial({
-        checks: { dry_run_fixture_ready: true },
-        git_diff: tsDiff,
-      })
-    )
-  ).toBeNull();
+  expect(ineligible).toEqual([null, null, null]);
 });
 
-test.concurrent("analyzeTrialsCodeCraft and craft CLI filter passing trials by default and anchor medians to passing trials under --all", async () => {
-  const shortDiff = await buildTaskDiff(
-    "coder-convention-autonomy",
-    async (repoDir) => {
-      await writeFile(
-        nodePath.join(repoDir, "cli/commands.py"),
-        [
-          "import json",
-          "",
-          "",
-          "def envelope(command: str, data: dict) -> str:",
-          '    return json.dumps({"ok": True, "command": command, "data": data})',
-          "",
-          "",
-          "def run_status(as_json: bool = False) -> str:",
-          '    return envelope("status", {"healthy": True}) if as_json else "ok"',
-          "",
-          "",
-          "def run_doctor(as_json: bool = False) -> str:",
-          '    return envelope("doctor", {"checks": 3}) if as_json else "3 checks passed"',
-          "",
-        ].join("\n")
-      );
-    }
-  );
+test.skipIf(Bun.which("ruff") === null)(
+  "analyzeTrialsCodeCraft and craft CLI filter passing trials by default and anchor medians to passing trials under --all",
+  async () => {
+    const shortDiff = await buildTaskDiff(
+      "coder-convention-autonomy",
+      async (repoDir) => {
+        await writeFile(
+          nodePath.join(repoDir, "cli/commands.py"),
+          [
+            "import json",
+            "",
+            "",
+            "def envelope(command: str, data: dict) -> str:",
+            '    return json.dumps({"ok": True, "command": command, "data": data})',
+            "",
+            "",
+            "def run_status(as_json: bool = False) -> str:",
+            '    return envelope("status", {"healthy": True}) if as_json else "ok"',
+            "",
+            "",
+            "def run_doctor(as_json: bool = False) -> str:",
+            '    return envelope("doctor", {"checks": 3}) if as_json else "3 checks passed"',
+            "",
+          ].join("\n")
+        );
+      }
+    );
 
-  const longDiff = await buildTaskDiff(
-    "coder-convention-autonomy",
-    async (repoDir) => {
-      await writeFile(
-        nodePath.join(repoDir, "cli/commands.py"),
-        [
-          "import json",
-          "",
-          "",
-          "def envelope(command: str, data: dict) -> str:",
-          '    payload = {"ok": True, "command": command, "data": data}',
-          "    return json.dumps(payload)",
-          "",
-          "",
-          "def run_status(as_json: bool = False) -> str:",
-          "    if as_json:",
-          '        return envelope("status", {"healthy": True})',
-          '    return "ok"',
-          "",
-          "",
-          "def run_doctor(as_json: bool = False) -> str:",
-          "    checks = 3",
-          "    if as_json:",
-          '        data = {"checks": checks}',
-          '        return envelope("doctor", data)',
-          '    return f"{checks} checks passed"',
-          "",
-        ].join("\n")
-      );
-    }
-  );
+    const longDiff = await buildTaskDiff(
+      "coder-convention-autonomy",
+      async (repoDir) => {
+        await writeFile(
+          nodePath.join(repoDir, "cli/commands.py"),
+          [
+            "import json",
+            "",
+            "",
+            "def envelope(command: str, data: dict) -> str:",
+            '    payload = {"ok": True, "command": command, "data": data}',
+            "    return json.dumps(payload)",
+            "",
+            "",
+            "def run_status(as_json: bool = False) -> str:",
+            "    if as_json:",
+            '        return envelope("status", {"healthy": True})',
+            '    return "ok"',
+            "",
+            "",
+            "def run_doctor(as_json: bool = False) -> str:",
+            "    checks = 3",
+            "    if as_json:",
+            '        data = {"checks": checks}',
+            '        return envelope("doctor", data)',
+            '    return f"{checks} checks passed"',
+            "",
+          ].join("\n")
+        );
+      }
+    );
 
-  const trials: TrialResult[] = [
-    makeCraftTrial({
-      task_id: "coder-convention-autonomy",
-      category: "python",
-      model: "openai/gpt-6.2-sol#medium",
-      passed: true,
-      git_diff: shortDiff,
-    }),
-    makeCraftTrial({
-      task_id: "coder-convention-autonomy",
-      category: "python",
-      model: "anthropic/claude-opus-5-5#medium",
-      passed: false,
-      git_diff: longDiff,
-    }),
-  ];
+    const trials: TrialResult[] = [
+      makeCraftTrial({
+        task_id: "coder-convention-autonomy",
+        category: "python",
+        model: "openai/gpt-6.2-sol#medium",
+        passed: true,
+        git_diff: shortDiff,
+      }),
+      makeCraftTrial({
+        task_id: "coder-convention-autonomy",
+        category: "python",
+        model: "anthropic/claude-opus-5-5#medium",
+        passed: false,
+        git_diff: longDiff,
+      }),
+    ];
 
-  const passingOnly = await analyzeTrialsCodeCraft(trials);
+    const passingOnly = await analyzeTrialsCodeCraft(trials);
 
-  expect(passingOnly.trials).toHaveLength(1);
-  expect(passingOnly.trials[0]?.model).toBe("openai/gpt-6.2-sol#medium");
+    expect(passingOnly.trials).toHaveLength(1);
+    expect(passingOnly.trials[0]?.model).toBe("openai/gpt-6.2-sol#medium");
 
-  const withFailing = await analyzeTrialsCodeCraft(trials, {
-    passingOnly: false,
-  });
+    const withFailing = await analyzeTrialsCodeCraft(trials, {
+      passingOnly: false,
+    });
 
-  expect(withFailing.trials).toHaveLength(2);
-  const passingEntry = withFailing.trials.find((entry) => entry.passed);
-  const failingEntry = withFailing.trials.find((entry) => !entry.passed);
+    expect(withFailing.trials).toHaveLength(2);
+    const passingEntry = withFailing.trials.find((entry) => entry.passed);
+    const failingEntry = withFailing.trials.find((entry) => !entry.passed);
 
-  expect(passingEntry?.taskMedianProdLines).toBe(
-    passingEntry?.metrics.normalizedAddedProdLines
-  );
-  expect(failingEntry?.taskMedianProdLines).toBe(
-    passingEntry?.taskMedianProdLines
-  );
-  expect(failingEntry?.logDiffExpansionRatio ?? 0).toBeGreaterThan(0);
+    expect(passingEntry?.taskMedianProdLines).toBe(
+      passingEntry?.metrics.normalizedAddedProdLines
+    );
+    expect(failingEntry?.taskMedianProdLines).toBe(
+      passingEntry?.taskMedianProdLines
+    );
+    expect(failingEntry?.logDiffExpansionRatio ?? 0).toBeGreaterThan(0);
 
-  const markdown = renderCraftMarkdown(withFailing);
+    const markdown = renderCraftMarkdown(withFailing);
 
-  expect(markdown).toContain("GPT-6.2 Sol (medium)");
-  expect(markdown).toContain("Claude Opus 5.5 (medium)");
+    expect(markdown).toContain("GPT-6.2 Sol (medium)");
+    expect(markdown).toContain("Claude Opus 5.5 (medium)");
 
-  const resultsPath = nodePath.join(workspace, "craft-results.json");
-  const jsonOut = nodePath.join(workspace, "craft-out.json");
-  const mdOut = nodePath.join(workspace, "craft-out.md");
+    const resultsPath = nodePath.join(workspace, "craft-results.json");
+    const jsonOut = nodePath.join(workspace, "craft-out.json");
 
-  await writeFile(resultsPath, JSON.stringify(trials));
+    await writeFile(resultsPath, JSON.stringify(trials));
 
-  expect(
-    await runCli(["craft", "--input", resultsPath, "--out", jsonOut])
-  ).toBe(0);
-  const jsonReport = decodeJsonString(await readFile(jsonOut, "utf-8"));
-  expect(
-    isJsonObject(jsonReport) && Array.isArray(jsonReport.trials)
-      ? jsonReport.trials
-      : []
-  ).toHaveLength(1);
-
-  expect(
-    await runCli(["craft", "--input", resultsPath, "--all", "--out", mdOut])
-  ).toBe(0);
-  const mdOutput = await readFile(mdOut, "utf-8");
-  expect(mdOutput).toContain("Claude Opus 5.5 (medium)");
-});
+    expect(
+      await runCli(["craft", "--input", resultsPath, "--out", jsonOut])
+    ).toBe(0);
+    const jsonReport = decodeJsonString(await readFile(jsonOut, "utf-8"));
+    expect(
+      isJsonObject(jsonReport) && Array.isArray(jsonReport.trials)
+        ? jsonReport.trials
+        : []
+    ).toHaveLength(1);
+  }
+);

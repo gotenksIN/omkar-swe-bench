@@ -1,11 +1,11 @@
 import { collectBufferedProcess } from "../../src/util/process.ts";
 
-export interface BwrapRunOptions {
+interface BwrapRunOptions {
   readonly chdir: string;
   readonly command: readonly string[];
 }
 
-export interface BwrapRunResult {
+interface BwrapRunResult {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;

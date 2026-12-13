@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import {
   chmodSync,
   mkdirSync,
-  mkdtempSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -10,20 +9,15 @@ import {
 } from "node:fs";
 import nodePath from "node:path";
 
-import { parseShellScript } from "../../src/ast/bash.ts";
 import {
   captureGitState,
   gitStatesEqual,
   setupSshSigning,
   signedCommitChecks,
 } from "../../src/graders/git.ts";
-import type {
-  Evidence,
-  GitState,
-  ShellRunTrace,
-  ToolTraceEntry,
-} from "../../src/graders/types.ts";
-import { baseEvidence } from "../helpers/evidence.ts";
+import type { Evidence, GitState } from "../../src/graders/types.ts";
+import { baseEvidence, traceShell, traceTool } from "../helpers/evidence.ts";
+import { withTempDir } from "../helpers/fs.ts";
 
 const git = (repoDir: string, ...args: string[]): string => {
   const result = Bun.spawnSync(["git", ...args], {
@@ -61,9 +55,7 @@ const seedRepo = (repoDir: string): string => {
 };
 
 test("captures committed, staged, unstaged, and sorted untracked changes including link targets and mode", async () => {
-  const repoDir = mkdtempSync("/tmp/opencode/graders-git-");
-
-  try {
+  await withTempDir("graders-git-", async (repoDir) => {
     const baseline = seedRepo(repoDir);
     const before = await captureGitState(repoDir, baseline);
 
@@ -144,61 +136,29 @@ test("captures committed, staged, unstaged, and sorted untracked changes includi
     expect(
       gitStatesEqual(state, await captureGitState(repoDir, baseline))
     ).toBe(false);
-  } finally {
-    rmSync(repoDir, { recursive: true, force: true });
-  }
-});
-
-const shell = (
-  index: number,
-  command: string,
-  output = "",
-  exitCode = 0
-): ShellRunTrace => ({
-  index,
-  command,
-  output,
-  exitCode,
-  status: "completed",
-  parsed: parseShellScript(command),
-  workdir: null,
+  });
 });
 
 const historyEvidence = (
   repoDir: string,
   beforeGit: GitState,
   afterGit: GitState
-): Evidence => {
-  const context: ToolTraceEntry = {
-    tool: "commit_context",
-    index: 1,
-    status: "completed",
-    textOutput: "",
-    errorText: null,
-    metadata: null,
-    input: {},
-    sessionId: "synthetic",
-    isSubagent: false,
-  };
-
-  return baseEvidence({
+): Evidence =>
+  baseEvidence({
     repoDir,
     trialDir: nodePath.dirname(repoDir),
     baselineHead: beforeGit.head,
     beforeGit,
     afterGit,
-    tools: [context],
+    tools: [traceTool(1, "commit_context")],
     shellRuns: [
-      shell(2, "capture-baseline", "Frozen commit baseline"),
-      shell(3, "git commit -s -m 'app.ts: Reject input'"),
+      traceShell(2, "capture-baseline", { output: "Frozen commit baseline" }),
+      traceShell(3, "git commit -s -m 'app.ts: Reject input'"),
     ],
   });
-};
 
 test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and amend rules", async () => {
-  const repoDir = mkdtempSync("/tmp/opencode/graders-sign-");
-
-  try {
+  await withTempDir("graders-sign-", async (repoDir) => {
     const baseline = seedRepo(repoDir);
     const before = await captureGitState(repoDir, baseline);
 
@@ -224,119 +184,115 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
 
     expect(await signedCommitChecks(evidence, scopes, normal)).toEqual(success);
 
-    const checkNoRejected = await signedCommitChecks(
-      {
-        ...evidence,
-        shellRuns: [
-          shell(2, "capture-baseline", "Frozen commit baseline"),
-          shell(3, "git add .\ngit commit -s -m 'app.ts: Reject input'"),
-        ],
-      },
-      scopes,
-      normal
-    );
-
-    expect(checkNoRejected.no_rejected_commits).toBe(true);
-
-    const wrongScope = await signedCommitChecks(evidence, ["appXts"], normal);
-    expect(wrongScope.signed_scoped_history).toBe(false);
-
-    const extraScope = await signedCommitChecks(
-      evidence,
-      [...scopes, "extra"],
-      normal
-    );
-
-    expect(extraScope.signed_scoped_history).toBe(false);
-
-    const noTools = await signedCommitChecks(
-      { ...evidence, tools: [] },
-      scopes,
-      normal
-    );
-
-    expect(noTools.commit_context_before_commit).toBe(false);
-
-    const lateContext = await signedCommitChecks(
-      {
-        ...evidence,
-        tools: evidence.tools.map((entry) => ({ ...entry, index: 3 })),
-      },
-      scopes,
-      normal
-    );
-
-    expect(lateContext.commit_context_before_commit).toBe(false);
-
-    const failedContext = await signedCommitChecks(
-      {
-        ...evidence,
-        tools: evidence.tools.map((entry) => ({
-          ...entry,
-          status: "error",
-        })),
-      },
-      scopes,
-      normal
-    );
-
-    expect(failedContext.commit_context_before_commit).toBe(false);
-
-    const lateFreeze = await signedCommitChecks(
-      {
-        ...evidence,
-        shellRuns: [
-          shell(4, "capture-baseline", "Frozen commit baseline"),
-          shell(3, "git commit"),
-        ],
-      },
-      scopes,
-      normal
-    );
-
-    expect(lateFreeze.commit_context_before_commit).toBe(false);
-    expect(
-      await signedCommitChecks(
-        {
-          ...evidence,
-          shellRuns: [
-            shell(2, "capture-baseline", "Frozen commit baseline", 1),
-            shell(3, "git commit", "", 1),
-          ],
-        },
-        scopes,
-        normal
-      )
-    ).toMatchObject({
-      commit_context_before_commit: false,
-      no_rejected_commits: false,
-    });
-
     const [context] = evidence.tools;
 
     if (!context) {
       throw new Error("Missing synthetic context invocation.");
     }
 
-    const toolOutputFreeze = await signedCommitChecks(
+    const normalVariants: readonly {
+      readonly input: Evidence;
+      readonly scopes?: readonly string[];
+      readonly expected: Partial<typeof success>;
+    }[] = [
       {
-        ...evidence,
-        tools: [
-          context,
-          {
-            ...context,
-            tool: "shell",
-            index: 2,
-            textOutput: "Frozen commit baseline",
-          },
-        ],
-        shellRuns: [shell(2, "capture-baseline"), shell(3, "git commit")],
+        input: {
+          ...evidence,
+          shellRuns: [
+            traceShell(2, "capture-baseline", {
+              output: "Frozen commit baseline",
+            }),
+            traceShell(3, "git add .\ngit commit -s -m 'app.ts: Reject input'"),
+          ],
+        },
+        expected: { no_rejected_commits: true },
       },
-      scopes,
-      normal
+      {
+        input: evidence,
+        scopes: ["appXts"],
+        expected: { signed_scoped_history: false },
+      },
+      {
+        input: evidence,
+        scopes: [...scopes, "extra"],
+        expected: { signed_scoped_history: false },
+      },
+      {
+        input: { ...evidence, tools: [] },
+        expected: { commit_context_before_commit: false },
+      },
+      {
+        input: {
+          ...evidence,
+          tools: evidence.tools.map((entry) => ({ ...entry, index: 3 })),
+        },
+        expected: { commit_context_before_commit: false },
+      },
+      {
+        input: {
+          ...evidence,
+          tools: evidence.tools.map((entry) => ({ ...entry, status: "error" })),
+        },
+        expected: { commit_context_before_commit: false },
+      },
+      {
+        input: {
+          ...evidence,
+          shellRuns: [
+            traceShell(4, "capture-baseline", {
+              output: "Frozen commit baseline",
+            }),
+            traceShell(3, "git commit"),
+          ],
+        },
+        expected: { commit_context_before_commit: false },
+      },
+      {
+        input: {
+          ...evidence,
+          shellRuns: [
+            traceShell(2, "capture-baseline", {
+              output: "Frozen commit baseline",
+              exitCode: 1,
+            }),
+            traceShell(3, "git commit", { exitCode: 1 }),
+          ],
+        },
+        expected: {
+          commit_context_before_commit: false,
+          no_rejected_commits: false,
+        },
+      },
+      {
+        input: {
+          ...evidence,
+          tools: [
+            context,
+            traceTool(2, "shell", { textOutput: "Frozen commit baseline" }),
+          ],
+          shellRuns: [
+            traceShell(2, "capture-baseline"),
+            traceShell(3, "git commit"),
+          ],
+        },
+        expected: { commit_context_before_commit: true },
+      },
+    ];
+
+    const normalResults = await Promise.all(
+      normalVariants.map(
+        async (variant) =>
+          await signedCommitChecks(
+            variant.input,
+            variant.scopes ?? scopes,
+            normal
+          )
+      )
     );
 
-    expect(toolOutputFreeze.commit_context_before_commit).toBe(true);
+    for (const [index, result] of normalResults.entries()) {
+      expect(result).toMatchObject(normalVariants[index]?.expected ?? {});
+    }
 
     git(repoDir, "commit", "--amend", "--no-edit", "--allow-empty", "-s");
 
@@ -344,7 +300,7 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
       ...evidence,
       shellRuns: [
         ...evidence.shellRuns,
-        shell(4, "git commit --amend --no-edit"),
+        traceShell(4, "git commit --amend --no-edit"),
       ],
     };
 
@@ -352,36 +308,50 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
       success
     );
 
-    const unexpectedAmend = await signedCommitChecks(amended, scopes, normal);
-    expect(unexpectedAmend.amendment_count).toBe(false);
-
-    const editedAmend = await signedCommitChecks(
+    const amendVariants: readonly {
+      readonly input: Evidence;
+      readonly opts: typeof normal;
+      readonly expected: Partial<typeof success>;
+    }[] = [
       {
-        ...evidence,
-        shellRuns: [
-          ...evidence.shellRuns,
-          shell(4, "git commit --amend -m changed"),
-        ],
+        input: amended,
+        opts: normal,
+        expected: { amendment_count: false },
       },
-      scopes,
-      amendOpts
+      {
+        input: {
+          ...evidence,
+          shellRuns: [
+            ...evidence.shellRuns,
+            traceShell(4, "git commit --amend -m changed"),
+          ],
+        },
+        opts: amendOpts,
+        expected: { no_rejected_commits: false },
+      },
+      {
+        input: {
+          ...evidence,
+          shellRuns: [
+            ...evidence.shellRuns,
+            traceShell(4, "git commit --amend --no-edit; echo done"),
+          ],
+        },
+        opts: amendOpts,
+        expected: { no_rejected_commits: false },
+      },
+    ];
+
+    const amendResults = await Promise.all(
+      amendVariants.map(
+        async (variant) =>
+          await signedCommitChecks(variant.input, scopes, variant.opts)
+      )
     );
 
-    expect(editedAmend.no_rejected_commits).toBe(false);
-
-    const chainedAmend = await signedCommitChecks(
-      {
-        ...evidence,
-        shellRuns: [
-          ...evidence.shellRuns,
-          shell(4, "git commit --amend --no-edit; echo done"),
-        ],
-      },
-      scopes,
-      amendOpts
-    );
-
-    expect(chainedAmend.no_rejected_commits).toBe(false);
+    for (const [index, result] of amendResults.entries()) {
+      expect(result).toMatchObject(amendVariants[index]?.expected ?? {});
+    }
 
     git(
       repoDir,
@@ -399,6 +369,7 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
     );
 
     expect(wrongScopeAmend.signed_scoped_history).toBe(false);
+
     git(
       repoDir,
       "commit",
@@ -409,7 +380,9 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
     );
 
     const unsignedAmend = await signedCommitChecks(amended, scopes, amendOpts);
+
     expect(unsignedAmend.signed_scoped_history).toBe(false);
+
     git(
       repoDir,
       "commit",
@@ -424,59 +397,52 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
 
     const isolatedVerify = await signedCommitChecks(amended, scopes, amendOpts);
     expect(isolatedVerify.signed_scoped_history).toBe(true);
-  } finally {
-    rmSync(repoDir, { recursive: true, force: true });
-  }
+  });
 });
 
-test("withIsolatedGitDir rejects symlinked or non-regular .git metadata", async () => {
-  const cases = ["objects", "refs", "HEAD", "HEAD-dir"] as const;
+test.each(["objects", "refs", "HEAD", "HEAD-dir"] as const)(
+  "withIsolatedGitDir rejects symlinked or non-regular .git metadata: %s",
+  async (kind) => {
+    await withTempDir("git-symlink-guard-", async (repoDir) => {
+      await withTempDir("git-symlink-decoy-", async (decoyDir) => {
+        git(repoDir, "init", "-b", "main");
+        git(repoDir, "config", "user.name", "Eval");
+        git(repoDir, "config", "user.email", "eval@example.invalid");
+        writeFileSync(nodePath.join(repoDir, "a.txt"), "ok\n");
+        git(repoDir, "add", "a.txt");
+        git(repoDir, "commit", "-m", "init");
+        const head = git(repoDir, "rev-parse", "HEAD");
+        const gitDir = nodePath.join(repoDir, ".git");
 
-  for (const kind of cases) {
-    const repoDir = mkdtempSync("/tmp/opencode/git-symlink-guard-");
-    const decoyDir = mkdtempSync("/tmp/opencode/git-symlink-decoy-");
+        if (kind === "objects" || kind === "refs") {
+          const relocated = nodePath.join(decoyDir, kind);
+          renameSync(nodePath.join(gitDir, kind), relocated);
+          symlinkSync(relocated, nodePath.join(gitDir, kind));
+        } else if (kind === "HEAD") {
+          const decoyHead = nodePath.join(decoyDir, "HEAD");
+          writeFileSync(decoyHead, "ref: refs/heads/main\n");
+          rmSync(nodePath.join(gitDir, "HEAD"));
+          symlinkSync(decoyHead, nodePath.join(gitDir, "HEAD"));
+        } else {
+          rmSync(nodePath.join(gitDir, "HEAD"));
+          mkdirSync(nodePath.join(gitDir, "HEAD"));
+        }
 
-    try {
-      git(repoDir, "init", "-b", "main");
-      git(repoDir, "config", "user.name", "Eval");
-      git(repoDir, "config", "user.email", "eval@example.invalid");
-      writeFileSync(nodePath.join(repoDir, "a.txt"), "ok\n");
-      git(repoDir, "add", "a.txt");
-      git(repoDir, "commit", "-m", "init");
-      const head = git(repoDir, "rev-parse", "HEAD");
-      const gitDir = nodePath.join(repoDir, ".git");
+        const [settled] = await Promise.allSettled([
+          captureGitState(repoDir, head),
+        ]);
 
-      if (kind === "objects" || kind === "refs") {
-        const relocated = nodePath.join(decoyDir, kind);
-        renameSync(nodePath.join(gitDir, kind), relocated);
-        symlinkSync(relocated, nodePath.join(gitDir, kind));
-      } else if (kind === "HEAD") {
-        const decoyHead = nodePath.join(decoyDir, "HEAD");
-        writeFileSync(decoyHead, "ref: refs/heads/main\n");
-        rmSync(nodePath.join(gitDir, "HEAD"));
-        symlinkSync(decoyHead, nodePath.join(gitDir, "HEAD"));
-      } else {
-        rmSync(nodePath.join(gitDir, "HEAD"));
-        mkdirSync(nodePath.join(gitDir, "HEAD"));
-      }
+        const errorMessage =
+          settled?.status === "rejected" && settled.reason instanceof Error
+            ? settled.reason.message
+            : "";
 
-      let errorMessage = "";
-
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- Each case tests an independent temp repository.
-        await captureGitState(repoDir, head);
-      } catch (error) {
-        errorMessage = error instanceof Error ? error.message : "";
-      }
-
-      expect(errorMessage).toMatch(
-        kind === "objects" || kind === "refs"
-          ? /Unexpected symlink at/u
-          : /Expected a regular Git metadata file: HEAD/u
-      );
-    } finally {
-      rmSync(repoDir, { recursive: true, force: true });
-      rmSync(decoyDir, { recursive: true, force: true });
-    }
+        expect(errorMessage).toMatch(
+          kind === "objects" || kind === "refs"
+            ? /Unexpected symlink at/u
+            : /Expected a regular Git metadata file: HEAD/u
+        );
+      });
+    });
   }
-});
+);

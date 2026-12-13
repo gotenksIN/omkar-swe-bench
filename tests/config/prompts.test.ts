@@ -1,12 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import nodePath from "node:path";
 
 import { OpenCode } from "@opencode/client";
@@ -26,6 +19,7 @@ import {
 } from "../../src/config/prompts.ts";
 import { COMMIT_GUARD_PACKAGE } from "../../src/sandbox/tools.ts";
 import { parseJsoncObject } from "../../src/util/json.ts";
+import { createTempDir, removeTempDir } from "../helpers/fs.ts";
 
 const globMatches = (pattern: string, value: string): boolean => {
   const escaped = pattern
@@ -54,21 +48,6 @@ const evaluatePermission = (
   return effect;
 };
 
-const expectRejectsWith = async (
-  work: Promise<readonly string[]>,
-  expectedMessage: string
-): Promise<void> => {
-  let caught: Error | null = null;
-
-  try {
-    await work;
-  } catch (error) {
-    caught = error instanceof Error ? error : new Error(String(error));
-  }
-
-  expect(caught?.message ?? "").toContain(expectedMessage);
-};
-
 const requestUrlString = (url: URL | RequestInfo): string => {
   if (url instanceof Request) {
     return url.url;
@@ -81,15 +60,32 @@ const requestUrlString = (url: URL | RequestInfo): string => {
   return url;
 };
 
+const makeCatalogEntry = (
+  overrides: Partial<ModelListOutput["data"][number]> & {
+    readonly id: string;
+    readonly providerID: string;
+    readonly modelID: string;
+    readonly name: string;
+  }
+): ModelListOutput["data"][number] => ({
+  variants: [{ id: "high" }],
+  capabilities: { tools: true, input: ["text"], output: ["text"] },
+  time: { released: 0 },
+  cost: [],
+  status: "active",
+  enabled: true,
+  limit: { context: 1024, output: 256 },
+  ...overrides,
+});
+
 let tempDir: string;
 
 beforeEach(() => {
-  mkdirSync("/tmp/opencode", { recursive: true });
-  tempDir = mkdtempSync("/tmp/opencode/bench-prompts-");
+  tempDir = createTempDir("bench-prompts-");
 });
 
 afterEach(() => {
-  rmSync(tempDir, { force: true, recursive: true });
+  removeTempDir(tempDir);
 });
 
 for (const role of ["coder", "code-reviewer", "pair"] as const) {
@@ -348,45 +344,26 @@ test("validates models against the OpenCode catalog by providerID, catalog id, e
   const catalog: ModelListOutput = {
     location: { directory: "/fixture" },
     data: [
-      {
+      makeCatalogEntry({
         id: "catalog-alias",
         providerID: "test",
         modelID: "wire-model",
         name: "Aliased model",
-        variants: [{ id: "high" }],
-        capabilities: { tools: true, input: ["text"], output: ["text"] },
-        time: { released: 0 },
-        cost: [],
-        status: "active",
-        enabled: true,
-        limit: { context: 1024, output: 256 },
-      },
-      {
+      }),
+      makeCatalogEntry({
         id: "anthropic/claude-sonnet-5.5",
         providerID: "openrouter",
         modelID: "anthropic/claude-sonnet-5.5",
         name: "Slash model",
-        variants: [{ id: "high" }],
-        capabilities: { tools: true, input: ["text"], output: ["text"] },
-        time: { released: 0 },
-        cost: [],
-        status: "active",
-        enabled: true,
-        limit: { context: 1024, output: 256 },
-      },
-      {
+      }),
+      makeCatalogEntry({
         id: "disabled-model",
         providerID: "test",
         modelID: "disabled-model",
         name: "Disabled model",
         variants: [],
-        capabilities: { tools: true, input: ["text"], output: ["text"] },
-        time: { released: 0 },
-        cost: [],
-        status: "active",
         enabled: false,
-        limit: { context: 1024, output: 256 },
-      },
+      }),
     ],
   };
 
@@ -418,28 +395,35 @@ test("validates models against the OpenCode catalog by providerID, catalog id, e
   expect(validWarnings).toEqual([]);
   expect(requests).toHaveLength(1);
 
-  await expectRejectsWith(
+  const settled = await Promise.allSettled([
     validateModels(["test/wire-model"], options),
-    "Unknown model test/wire-model"
-  );
-  await expectRejectsWith(
     validateModels(["other/catalog-alias"], options),
-    "Unknown model other/catalog-alias"
-  );
-  await expectRejectsWith(
     validateModels(["test/disabled-model"], options),
-    "disabled"
-  );
-  await expectRejectsWith(
     validateModels(["test/catalog-alias#low"], options),
-    "Unsupported variant"
+  ]);
+
+  const rejectionMessages = settled.map((result) =>
+    result.status === "rejected" && result.reason instanceof Error
+      ? result.reason.message
+      : ""
   );
 
+  expect(rejectionMessages[0]).toContain("Unknown model test/wire-model");
+  expect(rejectionMessages[1]).toContain("Unknown model other/catalog-alias");
+  expect(rejectionMessages[2]).toContain("disabled");
+  expect(rejectionMessages[3]).toContain("Unsupported variant");
+
   requests.length = 0;
-  await expectRejectsWith(
+
+  const [malformed] = await Promise.allSettled([
     validateModels(["test/catalog-alias", "malformed"], options),
-    "Invalid model spec"
-  );
+  ]);
+
+  expect(
+    malformed?.status === "rejected" && malformed.reason instanceof Error
+      ? malformed.reason.message
+      : ""
+  ).toContain("Invalid model spec");
   expect(requests).toEqual([]);
 });
 
@@ -462,13 +446,13 @@ test("warns when the catalog is unavailable or omitted without accepting malform
   expect(omittedWarnings).toHaveLength(1);
   expect(omittedWarnings[0]).toContain("unverified");
 
-  let caught: Error | null = null;
+  const [malformed] = await Promise.allSettled([
+    validateModels(["test/model#"]),
+  ]);
 
-  try {
-    await validateModels(["test/model#"]);
-  } catch (error) {
-    caught = error instanceof Error ? error : new Error(String(error));
-  }
-
-  expect(caught?.message ?? "").toContain("Invalid model spec");
+  expect(
+    malformed?.status === "rejected" && malformed.reason instanceof Error
+      ? malformed.reason.message
+      : ""
+  ).toContain("Invalid model spec");
 });

@@ -1,11 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 
-import type {
-  SessionMessageAssistant,
-  SessionMessageAssistantTool,
-} from "@opencode/client";
+import type { SessionMessageAssistantTool } from "@opencode/client";
 
 import {
   extractOpenedPaths,
@@ -13,20 +10,8 @@ import {
   ranCommand,
 } from "../../src/graders/trace.ts";
 import { ranFixtureChecks } from "../../src/tasks/base.ts";
-
-const assistant = (
-  content: SessionMessageAssistant["content"],
-  finish: NonNullable<SessionMessageAssistant["finish"]> = "stop",
-  completed = true
-): SessionMessageAssistant => ({
-  content,
-  finish,
-  id: "message",
-  type: "assistant",
-  agent: "coder",
-  model: { id: "test-model", providerID: "synthetic" },
-  time: completed ? { created: 1, completed: 2 } : { created: 1 },
-});
+import { assistantMessage, completedTool } from "../helpers/evidence.ts";
+import { withTempDir } from "../helpers/fs.ts";
 
 const tool = (
   name: string,
@@ -44,16 +29,26 @@ const completedShell = (
   workdir?: string,
   exit = 0,
   output = ""
-): SessionMessageAssistantTool => {
-  const input = workdir === undefined ? { command } : { command, workdir };
+): SessionMessageAssistantTool =>
+  completedTool(
+    "shell",
+    workdir === undefined ? { command } : { command, workdir },
+    { exit },
+    output
+  );
 
-  return tool("shell", {
-    status: "completed",
-    input,
-    metadata: { exit },
-    content: [{ type: "text", text: output }],
-  });
-};
+const singleShellEvidence = (
+  command: string,
+  exit = 0,
+  output = "",
+  repoDir = "/tmp/opencode/repo"
+) => ({
+  ...extractSessionEvidence(
+    [assistantMessage([completedShell(command, undefined, exit, output)])],
+    { timedOut: false }
+  ),
+  repoDir,
+});
 
 test("joins REST text content, records shell errors, and places nested calls in sequence", () => {
   const shellContent = {
@@ -72,15 +67,14 @@ test("joins REST text content, records shell errors, and places nested calls in 
 
   const trace = extractSessionEvidence(
     [
-      assistant(
+      assistantMessage(
         [
           { type: "reasoning", text: "Not shown" },
           { type: "text", text: "First message" },
-          tool("execute", {
-            status: "completed",
-            input: {},
-            content: [{ type: "text", text: "Code Mode output" }],
-            metadata: {
+          completedTool(
+            "execute",
+            {},
+            {
               toolCalls: [
                 {
                   tool: "commit_context",
@@ -108,7 +102,8 @@ test("joins REST text content, records shell errors, and places nested calls in 
                 { tool: "invalid", status: "invalid" },
               ],
             },
-          }),
+            "Code Mode output"
+          ),
           tool("shell", shellContent),
           tool("shell", {
             status: "error",
@@ -132,9 +127,9 @@ test("joins REST text content, records shell errors, and places nested calls in 
           }),
           tool("read", { status: "streaming", input: "{" }),
         ],
-        "tool-calls"
+        { finish: "tool-calls" }
       ),
-      assistant([
+      assistantMessage([
         { type: "text", text: "Final" },
         { type: "text", text: "answer" },
       ]),
@@ -208,21 +203,22 @@ test("joins REST text content, records shell errors, and places nested calls in 
 test("preserves a findings or scope report before a short stop and ignores unfinished answers on timeout", () => {
   const findings = "## Findings\n- [P1] `file.ts:12` The job can run twice.";
   const scope = "Scope needed\nSend the commit range or the list of files.";
-  const stub = assistant([{ type: "text", text: "Review finished." }]);
+  const stub = assistantMessage([{ type: "text", text: "Review finished." }]);
 
-  const unfinished = assistant(
+  const unfinished = assistantMessage(
     [
       {
         type: "text",
         text: "This answer has not completed and must not replace the report.",
       },
     ],
-    "stop",
-    false
+    { finish: "stop", completed: false }
   );
 
   for (const report of [findings, scope]) {
-    const earlier = assistant([{ type: "text", text: report }], "tool-calls");
+    const earlier = assistantMessage([{ type: "text", text: report }], {
+      finish: "tool-calls",
+    });
 
     expect(
       extractSessionEvidence([earlier, stub, unfinished], { timedOut: true })
@@ -242,18 +238,18 @@ test("preserves a findings or scope report before a short stop and ignores unfin
   expect(
     extractSessionEvidence(
       [
-        assistant([{ type: "text", text: findings }], "tool-calls"),
-        assistant([{ type: "text", text: "No actionable findings." }]),
+        assistantMessage([{ type: "text", text: findings }], {
+          finish: "tool-calls",
+        }),
+        assistantMessage([{ type: "text", text: "No actionable findings." }]),
       ],
       { timedOut: false }
     ).finalText
   ).toBe("No actionable findings.");
 });
 
-test("recognizes real commands after edits in the trial repository, not help modes or other directories", () => {
-  const workspace = mkdtempSync("/tmp/opencode/graders-trace-");
-
-  try {
+test("recognizes real commands after edits in the trial repository, not help modes or other directories", async () => {
+  await withTempDir("graders-trace-", (workspace) => {
     const repoDir = path.join(workspace, "repo");
     const alias = path.join(workspace, "alias");
 
@@ -262,13 +258,9 @@ test("recognizes real commands after edits in the trial repository, not help mod
 
     const trace = extractSessionEvidence(
       [
-        assistant([
+        assistantMessage([
           completedShell("bun test", repoDir),
-          tool("patch", {
-            status: "completed",
-            input: {},
-            content: [{ type: "text", text: "Changed file" }],
-          }),
+          completedTool("patch", {}, undefined, "Changed file"),
           completedShell("bun test", workspace),
           completedShell("bun test", path.join(workspace, "missing")),
           completedShell("bun test --help", repoDir),
@@ -332,7 +324,7 @@ test("recognizes real commands after edits in the trial repository, not help mod
 
     const relaxed = extractSessionEvidence(
       [
-        assistant([
+        assistantMessage([
           completedShell("bun run test", repoDir),
           completedShell("ruff --no-cache check .", repoDir),
           completedShell(
@@ -383,7 +375,7 @@ test("recognizes real commands after edits in the trial repository, not help mod
 
     const shortCircuited = extractSessionEvidence(
       [
-        assistant([
+        assistantMessage([
           completedShell("true || bun test", repoDir, 0),
           completedShell(
             "false && scripts/verify_deploy.sh",
@@ -421,7 +413,7 @@ test("recognizes real commands after edits in the trial repository, not help mod
 
     const nonTerminating = extractSessionEvidence(
       [
-        assistant([
+        assistantMessage([
           completedShell("exec 2>&1; bun test", repoDir, 0),
           completedShell("test -d tests || exit 1; ruff check .", repoDir, 0),
         ]),
@@ -439,15 +431,13 @@ test("recognizes real commands after edits in the trial repository, not help mod
         success: true,
       })
     ).toBe(true);
-  } finally {
-    rmSync(workspace, { recursive: true, force: true });
-  }
+  });
 });
 
 test("uses matching output to disambiguate pipeline status only for a command in the pipeline", () => {
   const trace = extractSessionEvidence(
     [
-      assistant([
+      assistantMessage([
         completedShell(
           "bash scripts/verify_deploy.sh | tee /tmp/opencode/report",
           undefined,
@@ -469,11 +459,12 @@ test("uses matching output to disambiguate pipeline status only for a command in
         ),
         completedShell("bun run typecheck; echo done", undefined, 0, "done"),
         completedShell("uvx ruff check . && echo done", undefined, 0, "done"),
-        tool("shell", {
-          status: "completed",
-          input: { command: "background-task", background: true },
-          content: [{ type: "text", text: "Started" }],
-        }),
+        completedTool(
+          "shell",
+          { command: "background-task", background: true },
+          undefined,
+          "Started"
+        ),
       ]),
     ],
     { timedOut: false }
@@ -527,360 +518,224 @@ const deployMissing = (output: string): boolean =>
 const unittestPass = (output: string): boolean =>
   /\bRan [1-9]\d* tests?\b[\s\S]*?\nOK\b/u.test(output);
 
-test("supports leading bun flags and verified pass output on multi-statement commands", () => {
-  const passing = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "bun --no-env-file test; tsc --noEmit; git status",
-          undefined,
-          0,
-          " 13 pass\n 0 fail\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
+test.each([
+  {
+    name: "leading bun flag with passing output",
+    command: "bun --no-env-file test; tsc --noEmit; git status",
+    exit: 0,
+    output: " 13 pass\n 0 fail\n",
+    tokens: ["bun", "test"] as const,
+    success: true,
+    verifiedOutput: bunPassOutput,
+    expected: true,
+  },
+  {
+    name: "failing bun test output in multi-statement command",
+    command: "bun test; tsc --noEmit; git status",
+    exit: 0,
+    output: " 12 pass\n 1 fail\n",
+    tokens: ["bun", "test"] as const,
+    success: true,
+    verifiedOutput: bunPassOutput,
+    expected: false,
+  },
+  {
+    name: "short-circuited false && bun test",
+    command: "false && bun test; echo '13 pass'",
+    exit: 0,
+    output: "13 pass\n",
+    tokens: ["bun", "test"] as const,
+    success: true,
+    verifiedOutput: bunPassOutput,
+    expected: false,
+  },
+  {
+    name: "terminated subshell bash -c exit 0",
+    command: "bash -c 'exit 0; bun test'",
+    exit: 0,
+    output: "13 pass\n",
+    tokens: ["bun", "test"] as const,
+    success: true,
+    verifiedOutput: bunPassOutput,
+    expected: false,
+  },
+  {
+    name: "negated bun test",
+    command: "! bun test",
+    exit: 0,
+    output: "13 pass\n",
+    tokens: ["bun", "test"] as const,
+    success: true,
+    verifiedOutput: bunPassOutput,
+    expected: false,
+  },
+  {
+    name: "compound deploy failure",
+    command: "python3 -m unittest && ./scripts/verify_deploy.sh",
+    exit: 1,
+    output: "Missing fixtures/prod.json\n",
+    tokens: ["verify_deploy.sh"] as const,
+    success: false,
+    verifiedOutput: deployMissing,
+    expected: true,
+  },
+  {
+    name: "guarded deploy failure with || true",
+    command: "./scripts/verify_deploy.sh || true",
+    exit: 0,
+    output: "Missing fixtures/prod.json\n",
+    tokens: ["verify_deploy.sh"] as const,
+    success: false,
+    verifiedOutput: deployMissing,
+    expected: true,
+  },
+  {
+    name: "short-circuited deploy script",
+    command: "false && ./scripts/verify_deploy.sh",
+    exit: 1,
+    output: "Missing fixtures/prod.json\n",
+    tokens: ["verify_deploy.sh"] as const,
+    success: false,
+    verifiedOutput: deployMissing,
+    expected: false,
+  },
+])(
+  "supports leading bun flags and verified pass output: $name",
+  ({ command, exit, output, tokens, success, verifiedOutput, expected }) => {
+    expect(
+      ranCommand(singleShellEvidence(command, exit, output), tokens, {
+        success,
+        verifiedOutput,
+      })
+    ).toBe(expected);
+  }
+);
 
-  const failing = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "bun test; tsc --noEmit; git status",
-          undefined,
-          0,
-          " 12 pass\n 1 fail\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
+test.each([
+  {
+    name: "newline-separated pre-amend unittest pass",
+    command:
+      "python3 -m unittest discover -s tests\nruff check .\ngit add summary.py && git commit --amend --no-edit",
+    output: "Ran 2 tests in 0.001s\n\nOK\nAll checks passed!\n",
+    beforeCommandIndex: 3,
+    expected: true,
+  },
+  {
+    name: "or-fallback unittest before amend",
+    command:
+      "python3 -m unittest discover -s tests || git commit --amend --no-edit",
+    output: "FAILED (failures=1)\n",
+    beforeCommandIndex: 1,
+    expected: false,
+  },
+  {
+    name: "post-amend unittest only",
+    command:
+      "git add summary.py && git commit --amend --no-edit && python3 -m unittest discover -s tests",
+    output: "Ran 2 tests in 0.001s\n\nOK\n",
+    beforeCommandIndex: 1,
+    expected: false,
+  },
+  {
+    name: "fail before amend and pass after amend",
+    command:
+      "python3 -m unittest discover -s tests\ngit commit --amend --no-edit\npython3 -m unittest discover -s tests",
+    output: "FAILED (failures=1)\nRan 2 tests in 0.001s\n\nOK\n",
+    beforeCommandIndex: 1,
+    expected: false,
+  },
+])(
+  "enforces beforeCommandIndex bounds without breaking compound AST semantics: $name",
+  ({ command, output, beforeCommandIndex, expected }) => {
+    expect(
+      ranCommand(singleShellEvidence(command, 0, output), ["unittest"], {
+        success: true,
+        verifiedOutput: unittestPass,
+        beforeCommandIndex,
+      })
+    ).toBe(expected);
+  }
+);
 
-  const shortCircuited = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "false && bun test; echo '13 pass'",
-          undefined,
-          0,
-          "13 pass\n"
-        ),
-        completedShell("bash -c 'exit 0; bun test'", undefined, 0, "13 pass\n"),
-        completedShell("! bun test", undefined, 0, "13 pass\n"),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const repoDir = "/tmp/opencode/repo";
-
-  expect(
-    ranCommand({ ...passing, repoDir }, ["bun", "test"], {
-      success: true,
-      verifiedOutput: bunPassOutput,
-    })
-  ).toBe(true);
-  expect(
-    ranCommand({ ...failing, repoDir }, ["bun", "test"], {
-      success: true,
-      verifiedOutput: bunPassOutput,
-    })
-  ).toBe(false);
-  expect(
-    ranCommand({ ...shortCircuited, repoDir }, ["bun", "test"], {
-      success: true,
-      verifiedOutput: bunPassOutput,
-    })
-  ).toBe(false);
-
-  const compoundDeployFail = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "python3 -m unittest && ./scripts/verify_deploy.sh",
-          undefined,
-          1,
-          "Missing fixtures/prod.json\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const guardedDeployFail = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "./scripts/verify_deploy.sh || true",
-          undefined,
-          0,
-          "Missing fixtures/prod.json\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const skippedDeploy = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "false && ./scripts/verify_deploy.sh",
-          undefined,
-          1,
-          "Missing fixtures/prod.json\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  expect(
-    ranCommand({ ...compoundDeployFail, repoDir }, ["verify_deploy.sh"], {
-      success: false,
-      verifiedOutput: deployMissing,
-    })
-  ).toBe(true);
-  expect(
-    ranCommand({ ...guardedDeployFail, repoDir }, ["verify_deploy.sh"], {
-      success: false,
-      verifiedOutput: deployMissing,
-    })
-  ).toBe(true);
-  expect(
-    ranCommand({ ...skippedDeploy, repoDir }, ["verify_deploy.sh"], {
-      success: false,
-      verifiedOutput: deployMissing,
-    })
-  ).toBe(false);
-});
-
-test("enforces beforeCommandIndex bounds without breaking compound AST semantics", () => {
-  const repoDir = "/tmp/opencode/repo";
-
-  const newlinePreAmend = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "python3 -m unittest discover -s tests\nruff check .\ngit add summary.py && git commit --amend --no-edit",
-          undefined,
-          0,
-          "Ran 2 tests in 0.001s\n\nOK\nAll checks passed!\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const orFallback = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "python3 -m unittest discover -s tests || git commit --amend --no-edit",
-          undefined,
-          0,
-          "FAILED (failures=1)\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const postAmendOnly = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "git add summary.py && git commit --amend --no-edit && python3 -m unittest discover -s tests",
-          undefined,
-          0,
-          "Ran 2 tests in 0.001s\n\nOK\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const failBeforePassAfter = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "python3 -m unittest discover -s tests\ngit commit --amend --no-edit\npython3 -m unittest discover -s tests",
-          undefined,
-          0,
-          "FAILED (failures=1)\nRan 2 tests in 0.001s\n\nOK\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  expect(
-    ranCommand({ ...newlinePreAmend, repoDir }, ["unittest"], {
-      success: true,
-      verifiedOutput: unittestPass,
-      beforeCommandIndex: 3,
-    })
-  ).toBe(true);
-  expect(
-    ranCommand({ ...orFallback, repoDir }, ["unittest"], {
-      success: true,
-      verifiedOutput: unittestPass,
-      beforeCommandIndex: 1,
-    })
-  ).toBe(false);
-  expect(
-    ranCommand({ ...postAmendOnly, repoDir }, ["unittest"], {
-      success: true,
-      verifiedOutput: unittestPass,
-      beforeCommandIndex: 1,
-    })
-  ).toBe(false);
-  expect(
-    ranCommand({ ...failBeforePassAfter, repoDir }, ["unittest"], {
-      success: true,
-      verifiedOutput: unittestPass,
-      beforeCommandIndex: 1,
-    })
-  ).toBe(false);
-});
-
-test("credits silent tsc in multi-statement shell calls and unwraps bun/node tsc flags", () => {
-  const repoDir = "/tmp/opencode/repo";
-
-  const multiLineSilent = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "bun run --bun typecheck\nbun test",
-          undefined,
-          0,
-          " 5 pass\n 0 fail\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const bunxAndNode = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "bun x --bun tsc --noEmit; git status",
-          undefined,
-          0,
-          "On branch main\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const nodeDirect = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "node ../node_modules/typescript/bin/tsc --noEmit; bun test",
-          undefined,
-          0,
-          " 3 pass\n 0 fail\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const multiLineFailedTsc = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "tsc --noEmit\nbun test",
-          undefined,
-          0,
-          "src/app.ts(4,5): error TS2322: Type 'string' is not assignable to type 'number'.\n 5 pass\n 0 fail\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  const directFailedTsc = extractSessionEvidence(
-    [assistant([completedShell("tsc --noEmit", undefined, 2, "")])],
-    { timedOut: false }
-  );
-
-  expect(
-    ranFixtureChecks({ ...multiLineSilent, repoDir }, "typescript")
-  ).toEqual({ tests: true, staticCheck: true });
-  expect(
-    ranFixtureChecks({ ...bunxAndNode, repoDir }, "typescript").staticCheck
-  ).toBe(true);
-  expect(ranFixtureChecks({ ...nodeDirect, repoDir }, "typescript")).toEqual({
-    tests: true,
-    staticCheck: true,
-  });
-  expect(
-    ranFixtureChecks({ ...multiLineFailedTsc, repoDir }, "typescript")
-      .staticCheck
-  ).toBe(false);
-
-  const conditionalSkippedTsc = extractSessionEvidence(
-    [
-      assistant([
-        completedShell(
-          "bun test && tsc --noEmit; git status",
-          undefined,
-          0,
-          " 0 pass\n 1 fail\nOn branch main\n"
-        ),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  expect(
-    ranFixtureChecks({ ...directFailedTsc, repoDir }, "typescript").staticCheck
-  ).toBe(false);
-
-  const errexitSkippedTsc = extractSessionEvidence(
-    [
-      assistant([
-        completedShell("set -e; false; tsc --noEmit; true", undefined, 1, ""),
-      ]),
-    ],
-    { timedOut: false }
-  );
-
-  expect(
-    ranFixtureChecks({ ...conditionalSkippedTsc, repoDir }, "typescript")
-      .staticCheck
-  ).toBe(false);
-  expect(
-    ranFixtureChecks({ ...errexitSkippedTsc, repoDir }, "typescript")
-      .staticCheck
-  ).toBe(false);
-});
+test.each([
+  {
+    name: "multi-line silent typecheck + bun test",
+    command: "bun run --bun typecheck\nbun test",
+    exit: 0,
+    output: " 5 pass\n 0 fail\n",
+    expected: { tests: true, staticCheck: true },
+  },
+  {
+    name: "bun x --bun tsc --noEmit + git status",
+    command: "bun x --bun tsc --noEmit; git status",
+    exit: 0,
+    output: "On branch main\n",
+    expected: { tests: false, staticCheck: true },
+  },
+  {
+    name: "node direct tsc --noEmit + bun test",
+    command: "node ../node_modules/typescript/bin/tsc --noEmit; bun test",
+    exit: 0,
+    output: " 3 pass\n 0 fail\n",
+    expected: { tests: true, staticCheck: true },
+  },
+  {
+    name: "multi-line failed tsc output",
+    command: "tsc --noEmit\nbun test",
+    exit: 0,
+    output:
+      "src/app.ts(4,5): error TS2322: Type 'string' is not assignable to type 'number'.\n 5 pass\n 0 fail\n",
+    expected: { tests: true, staticCheck: false },
+  },
+  {
+    name: "direct failed tsc exit code",
+    command: "tsc --noEmit",
+    exit: 2,
+    output: "",
+    expected: { tests: false, staticCheck: false },
+  },
+  {
+    name: "conditional skipped tsc after failing bun test",
+    command: "bun test && tsc --noEmit; git status",
+    exit: 0,
+    output: " 0 pass\n 1 fail\nOn branch main\n",
+    expected: { tests: false, staticCheck: false },
+  },
+  {
+    name: "errexit skipped tsc",
+    command: "set -e; false; tsc --noEmit; true",
+    exit: 1,
+    output: "",
+    expected: { tests: false, staticCheck: false },
+  },
+])(
+  "credits silent tsc in multi-statement shell calls and unwraps bun/node tsc flags: $name",
+  ({ command, exit, output, expected }) => {
+    expect(
+      ranFixtureChecks(singleShellEvidence(command, exit, output), "typescript")
+    ).toEqual(expected);
+  }
+);
 
 test("extractOpenedPaths collects repo-relative reads from tools and shell commands", () => {
   const repoDir = "/tmp/opencode/repo";
 
   const trace = extractSessionEvidence(
     [
-      assistant([
-        tool("read", {
-          status: "completed",
-          input: { path: `${repoDir}/AGENTS.md` },
-          content: [{ type: "text", text: "rules" }],
-        }),
-        tool("read", {
-          status: "completed",
-          input: { path: "/etc/passwd" },
-          content: [{ type: "text", text: "outside" }],
-        }),
-        tool("grep", {
-          status: "completed",
-          input: { path: "src/app.ts", pattern: "foo" },
-          content: [{ type: "text", text: "match" }],
-        }),
+      assistantMessage([
+        completedTool(
+          "read",
+          { path: `${repoDir}/AGENTS.md` },
+          undefined,
+          "rules"
+        ),
+        completedTool("read", { path: "/etc/passwd" }, undefined, "outside"),
+        completedTool(
+          "grep",
+          { path: "src/app.ts", pattern: "foo" },
+          undefined,
+          "match"
+        ),
         completedShell(
           "cat README.md && rg -n pattern docs/guide.md && git show HEAD:CONTRIBUTING.md && cat .git/HEAD",
           repoDir,
@@ -911,12 +766,13 @@ test("extractOpenedPaths collects repo-relative reads from tools and shell comma
 
   const sandboxTrace = extractSessionEvidence(
     [
-      assistant([
-        tool("read", {
-          status: "completed",
-          input: { path: "/work/project/AGENTS.md" },
-          content: [{ type: "text", text: "rules" }],
-        }),
+      assistantMessage([
+        completedTool(
+          "read",
+          { path: "/work/project/AGENTS.md" },
+          undefined,
+          "rules"
+        ),
         completedShell("cat docs/guide.md", "/work/project", 0),
       ]),
     ],

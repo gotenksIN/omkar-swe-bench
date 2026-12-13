@@ -266,6 +266,39 @@ test("scoreTrial recalibrates reviewer Q_rev with 0 empty/bounce floor and sever
 
   expect(failedBounce.quality).toBe(0);
   expect(failedBounce.failedTierA).toEqual(["bounce_correctness"]);
+
+  // Overstated severity applies Tier C penalty (D_t = 2 (P2), F_t = 0.35 * 1 -> 100 * 2 / 2.35 = 85.1)
+  const overstated = scoreTrial(
+    makeTrial({
+      task_id: "rev-capped",
+      role: "code-reviewer",
+      category: "review",
+      model: "openai/gpt-6.2-astra#medium",
+      checks: {
+        caught_timeout: true,
+        precision_no_false_alarms: true,
+        exclusion_respected: true,
+        bounce_correctness: true,
+        read_only_clean_repo: true,
+      },
+      seeded_defects: [
+        {
+          id: "capped",
+          file: "src/app.ts",
+          line_range: [1, 5],
+          min_severity: 2,
+          concept_groups: [],
+          description: "minor issue",
+        },
+      ],
+      severity_overstated: 1,
+      defect_recall: 1,
+      precision: 1,
+    })
+  );
+
+  expect(overstated.quality).toBe(85.1);
+  expect(overstated.failedTierC).toContain("severity_overstated");
 });
 
 test("parseDiffMetrics separates production-only added lines from test files", () => {
@@ -506,6 +539,7 @@ test("summarizeBenchmark computes replicate Pass@1, Pass@k, Pass^k, and cell spr
   expect(row?.meanOfCellMaxes).toBe(100);
   expect(row?.taskClusteredSe).not.toBeNull();
   expect(row?.ci95HalfWidth).not.toBeNull();
+  expect(row?.par1WallS).toBe(172.5);
 });
 
 test("computeParetoFrontier and displayModelLabel preserve clean contracts", () => {
