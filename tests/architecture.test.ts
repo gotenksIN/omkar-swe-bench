@@ -381,3 +381,27 @@ test("post-trial probes enforce --unshare-net and fail closed on sandbox launch 
     rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+test("README.md stage task counts stay in sync with tasksForPhase", () => {
+  const readme = readFileSync(nodePath.join(REPO_ROOT, "README.md"), "utf-8");
+
+  const expectedPhases = [
+    ["coder", tasksForPhase("coder").length],
+    ["reviewer", tasksForPhase("reviewer").length],
+    ["pair", tasksForPhase("pair").length],
+    ["all", tasksForPhase("all").length],
+  ] as const;
+
+  for (const [phase, expectedCount] of expectedPhases) {
+    const match = new RegExp(
+      `\\|\\s*\`--phase ${phase}\`\\s*\\|\\s*\\*{0,2}(\\d+)\\*{0,2}\\s*\\|`,
+      "u"
+    ).exec(readme);
+
+    if (match === null) {
+      throw new Error(`Missing --phase ${phase} row in README.md`);
+    }
+
+    expect(Number(match[1])).toBe(expectedCount);
+  }
+});
