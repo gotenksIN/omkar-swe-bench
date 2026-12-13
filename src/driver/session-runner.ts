@@ -355,8 +355,60 @@ const isLifecycleEvent = (
   event.type === "session.idle" ||
   event.type === "session.status";
 
-const toError = (cause: unknown): Error =>
+export const toError = (cause: unknown): Error =>
   cause instanceof Error ? cause : new Error(String(cause));
+
+const callClient = <A>(
+  request: (signal: AbortSignal) => Promise<A>
+): Effect.Effect<A, Error> =>
+  Effect.tryPromise({
+    try: async (abortSignal) => await request(abortSignal),
+    catch: toError,
+  });
+
+const buildPermissionReply = (
+  event: Extract<OpenCodeEvent, { type: "permission.asked" }>,
+  sessionID: string,
+  activeRole: "coder" | "code-reviewer",
+  rootSessionId: string | null
+): Parameters<OpenCodeClient["permission"]["reply"]>[0] => {
+  const rejectExternal = event.data.action === "external_directory";
+
+  const isReviewerSession =
+    activeRole === "code-reviewer" ||
+    (rootSessionId !== null && sessionID !== rootSessionId);
+
+  const rejectReviewerMutation =
+    isReviewerSession &&
+    ["edit", "write", "patch", "execute"].includes(event.data.action);
+
+  const allowWorktreeDiff =
+    activeRole === "code-reviewer" && sessionID === rootSessionId;
+
+  const rejectReviewerShell =
+    isReviewerSession &&
+    event.data.action === "shell" &&
+    (event.data.resources.length !== 1 ||
+      event.data.metadata?.background === true ||
+      !isSafeReviewerShellCommand(event.data.resources[0] ?? "", {
+        allowWorktreeDiff,
+      }));
+
+  if (rejectExternal || rejectReviewerMutation || rejectReviewerShell) {
+    return {
+      sessionID,
+      requestID: event.data.id,
+      decision: "reject",
+      message: permissionRejectReason(
+        rejectExternal,
+        rejectReviewerShell,
+        allowWorktreeDiff
+      ),
+    };
+  }
+
+  return { sessionID, requestID: event.data.id, decision: "once" };
+};
 
 const waitForPoll = (
   wakeup?: Latch.Latch,
@@ -407,21 +459,19 @@ const waitForLocationReadyEffect = (
           yield* wakeup.close;
         }
 
-        const fetchAgents = Effect.tryPromise({
-          try: async (abortSignal) =>
-            await client.agent.list({ location }, { signal: abortSignal }),
-          catch: toError,
-        });
-
-        const fetchProviders = Effect.tryPromise({
-          try: async (abortSignal) =>
-            await client.provider.list({ location }, { signal: abortSignal }),
-          catch: toError,
-        });
-
-        const ready = yield* Effect.all([fetchAgents, fetchProviders], {
-          concurrency: 2,
-        }).pipe(
+        const ready = yield* Effect.all(
+          [
+            callClient(
+              async (signal) =>
+                await client.agent.list({ location }, { signal })
+            ),
+            callClient(
+              async (signal) =>
+                await client.provider.list({ location }, { signal })
+            ),
+          ],
+          { concurrency: 2 }
+        ).pipe(
           Effect.map(([agents, configuredProviders]) => {
             const agentIds = new Set(agents.data.map(({ id }) => id));
 
@@ -489,11 +539,9 @@ const collectSessionMessagesEffect = Effect.fnUntraced(
           ? { sessionID, limit: 200, order: "asc" }
           : { sessionID, limit: 200, cursor };
 
-      const page = yield* Effect.tryPromise({
-        try: async (abortSignal) =>
-          await client.message.list(input, { signal: abortSignal }),
-        catch: toError,
-      });
+      const page = yield* callClient(
+        async (signal) => await client.message.list(input, { signal })
+      );
 
       if (page.data.length === 0) {
         return;
@@ -512,6 +560,128 @@ const collectSessionMessagesEffect = Effect.fnUntraced(
       visited.add(nextCursor);
       cursor = nextCursor;
     }
+  }
+);
+
+const discoverChildrenEffect = Effect.fnUntraced(function* discoverChildren(
+  client: OpenCodeClient,
+  owned: Set<string>,
+  sessionID: string,
+  onOwn?: (childId: string) => void
+) {
+  const jobs = yield* callClient(
+    async (signal) =>
+      await client.experimental.job.list(
+        { sessionID, descendants: true },
+        { signal }
+      )
+  );
+
+  let running = false;
+
+  for (const job of jobs) {
+    if (job.kind === "subagent") {
+      if (onOwn === undefined) {
+        owned.add(job.childSessionID);
+      } else {
+        onOwn(job.childSessionID);
+      }
+    }
+
+    running ||= job.status === "running";
+  }
+
+  return running;
+});
+
+const cancelSessionTreeEffect = Effect.fnUntraced(
+  function* interruptSessionTree(
+    client: OpenCodeClient,
+    repoDir: string,
+    owned: Set<string>,
+    sessionID: string,
+    timeoutMs?: number
+  ) {
+    const interruptRoot = Effect.ignore(
+      callClient(
+        async (signal) =>
+          await client.session.interrupt({ sessionID }, { signal })
+      )
+    );
+
+    const cancelDescendants = Effect.gen(function* cancelChildJobs() {
+      const jobs = yield* callClient(
+        async (signal) =>
+          await client.experimental.job.list(
+            { sessionID, descendants: true },
+            { signal }
+          )
+      ).pipe(Effect.catch(() => Effect.succeed([])));
+
+      const cancellations: Effect.Effect<void>[] = [];
+      const interruptedSessions = new Set<string>([sessionID]);
+
+      for (const job of jobs) {
+        if (job.kind === "subagent") {
+          owned.add(job.childSessionID);
+        }
+
+        if (job.status !== "running") {
+          continue;
+        }
+
+        if (
+          job.kind === "subagent" &&
+          !interruptedSessions.has(job.childSessionID)
+        ) {
+          interruptedSessions.add(job.childSessionID);
+          cancellations.push(
+            Effect.ignore(
+              callClient(
+                async (signal) =>
+                  await client.session.interrupt(
+                    { sessionID: job.childSessionID },
+                    { signal }
+                  )
+              )
+            )
+          );
+        } else if (job.kind === "shell") {
+          cancellations.push(
+            Effect.ignore(
+              callClient(async (signal) => {
+                await client.shell.remove(
+                  { id: job.shellID, location: { directory: repoDir } },
+                  { signal }
+                );
+              })
+            )
+          );
+        } else if (job.kind === "codemode") {
+          cancellations.push(
+            Effect.ignore(
+              callClient(async (signal) => {
+                await client.experimental.job.cancel(
+                  { id: job.id },
+                  { signal }
+                );
+              })
+            )
+          );
+        }
+      }
+
+      if (cancellations.length > 0) {
+        yield* Effect.all(cancellations, { concurrency: "unbounded" });
+      }
+    });
+
+    yield* Effect.all([interruptRoot, cancelDescendants], {
+      concurrency: "unbounded",
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(timeoutMs ?? 1000)),
+      Effect.asVoid
+    );
   }
 );
 
@@ -548,37 +718,6 @@ export const runSession = async ({
   let executionFailure: ErrorDiagnostic | null = null;
   const childExecutionFailures = new Map<string, ErrorDiagnostic>();
   let failure: ErrorDiagnostic | null = null;
-
-  const discoverChildrenEffect = Effect.fnUntraced(function* discoverChildren(
-    sessionID: string,
-    replayUnowned: boolean,
-    onOwn?: (childId: string) => void
-  ) {
-    const jobs = yield* Effect.tryPromise({
-      try: async (abortSignal) =>
-        await client.experimental.job.list(
-          { sessionID, descendants: true },
-          { signal: abortSignal }
-        ),
-      catch: toError,
-    });
-
-    let running = false;
-
-    for (const job of jobs) {
-      if (job.kind === "subagent") {
-        if (replayUnowned && onOwn !== undefined) {
-          onOwn(job.childSessionID);
-        } else {
-          owned.add(job.childSessionID);
-        }
-      }
-
-      running ||= job.status === "running";
-    }
-
-    return running;
-  });
 
   const sessionWorkflow = Effect.scoped(
     Effect.gen(function* runScopedSession() {
@@ -631,62 +770,18 @@ export const runSession = async ({
         } else if (event.type === "session.retry.scheduled") {
           scheduledRetries += 1;
         } else if (event.type === "permission.asked") {
-          const rejectExternal = event.data.action === "external_directory";
+          const reply = buildPermissionReply(
+            event,
+            sessionID,
+            activeRole,
+            rootSessionId
+          );
 
-          const isReviewerSession =
-            activeRole === "code-reviewer" ||
-            (rootSessionId !== null && sessionID !== rootSessionId);
-
-          const rejectReviewerMutation =
-            isReviewerSession &&
-            ["edit", "write", "patch", "execute"].includes(event.data.action);
-
-          const allowWorktreeDiff =
-            activeRole === "code-reviewer" && sessionID === rootSessionId;
-
-          const rejectReviewerShell =
-            isReviewerSession &&
-            event.data.action === "shell" &&
-            (event.data.resources.length !== 1 ||
-              event.data.metadata?.background === true ||
-              !isSafeReviewerShellCommand(event.data.resources[0] ?? "", {
-                allowWorktreeDiff,
-              }));
-
-          if (rejectExternal || rejectReviewerMutation || rejectReviewerShell) {
-            runReply(
-              Effect.tryPromise({
-                try: async (abortSignal) => {
-                  await client.permission.reply(
-                    {
-                      sessionID,
-                      requestID: event.data.id,
-                      decision: "reject",
-                      message: permissionRejectReason(
-                        rejectExternal,
-                        rejectReviewerShell,
-                        allowWorktreeDiff
-                      ),
-                    },
-                    { signal: abortSignal }
-                  );
-                },
-                catch: toError,
-              })
-            );
-          } else {
-            runReply(
-              Effect.tryPromise({
-                try: async (abortSignal) => {
-                  await client.permission.reply(
-                    { sessionID, requestID: event.data.id, decision: "once" },
-                    { signal: abortSignal }
-                  );
-                },
-                catch: toError,
-              })
-            );
-          }
+          runReply(
+            callClient(async (abortSignal) => {
+              await client.permission.reply(reply, { signal: abortSignal });
+            })
+          );
         } else if (
           event.data.form.fields.some((field) => field.type === "external")
         ) {
@@ -699,19 +794,16 @@ export const runSession = async ({
         } else {
           questionFormCount += 1;
           runReply(
-            Effect.tryPromise({
-              try: async (abortSignal) => {
-                await client.session.form.cancel(
-                  {
-                    sessionID,
-                    formID: event.data.form.id,
-                    message:
-                      "Interactive questions are disabled in benchmark runs. Make a reasonable, reversible choice within task scope and continue.",
-                  },
-                  { signal: abortSignal }
-                );
-              },
-              catch: toError,
+            callClient(async (abortSignal) => {
+              await client.session.form.cancel(
+                {
+                  sessionID,
+                  formID: event.data.form.id,
+                  message:
+                    "Interactive questions are disabled in benchmark runs. Make a reasonable, reversible choice within task scope and continue.",
+                },
+                { signal: abortSignal }
+              );
             })
           );
         }
@@ -854,10 +946,7 @@ export const runSession = async ({
 
       if (exitPromise !== undefined) {
         yield* Effect.forkScoped(
-          Effect.tryPromise({
-            try: async (_abortSignal) => await exitPromise,
-            catch: toError,
-          }).pipe(
+          callClient(async () => await exitPromise).pipe(
             Effect.match({
               onSuccess: (code) => {
                 if (!quiescent) {
@@ -896,7 +985,7 @@ export const runSession = async ({
         id: string,
         generation: number
       ) {
-        const running = yield* discoverChildrenEffect(id, true, own);
+        const running = yield* discoverChildrenEffect(client, owned, id, own);
 
         if (!rootIdle) {
           return false;
@@ -909,14 +998,13 @@ export const runSession = async ({
 
         const inboxes = yield* Effect.all(
           polledSessions.map(({ sessionID }) =>
-            Effect.tryPromise({
-              try: async (abortSignal) =>
+            callClient(
+              async (abortSignal) =>
                 await client.session.inbox.list(
                   { sessionID },
                   { signal: abortSignal }
-                ),
-              catch: toError,
-            })
+                )
+            )
           ),
           { concurrency: "unbounded" }
         );
@@ -960,11 +1048,10 @@ export const runSession = async ({
         }
 
         // An inbox item can be consumed before its SSE delivery or busy event reaches us.
-        const active = yield* Effect.tryPromise({
-          try: async (abortSignal) =>
-            await client.session.active({ signal: abortSignal }),
-          catch: toError,
-        });
+        const active = yield* callClient(
+          async (abortSignal) =>
+            await client.session.active({ signal: abortSignal })
+        );
 
         const repliesAfterActive = yield* FiberSet.size(replyFibers);
 
@@ -1022,8 +1109,8 @@ export const runSession = async ({
           pollIntervalMs
         );
 
-        const { id } = yield* Effect.tryPromise({
-          try: async (abortSignal) =>
+        const { id } = yield* callClient(
+          async (abortSignal) =>
             await client.session.create(
               {
                 agent: activeRole,
@@ -1032,21 +1119,17 @@ export const runSession = async ({
                 title: `eval-${trialId}`,
               },
               { signal: abortSignal }
-            ),
-          catch: toError,
-        });
+            )
+        );
 
         rootSessionId = id;
         own(id);
 
-        yield* Effect.tryPromise({
-          try: async (abortSignal) => {
-            await client.session.prompt(
-              { sessionID: id, text: prompt },
-              { signal: abortSignal }
-            );
-          },
-          catch: toError,
+        yield* callClient(async (abortSignal) => {
+          await client.session.prompt(
+            { sessionID: id, text: prompt },
+            { signal: abortSignal }
+          );
         });
 
         yield* waitForQuiescence(id);
@@ -1079,113 +1162,23 @@ export const runSession = async ({
   const abortedBeforeQuiescence = !quiescent && !timedOut && signal.aborted;
   let sentInterrupt = false;
 
-  const cancelSessionTree = Effect.fnUntraced(function* interruptSessionTree(
-    sessionID: string,
-    timeoutMs?: number
-  ) {
+  const cancelTree = (sessionID: string, timeoutMs?: number) => {
     sentInterrupt = true;
 
-    const interruptRoot = Effect.ignore(
-      Effect.tryPromise({
-        try: async (abortSignal) => {
-          await client.session.interrupt(
-            { sessionID },
-            { signal: abortSignal }
-          );
-        },
-        catch: toError,
-      })
+    return cancelSessionTreeEffect(
+      client,
+      repoDir,
+      owned,
+      sessionID,
+      timeoutMs
     );
-
-    const cancelDescendants = Effect.gen(function* cancelChildJobs() {
-      const jobs = yield* Effect.tryPromise({
-        try: async (abortSignal) =>
-          await client.experimental.job.list(
-            { sessionID, descendants: true },
-            { signal: abortSignal }
-          ),
-        catch: toError,
-      }).pipe(Effect.catch(() => Effect.succeed([])));
-
-      const cancellations: Effect.Effect<void>[] = [];
-      const interruptedSessions = new Set<string>([sessionID]);
-
-      for (const job of jobs) {
-        if (job.kind === "subagent") {
-          owned.add(job.childSessionID);
-        }
-
-        if (job.status !== "running") {
-          continue;
-        }
-
-        if (
-          job.kind === "subagent" &&
-          !interruptedSessions.has(job.childSessionID)
-        ) {
-          interruptedSessions.add(job.childSessionID);
-          cancellations.push(
-            Effect.ignore(
-              Effect.tryPromise({
-                try: async (abortSignal) => {
-                  await client.session.interrupt(
-                    { sessionID: job.childSessionID },
-                    { signal: abortSignal }
-                  );
-                },
-                catch: toError,
-              })
-            )
-          );
-        } else if (job.kind === "shell") {
-          cancellations.push(
-            Effect.ignore(
-              Effect.tryPromise({
-                try: async (abortSignal) => {
-                  await client.shell.remove(
-                    { id: job.shellID, location: { directory: repoDir } },
-                    { signal: abortSignal }
-                  );
-                },
-                catch: toError,
-              })
-            )
-          );
-        } else if (job.kind === "codemode") {
-          cancellations.push(
-            Effect.ignore(
-              Effect.tryPromise({
-                try: async (abortSignal) => {
-                  await client.experimental.job.cancel(
-                    { id: job.id },
-                    { signal: abortSignal }
-                  );
-                },
-                catch: toError,
-              })
-            )
-          );
-        }
-      }
-
-      if (cancellations.length > 0) {
-        yield* Effect.all(cancellations, { concurrency: "unbounded" });
-      }
-    });
-
-    yield* Effect.all([interruptRoot, cancelDescendants], {
-      concurrency: "unbounded",
-    }).pipe(
-      Effect.timeoutOption(Duration.millis(timeoutMs ?? 1000)),
-      Effect.asVoid
-    );
-  });
+  };
 
   const collectAfterRun = Effect.fnUntraced(function* collectSessionArtifacts(
     sessionID: string
   ) {
     if (abortedBeforeQuiescence) {
-      yield* cancelSessionTree(sessionID, 500);
+      yield* cancelTree(sessionID, 500);
 
       return;
     }
@@ -1194,14 +1187,14 @@ export const runSession = async ({
       !quiescent &&
       (timedOut || signal.aborted || failure?.errorType === "ExternalFormError")
     ) {
-      yield* cancelSessionTree(sessionID);
+      yield* cancelTree(sessionID);
     }
 
     const collectedExits: (Exit.Exit<void, Error> | undefined)[] = [];
 
     const collected = yield* Effect.gen(function* fetchCollectedMessages() {
       // The last job snapshot can contain children spawned right before quiescence or cancellation.
-      yield* Effect.ignore(discoverChildrenEffect(sessionID, false));
+      yield* Effect.ignore(discoverChildrenEffect(client, owned, sessionID));
 
       const sessionIds = [...owned];
       collectedExits.length = sessionIds.length;
@@ -1255,7 +1248,7 @@ export const runSession = async ({
 
   if (interrupted) {
     if (!sentInterrupt && rootSessionId !== null) {
-      await Effect.runPromise(cancelSessionTree(rootSessionId));
+      await Effect.runPromise(cancelTree(rootSessionId));
     }
 
     failure = diagnostic({

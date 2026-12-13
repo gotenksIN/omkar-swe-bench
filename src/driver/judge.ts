@@ -1,25 +1,14 @@
-import { mkdirSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
-import nodePath from "node:path";
+import { mkdirSync } from "node:fs";
 
 import type { OpenCodeClient } from "@opencode/client";
 import { Effect } from "effect";
 
 import { parseModelRef, parseModelSpec } from "../config/models.ts";
-import { buildTrialConfig, writeTrialConfig } from "../config/prompts.ts";
-import {
-  loadProviderConfig,
-  writeProviderConfig,
-} from "../config/providers.ts";
-import { buildTrialEnv } from "../sandbox/env.ts";
-import { compileMountPlan, SANDBOX_REPO_DIR } from "../sandbox/mount-plan.ts";
-import {
-  discoverHostToolFiles,
-  discoverOpenCodeCaches,
-  refreshOpenCodeModelsCache,
-} from "../sandbox/tools.ts";
-import { ensureDir0700, withTempDir } from "../util/fs.ts";
-import { startOpenCodeServer } from "./server.ts";
+import { buildTrialConfig } from "../config/prompts.ts";
+import { loadProviderConfig } from "../config/providers.ts";
+import { withTempDir } from "../util/fs.ts";
+import { startOpenCodeServer, withIsolatedOpenCodeServer } from "./server.ts";
+import type { StartServerOptions } from "./server.ts";
 
 interface JudgeServerHandle {
   readonly client: {
@@ -39,27 +28,9 @@ export interface IsolatedJudgeServerOptions {
   readonly startupTimeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly startServer?: (
-    options: Parameters<typeof startOpenCodeServer>[0]
+    options: StartServerOptions
   ) => Promise<JudgeServerHandle>;
 }
-
-const unlinkCredentialFile = (filePath: string | null): void => {
-  if (filePath === null) {
-    return;
-  }
-
-  try {
-    unlinkSync(filePath);
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !("code" in error) ||
-      error.code !== "ENOENT"
-    ) {
-      throw error;
-    }
-  }
-};
 
 export const withIsolatedJudgeGenerator = async <T>(
   options: IsolatedJudgeServerOptions,
@@ -70,7 +41,6 @@ export const withIsolatedJudgeGenerator = async <T>(
   const sandboxed = options.sandboxed ?? true;
   const startupTimeoutMs = options.startupTimeoutMs ?? 30_000;
   const signal = options.signal ?? new AbortController().signal;
-  const startServer = options.startServer ?? startOpenCodeServer;
 
   const providers =
     options.providerConfig ??
@@ -81,111 +51,33 @@ export const withIsolatedJudgeGenerator = async <T>(
         : { providersFile: options.providersFile }),
     });
 
+  const { config: trialConfig } = buildTrialConfig({
+    role: "code-reviewer",
+    needsCommitGuard: false,
+    reviewRequirements: "",
+    reviewerBrief: "",
+  });
+
   mkdirSync("/tmp/opencode", { recursive: true });
 
   return await withTempDir("/tmp/opencode/judge-", async (judgeDir) => {
-    const repoDir = nodePath.join(judgeDir, "repo");
-    const configDir = nodePath.join(judgeDir, "config");
-
-    for (const dir of [
-      repoDir,
-      nodePath.join(judgeDir, "home"),
-      configDir,
-      nodePath.join(judgeDir, "data"),
-      nodePath.join(judgeDir, "state"),
-      nodePath.join(judgeDir, "cache"),
-      nodePath.join(judgeDir, "cache", "opencode"),
-    ]) {
-      ensureDir0700(dir);
-    }
-
-    const { config } = buildTrialConfig({
-      role: "code-reviewer",
-      needsCommitGuard: false,
-      reviewRequirements: "",
-      reviewerBrief: "",
-    });
-
-    writeTrialConfig(judgeDir, config);
-
-    const hostToolFiles = discoverHostToolFiles();
-
-    const {
-      opencodeBinCacheDir,
-      opencodeModelsCacheFile: discoveredModelsCacheFile,
-    } = discoverOpenCodeCaches();
-
-    const shouldRefreshModelsCache =
-      options.refreshModelsCache ?? options.startServer === undefined;
-
-    const opencodeModelsCacheFile = shouldRefreshModelsCache
-      ? await refreshOpenCodeModelsCache(signal)
-      : discoveredModelsCacheFile;
-
-    const resolvedHostToolDirs =
-      hostToolFiles.length > 0 ? [nodePath.join(judgeDir, "host-bin")] : [];
-
-    const modelsCatalogPath =
-      opencodeModelsCacheFile === null
-        ? null
-        : nodePath.join(judgeDir, "cache", "opencode", "models.json");
-
-    let providerPath: string | null = null;
+    const startServer = options.startServer ?? startOpenCodeServer;
 
     return await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* runIsolatedJudge() {
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              unlinkCredentialFile(providerPath);
-            })
-          );
-
-          providerPath = writeProviderConfig(judgeDir, providers);
-
-          const mountPlan = sandboxed
-            ? compileMountPlan({
-                trialDir: judgeDir,
-                repoDir,
-                virtualRepoDir: SANDBOX_REPO_DIR,
-                hostHome: homedir(),
-                readOnlyRepo: true,
-                commitGuardCacheDir: null,
-                opencodeBinCacheDir,
-                opencodeModelsCacheFile,
-                tsCompilerDirs: [],
-                hostToolFiles,
-                extraRoFiles: providers.extraRoFiles,
-              })
-            : null;
-
-          const envVars = buildTrialEnv({
+          const server = yield* withIsolatedOpenCodeServer({
             trialDir: judgeDir,
-            tsCompilerDirs: [],
-            resolvedHostToolDirs,
-            keepWorkspaces: false,
-            extraEnvNames: providers.extraEnvNames,
-            modelsCatalogPath,
+            trialConfig,
+            providers,
+            sandboxed,
+            readOnlyRepo: true,
+            refreshModelsCache:
+              options.refreshModelsCache ?? options.startServer === undefined,
+            startupTimeoutMs,
+            signal,
+            startServer,
           });
-
-          const server = yield* Effect.acquireRelease(
-            Effect.tryPromise({
-              try: async (_abortSignal) =>
-                await startServer({
-                  repoDir,
-                  sandboxed,
-                  mountPlan,
-                  envVars,
-                  startupTimeoutMs,
-                  signal,
-                }),
-              catch: (cause) => cause,
-            }),
-            (handle) =>
-              Effect.promise(async () => {
-                await handle.close();
-              })
-          );
 
           const generateText = async (prompt: string): Promise<string> => {
             signal.throwIfAborted();

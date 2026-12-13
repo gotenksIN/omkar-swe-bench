@@ -1,13 +1,35 @@
 /* oxlint-disable eslint/max-classes-per-file -- Effect v4 Schema.TaggedError defines one class per tagged error. */
+import { unlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import nodePath from "node:path";
+
 import { OpenCode } from "@opencode/client";
 import type { OpenCodeClient } from "@opencode/client";
 import { Service } from "@opencode/client/service";
 import { Cause, Duration, Effect, Exit, Option, Schema } from "effect";
+import type { Scope } from "effect";
 
-import { toBwrapEnvArgs } from "../sandbox/env.ts";
+import { writeTrialConfig } from "../config/prompts.ts";
+import { writeProviderConfig } from "../config/providers.ts";
+import type { loadProviderConfig } from "../config/providers.ts";
+import { buildTrialEnv, toBwrapEnvArgs } from "../sandbox/env.ts";
+import {
+  compileMountPlan,
+  containsPath,
+  SANDBOX_REPO_DIR,
+} from "../sandbox/mount-plan.ts";
 import type { MountPlan } from "../sandbox/mount-plan.ts";
 import { killProcessGroup } from "../sandbox/process.ts";
-import { ReadinessTimeoutError } from "./session-runner.ts";
+import {
+  discoverHostToolDirs,
+  discoverHostToolFiles,
+  discoverOpenCodeCaches,
+  FORBIDDEN_HARNESS_MOUNT,
+  refreshOpenCodeModelsCache,
+} from "../sandbox/tools.ts";
+import type { TsCompilerDir } from "../sandbox/tools.ts";
+import { ensureDir0700 } from "../util/fs.ts";
+import { ReadinessTimeoutError, toError } from "./session-runner.ts";
 
 /* oxlint-disable unicorn/throw-new-error -- Schema.TaggedError is a class factory, not an error constructor. */
 class SandboxLaunchError extends Schema.TaggedError<SandboxLaunchError>()(
@@ -24,9 +46,14 @@ class UnexpectedServerExitError extends Schema.TaggedError<UnexpectedServerExitE
   "UnexpectedServerExitError",
   { message: Schema.String }
 ) {}
+
+class MountIsolationError extends Schema.TaggedError<MountIsolationError>()(
+  "MountIsolationError",
+  { message: Schema.String }
+) {}
 /* oxlint-enable unicorn/throw-new-error */
 
-interface StartServerOptions {
+export interface StartServerOptions {
   readonly repoDir: string;
   readonly sandboxed: boolean;
   readonly mountPlan: MountPlan | null;
@@ -60,9 +87,6 @@ const noTimeoutFetch: typeof globalThis.fetch = Object.assign(
     await globalThis.fetch(input, { ...init, timeout: false }),
   { preconnect: globalThis.fetch.preconnect }
 );
-
-const toError = (cause: unknown): Error =>
-  cause instanceof Error ? cause : new Error(String(cause));
 
 const fromPromiseInterruptible = <A>(
   promise: Promise<A>
@@ -377,3 +401,225 @@ export const startOpenCodeServer = async (
     close,
   };
 };
+
+const ISOLATED_WORKSPACE_DIRS = [
+  "repo",
+  "home",
+  "config",
+  nodePath.join("config", "opencode"),
+  "data",
+  "state",
+  "cache",
+  nodePath.join("cache", "opencode"),
+] as const;
+
+const unlinkCredentialFile = (filePath: string | null): void => {
+  if (filePath === null) {
+    return;
+  }
+
+  try {
+    unlinkSync(filePath);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !("code" in error) ||
+      error.code !== "ENOENT"
+    ) {
+      throw error;
+    }
+  }
+};
+
+const validateMountIsolation = (
+  plan: MountPlan,
+  workspaceRoot: string,
+  trialDir: string
+): void => {
+  for (const { source, target, isFile } of plan.binds) {
+    if ([source, target].some((path) => FORBIDDEN_HARNESS_MOUNT.test(path))) {
+      throw new MountIsolationError({
+        message: "The trial mount plan contains a harness lint or AST tool.",
+      });
+    }
+
+    if (
+      (!isFile && containsPath(source, workspaceRoot)) ||
+      (containsPath(workspaceRoot, source) && !containsPath(trialDir, source))
+    ) {
+      throw new MountIsolationError({
+        message: `Mount source ${source} would expose other trial workspaces.`,
+      });
+    }
+  }
+};
+
+interface IsolatedWorkspaceOptions {
+  readonly trialDir: string;
+  readonly repoDir?: string;
+  readonly trialConfig: Parameters<typeof writeTrialConfig>[1];
+  readonly providers: ReturnType<typeof loadProviderConfig>;
+  readonly sandboxed: boolean;
+  readonly readOnlyRepo: boolean;
+  readonly tsCompilerDirs?: readonly TsCompilerDir[];
+  readonly commitGuardCacheDir?: string | null;
+  readonly keepWorkspaces?: boolean;
+  readonly validateWorkspaceRoot?: string;
+  readonly caches?: {
+    readonly opencodeBinCacheDir: string | null;
+    readonly opencodeModelsCacheFile: string | null;
+  };
+  readonly refreshModelsCache?: boolean;
+  readonly signal: AbortSignal;
+}
+
+export interface IsolatedOpenCodeServerOptions<
+  TServer extends { readonly close: () => Promise<void> } = ServerHandle,
+> extends IsolatedWorkspaceOptions {
+  readonly startupTimeoutMs: number;
+  readonly startServer?: (options: StartServerOptions) => Promise<TServer>;
+}
+
+const prepareIsolatedWorkspace = (
+  options: IsolatedWorkspaceOptions
+): Effect.Effect<
+  {
+    readonly repoDir: string;
+    readonly mountPlan: MountPlan | null;
+    readonly envVars: ReadonlyMap<string, string>;
+  },
+  unknown,
+  Scope.Scope
+> =>
+  Effect.gen(function* setupIsolatedWorkspace() {
+    const {
+      trialDir,
+      trialConfig,
+      providers,
+      sandboxed,
+      readOnlyRepo,
+      tsCompilerDirs = [],
+      commitGuardCacheDir = null,
+      keepWorkspaces = false,
+      validateWorkspaceRoot,
+      signal,
+    } = options;
+
+    const repoDir = options.repoDir ?? nodePath.join(trialDir, "repo");
+    let providerPath: string | null = null;
+
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        unlinkCredentialFile(providerPath);
+      })
+    );
+
+    const caches = options.caches ?? discoverOpenCodeCaches();
+
+    const opencodeModelsCacheFile =
+      options.refreshModelsCache === true
+        ? yield* Effect.tryPromise({
+            try: async (abortSignal) =>
+              await refreshOpenCodeModelsCache(
+                AbortSignal.any([signal, abortSignal])
+              ),
+            catch: (cause) => cause,
+          })
+        : caches.opencodeModelsCacheFile;
+
+    return yield* Effect.try({
+      try: () => {
+        for (const rel of ISOLATED_WORKSPACE_DIRS) {
+          ensureDir0700(nodePath.join(trialDir, rel));
+        }
+
+        if (repoDir !== nodePath.join(trialDir, "repo")) {
+          ensureDir0700(repoDir);
+        }
+
+        writeTrialConfig(trialDir, trialConfig);
+        providerPath = writeProviderConfig(trialDir, providers);
+
+        const hostToolFiles = sandboxed ? discoverHostToolFiles() : [];
+
+        const sandboxHostBin =
+          hostToolFiles.length > 0 ? [nodePath.join(trialDir, "host-bin")] : [];
+
+        const resolvedHostToolDirs = sandboxed
+          ? sandboxHostBin
+          : discoverHostToolDirs();
+
+        const modelsCatalogPath =
+          opencodeModelsCacheFile !== null && sandboxed
+            ? nodePath.join(trialDir, "cache", "opencode", "models.json")
+            : opencodeModelsCacheFile;
+
+        const mountPlan =
+          sandboxed || validateWorkspaceRoot !== undefined
+            ? compileMountPlan({
+                trialDir,
+                repoDir,
+                virtualRepoDir: SANDBOX_REPO_DIR,
+                hostHome: homedir(),
+                readOnlyRepo,
+                commitGuardCacheDir,
+                opencodeBinCacheDir: caches.opencodeBinCacheDir,
+                opencodeModelsCacheFile,
+                tsCompilerDirs,
+                hostToolFiles,
+                extraRoFiles: providers.extraRoFiles,
+              })
+            : null;
+
+        if (mountPlan !== null && validateWorkspaceRoot !== undefined) {
+          validateMountIsolation(mountPlan, validateWorkspaceRoot, trialDir);
+        }
+
+        const envVars = buildTrialEnv({
+          trialDir,
+          tsCompilerDirs,
+          resolvedHostToolDirs,
+          keepWorkspaces,
+          extraEnvNames: providers.extraEnvNames,
+          modelsCatalogPath,
+        });
+
+        return { repoDir, mountPlan, envVars };
+      },
+      catch: (cause) => cause,
+    });
+  });
+
+export const withIsolatedOpenCodeServer = <
+  TServer extends { readonly close: () => Promise<void> } = ServerHandle,
+>(
+  options: IsolatedOpenCodeServerOptions<TServer>
+): Effect.Effect<TServer | ServerHandle, unknown, Scope.Scope> =>
+  Effect.gen(function* acquireIsolatedServer() {
+    const startServer = options.startServer ?? startOpenCodeServer;
+
+    const { repoDir, mountPlan, envVars } = yield* prepareIsolatedWorkspace({
+      ...options,
+      refreshModelsCache:
+        options.refreshModelsCache ?? options.startServer === undefined,
+    });
+
+    return yield* Effect.acquireRelease(
+      Effect.tryPromise({
+        try: async (abortSignal) =>
+          await startServer({
+            repoDir,
+            sandboxed: options.sandboxed,
+            mountPlan,
+            envVars,
+            startupTimeoutMs: options.startupTimeoutMs,
+            signal: AbortSignal.any([options.signal, abortSignal]),
+          }),
+        catch: (cause) => cause,
+      }),
+      (server) =>
+        Effect.promise(async () => {
+          await server.close();
+        })
+    );
+  });
