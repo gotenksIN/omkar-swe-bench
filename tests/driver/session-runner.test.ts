@@ -8,15 +8,10 @@ import {
   isRetryableApiFailure,
   runSession,
 } from "../../src/driver/session-runner.ts";
-import {
-  isSafePairReviewerShellCommand,
-  isSafeReviewerShellCommand,
-} from "../../src/graders/reviewer-policy.ts";
 import { decodeJsonString } from "../../src/util/json.ts";
 import type { JsonObject } from "../../src/util/json.ts";
 
 const isJsonObject = Schema.is(Schema.JsonObject);
-
 const repoDir = "/tmp/opencode/session-fixture";
 
 const idle = (id: string): JsonObject => ({
@@ -39,386 +34,106 @@ const formatSseEvent = (
     durable: { aggregateID: "root", seq, version: 1 },
   })}\n\n`;
 
-const fakeOpenCode = (
-  scenario:
-    | "complete"
-    | "readiness-and-settled-reply"
-    | "report-race"
-    | "active-overlap-no-sse"
-    | "child-failure"
-    | "child-active-and-unowned"
-    | "teardown-unowned-error"
-    | "external"
-    | "timeout"
-    | "disconnected"
-    | "not-connected"
-) => {
+type EmitFn = (type: string, data?: JsonObject, created?: number) => void;
+
+interface FakeOpenCodeOptions {
+  readonly activeRole?: "coder" | "code-reviewer";
+  readonly modelSpec?: string;
+  readonly activeProviderIds?: readonly string[];
+  readonly connectOnSse?: boolean;
+  readonly stagedReadiness?: boolean;
+  readonly transientReadinessOnce?: boolean;
+  readonly validateSessionCreate?: boolean;
+  readonly onPrompt?: (context: {
+    readonly emit: EmitFn;
+    readonly closeEvents: () => void;
+    readonly resolveExit: (code: number) => void;
+  }) => void;
+  readonly onJobs?: (poll: number) => Response | readonly JsonObject[];
+  readonly onRootInbox?: (poll: number, emit: EmitFn) => readonly JsonObject[];
+  readonly onGrandchildInbox?: (
+    poll: number,
+    emit: EmitFn
+  ) => readonly JsonObject[];
+  readonly onActive?: (poll: number, emit: EmitFn) => JsonObject;
+  readonly isRootMessagesReady?: () => boolean;
+  readonly isGrandchildMessagesReady?: () => boolean;
+  readonly useExitPromise?: boolean;
+}
+
+const RUNNING_DESCENDANT_JOBS: readonly JsonObject[] = [
+  {
+    id: "job-sub",
+    kind: "subagent",
+    sessionID: "root",
+    childSessionID: "child",
+    status: "running",
+  },
+  {
+    id: "job-sh",
+    kind: "shell",
+    sessionID: "root",
+    shellID: "sh-1",
+    status: "running",
+  },
+  {
+    id: "cm-1",
+    kind: "codemode",
+    sessionID: "root",
+    status: "running",
+  },
+];
+
+const startFakeOpenCode = (options: FakeOpenCodeOptions = {}) => {
+  const activeRole = options.activeRole ?? "coder";
+  const modelSpec = options.modelSpec ?? "synthetic/test-model#fast";
+
+  const activeProviderIds = options.activeProviderIds ?? [
+    "synthetic",
+    "review",
+  ];
+
+  const connectOnSse = options.connectOnSse ?? true;
+  const stagedReadiness = options.stagedReadiness ?? false;
+  const exitControl = Promise.withResolvers<number>();
+
   const calls: string[] = [];
   const actions: JsonObject[] = [];
+
+  const permissionReplies: {
+    readonly id: string;
+    readonly decision: string;
+  }[] = [];
+
+  const interrupts: string[] = [];
+  const cancelledShells: string[] = [];
+  const cancelledJobs: string[] = [];
+
   let events: ReadableStreamDefaultController<string> | undefined;
   let sequence = 0;
   let initialized = false;
-  let polls = 0;
-  let providersReady = false;
-  let agentsReady = false;
-  let servedCompleteProviders = false;
-  let servedCompleteAgents = false;
-  let transientReadinessPending = scenario === "readiness-and-settled-reply";
-  let interrupts = 0;
-
-  let processingReport =
-    scenario === "report-race" || scenario === "active-overlap-no-sse";
-
-  let reportDelivered = scenario !== "report-race";
-  let completeReportDelivered = scenario !== "complete";
-  let childActivePending = scenario === "child-active-and-unowned";
-
-  let activeCleared = !(
-    scenario === "report-race" ||
-    scenario === "active-overlap-no-sse" ||
-    scenario === "child-active-and-unowned"
-  );
-
+  let jobPolls = 0;
+  let activePolls = 0;
   let grandchildInboxPolls = 0;
-  let grandchildInboxDelivered = scenario !== "complete";
-
+  let providersReady = !stagedReadiness;
+  let agentsReady = !stagedReadiness;
+  let servedCompleteProviders = !stagedReadiness;
+  let servedCompleteAgents = !stagedReadiness;
+  let transientReadinessPending = options.transientReadinessOnce ?? false;
   let messagesGate: Promise<undefined> | undefined;
   let onPage2Entered: (() => void) | undefined;
 
-  const emit = (type: string, data: JsonObject = {}, created = 1500): void => {
+  const emit: EmitFn = (type, data = {}, created = 1500) => {
     sequence += 1;
     events?.enqueue(formatSseEvent(sequence, type, data, created));
   };
 
-  const handlePrompt = async (request: Request): Promise<Response> => {
-    expect(decodeJsonString(await request.text())).toEqual({
-      text: "Synthetic task",
-    });
-
-    if (scenario === "disconnected") {
-      events?.close();
-      events = undefined;
-    } else if (scenario === "external") {
-      emit("form.created", {
-        form: {
-          id: "oauth",
-          sessionID: "root",
-          title: "Login",
-          fields: [
-            {
-              type: "external",
-              key: "login",
-              url: "http://127.0.0.1/oauth",
-            },
-          ],
-        },
-      });
-    } else if (scenario === "complete") {
-      emit("permission.asked", {
-        id: "ask",
-        sessionID: "child",
-        action: "edit",
-        resources: ["fixture"],
-      });
-      emit("permission.asked", {
-        id: "ask-ext",
-        sessionID: "root",
-        action: "external_directory",
-        resources: ["/etc/passwd"],
-      });
-      emit(
-        "session.text.started",
-        { sessionID: "root", assistantMessageID: "answer", ordinal: 0 },
-        1520
-      );
-      emit(
-        "session.text.started",
-        { sessionID: "root", assistantMessageID: "answer", ordinal: 1 },
-        1620
-      );
-      emit("session.retry.scheduled", {
-        sessionID: "child",
-        assistantMessageID: "child-answer",
-        attempt: 1,
-      });
-      emit("form.created", {
-        form: {
-          id: "question",
-          sessionID: "root",
-          title: "Continue?",
-          fields: [{ type: "boolean", key: "continue" }],
-        },
-      });
-      emit("session.idle", { sessionID: "root" });
-    } else if (scenario === "readiness-and-settled-reply") {
-      emit("permission.asked", {
-        id: "ask-ext",
-        sessionID: "root",
-        action: "external_directory",
-        resources: ["/etc/passwd"],
-      });
-      emit("permission.asked", {
-        id: "ask-settled",
-        sessionID: "root",
-        action: "external_directory",
-        resources: ["/etc/hosts"],
-      });
-      emit("form.created", {
-        form: {
-          id: "form-settled",
-          sessionID: "root",
-          title: "Continue?",
-          fields: [{ type: "boolean", key: "continue" }],
-        },
-      });
-      emit("session.idle", { sessionID: "root" });
-    } else if (
-      scenario === "report-race" ||
-      scenario === "active-overlap-no-sse"
-    ) {
-      emit("session.idle", { sessionID: "root" });
-    } else if (scenario === "child-failure") {
-      emit("session.execution.failed", {
-        sessionID: "child",
-        error: {
-          type: "ServiceUnavailableError",
-          status: 503,
-          message: "Upstream busy",
-        },
-      });
-      emit("session.idle", { sessionID: "root" });
-    } else if (scenario === "child-active-and-unowned") {
-      emit("permission.asked", {
-        id: "ask",
-        sessionID: "child",
-        action: "edit",
-        resources: ["fixture"],
-      });
-      emit("session.idle", { sessionID: "root" });
-    } else if (scenario === "teardown-unowned-error") {
-      emit("permission.asked", {
-        id: "ask",
-        sessionID: "child",
-        action: "edit",
-        resources: ["fixture"],
-      });
-      emit("form.created", {
-        form: {
-          id: "child-question",
-          sessionID: "child",
-          title: "Continue?",
-          fields: [{ type: "boolean", key: "continue" }],
-        },
-      });
-      emit("session.idle", { sessionID: "root" });
-    }
-
-    return Response.json({ data: {} });
+  const closeEvents = (): void => {
+    events?.close();
+    events = undefined;
   };
 
-  const handleJobs = (searchParams: URLSearchParams): Response => {
-    expect(searchParams.get("sessionID")).toBe("root");
-    expect(searchParams.get("descendants")).toBe("true");
-    polls += 1;
-
-    if (scenario === "teardown-unowned-error") {
-      if (polls === 1) {
-        return Response.json(
-          { _tag: "InternalServerError", message: "Job list failed" },
-          { status: 500 }
-        );
-      }
-
-      return Response.json({
-        data: [
-          {
-            id: "job",
-            kind: "subagent",
-            sessionID: "root",
-            childSessionID: "child",
-            status: "completed",
-          },
-        ],
-      });
-    }
-
-    if (scenario === "child-active-and-unowned") {
-      return Response.json({
-        data:
-          polls >= 2
-            ? [
-                {
-                  id: "job",
-                  kind: "subagent",
-                  sessionID: "root",
-                  childSessionID: "child",
-                  status: "completed",
-                },
-              ]
-            : [],
-      });
-    }
-
-    return Response.json({
-      data:
-        scenario === "complete" ||
-        scenario === "report-race" ||
-        scenario === "child-failure"
-          ? [
-              {
-                id: "job",
-                kind: "subagent",
-                sessionID: "root",
-                childSessionID: "child",
-                status:
-                  scenario === "complete" && polls === 1
-                    ? "running"
-                    : "completed",
-              },
-              ...(polls >= 2
-                ? [
-                    {
-                      id: "nested",
-                      kind: "subagent",
-                      sessionID: "child",
-                      childSessionID: "grandchild",
-                      status: "completed",
-                    },
-                  ]
-                : []),
-            ]
-          : [],
-    });
-  };
-
-  const handleRootInbox = (): Response => {
-    if (
-      scenario === "readiness-and-settled-reply" ||
-      scenario === "report-race" ||
-      scenario === "active-overlap-no-sse" ||
-      scenario === "child-failure" ||
-      scenario === "child-active-and-unowned" ||
-      scenario === "teardown-unowned-error"
-    ) {
-      return Response.json({ data: [] });
-    }
-
-    if (polls <= 2) {
-      return Response.json({ data: [{ id: "child-report" }] });
-    }
-
-    if (polls === 3) {
-      emit("session.inbox.delivered", {
-        sessionID: "root",
-        inboxID: "child-report",
-      });
-      emit("session.status", {
-        sessionID: "root",
-        status: { type: "busy" },
-      });
-      setTimeout(() => {
-        completeReportDelivered = true;
-        emit("session.execution.succeeded", { sessionID: "root" });
-      }, 20);
-    }
-
-    return Response.json({ data: [] });
-  };
-
-  const handleGrandchildInbox = (): Response => {
-    if (scenario === "complete") {
-      grandchildInboxPolls += 1;
-
-      if (grandchildInboxPolls === 1) {
-        return Response.json({ data: [{ id: "nested-task" }] });
-      }
-
-      if (!grandchildInboxDelivered) {
-        grandchildInboxDelivered = true;
-        emit("session.inbox.delivered", {
-          sessionID: "grandchild",
-          inboxID: "nested-task",
-        });
-      }
-    }
-
-    return Response.json({ data: [] });
-  };
-
-  const handleMessages = async (
-    pathname: string,
-    searchParams: URLSearchParams
-  ): Promise<Response> => {
-    expect(searchParams.get("limit")).toBe("200");
-    const cursor = searchParams.get("cursor");
-    const order = searchParams.get("order");
-
-    if (cursor !== null && order !== null) {
-      return Response.json(
-        {
-          _tag: "InvalidCursorError",
-          message: "Cursor cannot be combined with order",
-        },
-        { status: 400 }
-      );
-    }
-
-    if (cursor === null) {
-      expect(order).toBe("asc");
-    }
-
-    if (pathname === "/api/session/root/message") {
-      expect([null, "page-2", "page-3"]).toContain(cursor);
-
-      if (!activeCleared || !reportDelivered || !completeReportDelivered) {
-        return Response.json({
-          data: [idle("premature")],
-          cursor: { previous: null, next: null },
-        });
-      }
-
-      if (scenario === "report-race" && cursor === "page-2") {
-        onPage2Entered?.();
-        await messagesGate;
-      }
-
-      if (cursor === "page-3") {
-        return Response.json({
-          data: [],
-          cursor: { previous: null, next: null },
-        });
-      }
-
-      return Response.json({
-        data: [idle(cursor === null ? "first" : "second")],
-        cursor: { next: cursor === null ? "page-2" : "page-3" },
-      });
-    }
-
-    if (
-      pathname === "/api/session/grandchild/message" &&
-      !grandchildInboxDelivered
-    ) {
-      return Response.json({
-        data: [idle("premature")],
-        cursor: { previous: null, next: null },
-      });
-    }
-
-    if (cursor !== null) {
-      return Response.json({
-        data: [],
-        cursor: { previous: null, next: null },
-      });
-    }
-
-    return Response.json({
-      data: [idle(pathname.includes("grandchild") ? "nested" : "review")],
-      cursor: { next: "done" },
-    });
-  };
-
-  const handleReadinessRoute = (
+  const handleReadiness = (
     pathname: string,
     searchParams: URLSearchParams
   ): Response | null => {
@@ -461,8 +176,8 @@ const fakeOpenCode = (
       }
 
       const data = providersReady
-        ? [{ id: "synthetic" }, { id: "review" }]
-        : [{ id: "synthetic" }];
+        ? activeProviderIds.map((id) => ({ id }))
+        : [{ id: activeProviderIds[0] ?? "synthetic" }];
 
       if (providersReady) {
         servedCompleteProviders = true;
@@ -477,7 +192,7 @@ const fakeOpenCode = (
     return null;
   };
 
-  const handlePermissionOrFormRoute = async (
+  const handlePermissionOrForm = async (
     pathname: string,
     request: Request,
     searchParams: URLSearchParams
@@ -512,6 +227,19 @@ const fakeOpenCode = (
       );
     }
 
+    if (request.method === "POST" && pathname.includes("/permission/")) {
+      const body = decodeJsonString(await request.text());
+
+      if (isJsonObject(body) && Predicate.isString(body.decision)) {
+        permissionReplies.push({
+          id: pathname.split("/").at(-2) ?? "",
+          decision: body.decision,
+        });
+      }
+
+      return new Response(null, { status: 204 });
+    }
+
     if (pathname === "/api/session/root/form/question") {
       expect(request.method).toBe("DELETE");
       expect(searchParams.get("message")).toContain(
@@ -526,10 +254,7 @@ const fakeOpenCode = (
       actions.push({ type: "form-settled" });
 
       return Response.json(
-        {
-          _tag: "FormAlreadySettledError",
-          message: "Form already settled",
-        },
+        { _tag: "FormAlreadySettledError", message: "Form already settled" },
         { status: 409 }
       );
     }
@@ -537,33 +262,245 @@ const fakeOpenCode = (
     return null;
   };
 
-  const handleActive = (): Response => {
-    if (processingReport) {
-      processingReport = false;
+  const handleMessages = async (
+    pathname: string,
+    searchParams: URLSearchParams
+  ): Promise<Response> => {
+    expect(searchParams.get("limit")).toBe("200");
+    const cursor = searchParams.get("cursor");
+    const order = searchParams.get("order");
 
-      if (scenario === "report-race") {
-        setTimeout(() => {
-          reportDelivered = true;
-          emit("session.inbox.delivered", {
-            sessionID: "root",
-            inboxID: "child-report",
-          });
-          emit("session.execution.succeeded", { sessionID: "root" });
-        }, 20);
+    if (cursor !== null && order !== null) {
+      return Response.json(
+        {
+          _tag: "InvalidCursorError",
+          message: "Cursor cannot be combined with order",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (cursor === null) {
+      expect(order).toBe("asc");
+    }
+
+    if (pathname === "/api/session/root/message") {
+      expect([null, "page-2", "page-3"]).toContain(cursor);
+
+      if (
+        options.isRootMessagesReady !== undefined &&
+        !options.isRootMessagesReady()
+      ) {
+        return Response.json({
+          data: [idle("premature")],
+          cursor: { previous: null, next: null },
+        });
       }
 
-      return Response.json({ data: { root: { type: "running" } } });
+      if (cursor === "page-2" && messagesGate !== undefined) {
+        onPage2Entered?.();
+        await messagesGate;
+      }
+
+      if (cursor === "page-3") {
+        return Response.json({
+          data: [],
+          cursor: { previous: null, next: null },
+        });
+      }
+
+      return Response.json({
+        data: [idle(cursor === null ? "first" : "second")],
+        cursor: { next: cursor === null ? "page-2" : "page-3" },
+      });
     }
 
-    if (childActivePending) {
-      childActivePending = false;
-
-      return Response.json({ data: { child: { type: "running" } } });
+    if (
+      pathname === "/api/session/grandchild/message" &&
+      options.isGrandchildMessagesReady !== undefined &&
+      !options.isGrandchildMessagesReady()
+    ) {
+      return Response.json({
+        data: [idle("premature")],
+        cursor: { previous: null, next: null },
+      });
     }
 
-    activeCleared = true;
+    if (cursor !== null) {
+      return Response.json({
+        data: [],
+        cursor: { previous: null, next: null },
+      });
+    }
 
-    return Response.json({ data: {} });
+    return Response.json({
+      data: [idle(pathname.includes("grandchild") ? "nested" : "review")],
+      cursor: { next: "done" },
+    });
+  };
+
+  const handleCancelOrInterrupt = (
+    method: string,
+    pathname: string
+  ): Response | null => {
+    const interruptMatch = /^\/api\/session\/(?<id>[^/]+)\/interrupt$/u.exec(
+      pathname
+    );
+
+    if (method === "POST" && interruptMatch?.groups?.id !== undefined) {
+      interrupts.push(interruptMatch.groups.id);
+
+      return Response.json({ interrupted: true });
+    }
+
+    const shellMatch = /^\/api\/shell\/(?<id>[^/]+)$/u.exec(pathname);
+
+    if (method === "DELETE" && shellMatch?.groups?.id !== undefined) {
+      cancelledShells.push(shellMatch.groups.id);
+
+      return new Response(null, { status: 204 });
+    }
+
+    const jobCancelMatch =
+      /^\/api\/experimental\/job\/(?<id>[^/]+)\/cancel$/u.exec(pathname);
+
+    if (method === "POST" && jobCancelMatch?.groups?.id !== undefined) {
+      cancelledJobs.push(jobCancelMatch.groups.id);
+
+      return Response.json({ cancelled: true });
+    }
+
+    return null;
+  };
+
+  const handlePollingRoute = (
+    pathname: string,
+    searchParams: URLSearchParams
+  ): Response | null => {
+    switch (pathname) {
+      case "/api/experimental/job": {
+        expect(searchParams.get("sessionID")).toBe("root");
+        expect(searchParams.get("descendants")).toBe("true");
+        jobPolls += 1;
+        const result = options.onJobs?.(jobPolls) ?? [];
+
+        return result instanceof Response
+          ? result
+          : Response.json({ data: result });
+      }
+
+      case "/api/session/active": {
+        activePolls += 1;
+
+        return Response.json({
+          data: options.onActive?.(activePolls, emit) ?? {},
+        });
+      }
+
+      case "/api/session/root/inbox": {
+        return Response.json({
+          data: options.onRootInbox?.(jobPolls, emit) ?? [],
+        });
+      }
+
+      case "/api/session/child/inbox": {
+        return Response.json({ data: [] });
+      }
+
+      case "/api/session/grandchild/inbox": {
+        grandchildInboxPolls += 1;
+
+        return Response.json({
+          data: options.onGrandchildInbox?.(grandchildInboxPolls, emit) ?? [],
+        });
+      }
+
+      default: {
+        return null;
+      }
+    }
+  };
+
+  const handleSessionRoute = async (
+    pathname: string,
+    request: Request,
+    searchParams: URLSearchParams
+  ): Promise<Response> => {
+    const pollingResponse = handlePollingRoute(pathname, searchParams);
+
+    if (pollingResponse !== null) {
+      return pollingResponse;
+    }
+
+    switch (pathname) {
+      case "/api/event": {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              events = controller;
+
+              if (connectOnSse) {
+                setTimeout(() => {
+                  initialized = true;
+                  emit("server.connected");
+                }, 10);
+              }
+            },
+            cancel() {
+              events = undefined;
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } }
+        );
+      }
+
+      case "/api/session": {
+        if (!initialized || !servedCompleteAgents || !servedCompleteProviders) {
+          return Response.json(
+            { _tag: "ServiceUnavailableError", message: "Not ready" },
+            { status: 503 }
+          );
+        }
+
+        if (options.validateSessionCreate === true) {
+          expect(decodeJsonString(await request.text())).toEqual({
+            agent: activeRole,
+            model: {
+              id: "test-model",
+              providerID: "synthetic",
+              variant: "fast",
+            },
+            location: { directory: repoDir },
+            title: "eval-fixture",
+          });
+        }
+
+        return Response.json({ data: { id: "root" } });
+      }
+
+      case "/api/session/root/prompt": {
+        expect(decodeJsonString(await request.text())).toEqual({
+          text: "Synthetic task",
+        });
+        options.onPrompt?.({
+          emit,
+          closeEvents,
+          resolveExit: exitControl.resolve,
+        });
+
+        return Response.json({ data: {} });
+      }
+
+      case "/api/session/root/message":
+      case "/api/session/child/message":
+      case "/api/session/grandchild/message": {
+        return await handleMessages(pathname, searchParams);
+      }
+
+      default: {
+        return new Response(null, { status: 404 });
+      }
+    }
   };
 
   const server = Bun.serve({
@@ -573,13 +510,13 @@ const fakeOpenCode = (
       const { pathname, searchParams } = new URL(request.url);
       calls.push(`${request.method} ${pathname}`);
 
-      const readinessResponse = handleReadinessRoute(pathname, searchParams);
+      const readinessResponse = handleReadiness(pathname, searchParams);
 
       if (readinessResponse !== null) {
         return readinessResponse;
       }
 
-      const interactionResponse = await handlePermissionOrFormRoute(
+      const interactionResponse = await handlePermissionOrForm(
         pathname,
         request,
         searchParams
@@ -589,94 +526,13 @@ const fakeOpenCode = (
         return interactionResponse;
       }
 
-      switch (pathname) {
-        case "/api/event": {
-          return new Response(
-            new ReadableStream({
-              start(controller) {
-                events = controller;
+      const cancelResponse = handleCancelOrInterrupt(request.method, pathname);
 
-                if (scenario !== "not-connected") {
-                  setTimeout(() => {
-                    initialized = true;
-                    emit("server.connected");
-                  }, 20);
-                }
-              },
-              cancel() {
-                events = undefined;
-              },
-            }),
-            { headers: { "content-type": "text/event-stream" } }
-          );
-        }
-
-        case "/api/session": {
-          if (
-            !initialized ||
-            !servedCompleteAgents ||
-            !servedCompleteProviders
-          ) {
-            return Response.json(
-              { _tag: "ServiceUnavailableError", message: "Not ready" },
-              { status: 503 }
-            );
-          }
-
-          expect(decodeJsonString(await request.text())).toEqual({
-            agent: "coder",
-            model: {
-              id: "test-model",
-              providerID: "synthetic",
-              variant: "fast",
-            },
-            location: { directory: repoDir },
-            title: "eval-fixture",
-          });
-
-          return Response.json({ data: { id: "root" } });
-        }
-
-        case "/api/session/root/prompt": {
-          return await handlePrompt(request);
-        }
-
-        case "/api/experimental/job": {
-          return handleJobs(searchParams);
-        }
-
-        case "/api/session/active": {
-          return handleActive();
-        }
-
-        case "/api/session/root/inbox": {
-          return handleRootInbox();
-        }
-
-        case "/api/session/child/inbox": {
-          return Response.json({ data: [] });
-        }
-
-        case "/api/session/grandchild/inbox": {
-          return handleGrandchildInbox();
-        }
-
-        case "/api/session/root/message":
-        case "/api/session/child/message":
-        case "/api/session/grandchild/message": {
-          return await handleMessages(pathname, searchParams);
-        }
-
-        case "/api/session/root/interrupt": {
-          interrupts += 1;
-
-          return Response.json({ interrupted: true });
-        }
-
-        default: {
-          return new Response(null, { status: 404 });
-        }
+      if (cancelResponse !== null) {
+        return cancelResponse;
       }
+
+      return await handleSessionRoute(pathname, request, searchParams);
     },
   });
 
@@ -684,7 +540,10 @@ const fakeOpenCode = (
     server,
     calls,
     actions,
-    interrupts: () => interrupts,
+    permissionReplies,
+    interrupts,
+    cancelledShells,
+    cancelledJobs,
     holdSecondPage: (gate: Promise<undefined>, onEntered: () => void): void => {
       messagesGate = gate;
       onPage2Entered = onEntered;
@@ -693,19 +552,24 @@ const fakeOpenCode = (
       wallTimeoutMs = 2000,
       readinessTimeoutMs = 1000,
       signal = new AbortController().signal
-    ) =>
-      await runSession({
+    ) => {
+      const baseOptions = {
         client: OpenCode.make({ baseUrl: server.url.origin }),
         repoDir,
         trialId: "fixture",
-        activeRole: "coder",
-        modelSpec: "synthetic/test-model#fast",
-        activeProviderIds: ["synthetic", "review"],
+        activeRole,
+        modelSpec,
+        activeProviderIds,
         prompt: "Synthetic task",
         wallTimeoutMs,
         readinessTimeoutMs,
         signal,
-      }),
+      };
+
+      return options.useExitPromise === true
+        ? await runSession({ ...baseOptions, exitPromise: exitControl.promise })
+        : await runSession(baseOptions);
+    },
   };
 };
 
@@ -722,7 +586,110 @@ const waitUntil = async (
 };
 
 test("waits for both readiness barriers and collects quiescent root and descendant messages", async () => {
-  const fixture = fakeOpenCode("complete");
+  let completeReportDelivered = false;
+  let grandchildInboxDelivered = false;
+
+  const fixture = startFakeOpenCode({
+    stagedReadiness: true,
+    validateSessionCreate: true,
+    onPrompt: ({ emit }) => {
+      emit("permission.asked", {
+        id: "ask",
+        sessionID: "child",
+        action: "edit",
+        resources: ["fixture"],
+      });
+      emit("permission.asked", {
+        id: "ask-ext",
+        sessionID: "root",
+        action: "external_directory",
+        resources: ["/etc/passwd"],
+      });
+      emit(
+        "session.text.started",
+        { sessionID: "root", assistantMessageID: "answer", ordinal: 0 },
+        1520
+      );
+      emit(
+        "session.text.started",
+        { sessionID: "root", assistantMessageID: "answer", ordinal: 1 },
+        1620
+      );
+      emit("session.retry.scheduled", {
+        sessionID: "child",
+        assistantMessageID: "child-answer",
+        attempt: 1,
+      });
+      emit("form.created", {
+        form: {
+          id: "question",
+          sessionID: "root",
+          title: "Continue?",
+          fields: [{ type: "boolean", key: "continue" }],
+        },
+      });
+      emit("session.idle", { sessionID: "root" });
+    },
+    onJobs: (poll) => [
+      {
+        id: "job",
+        kind: "subagent",
+        sessionID: "root",
+        childSessionID: "child",
+        status: poll === 1 ? "running" : "completed",
+      },
+      ...(poll >= 2
+        ? [
+            {
+              id: "nested",
+              kind: "subagent",
+              sessionID: "child",
+              childSessionID: "grandchild",
+              status: "completed",
+            },
+          ]
+        : []),
+    ],
+    onRootInbox: (poll, emit) => {
+      if (poll <= 2) {
+        return [{ id: "child-report" }];
+      }
+
+      if (poll === 3) {
+        emit("session.inbox.delivered", {
+          sessionID: "root",
+          inboxID: "child-report",
+        });
+        emit("session.status", {
+          sessionID: "root",
+          status: { type: "busy" },
+        });
+        setTimeout(() => {
+          completeReportDelivered = true;
+          emit("session.execution.succeeded", { sessionID: "root" });
+        }, 20);
+      }
+
+      return [];
+    },
+    onGrandchildInbox: (poll, emit) => {
+      if (poll === 1) {
+        return [{ id: "nested-task" }];
+      }
+
+      if (!grandchildInboxDelivered) {
+        grandchildInboxDelivered = true;
+        emit("session.inbox.delivered", {
+          sessionID: "grandchild",
+          inboxID: "nested-task",
+        });
+      }
+
+      return [];
+    },
+    isRootMessagesReady: () => completeReportDelivered,
+    isGrandchildMessagesReady: () => grandchildInboxDelivered,
+  });
 
   try {
     const result = await fixture.run();
@@ -753,7 +720,33 @@ test("waits for both readiness barriers and collects quiescent root and descenda
 });
 
 test("retries transient readiness errors and ignores already-settled permission and form replies", async () => {
-  const fixture = fakeOpenCode("readiness-and-settled-reply");
+  const fixture = startFakeOpenCode({
+    stagedReadiness: true,
+    transientReadinessOnce: true,
+    onPrompt: ({ emit }) => {
+      emit("permission.asked", {
+        id: "ask-ext",
+        sessionID: "root",
+        action: "external_directory",
+        resources: ["/etc/passwd"],
+      });
+      emit("permission.asked", {
+        id: "ask-settled",
+        sessionID: "root",
+        action: "external_directory",
+        resources: ["/etc/hosts"],
+      });
+      emit("form.created", {
+        form: {
+          id: "form-settled",
+          sessionID: "root",
+          title: "Continue?",
+          fields: [{ type: "boolean", key: "continue" }],
+        },
+      });
+      emit("session.idle", { sessionID: "root" });
+    },
+  });
 
   try {
     const result = await fixture.run();
@@ -781,7 +774,23 @@ test("retries transient readiness errors and ignores already-settled permission 
 });
 
 test("completes quiescence when session.active clears without a follow-up SSE event", async () => {
-  const fixture = fakeOpenCode("active-overlap-no-sse");
+  let activeCleared = false;
+
+  const fixture = startFakeOpenCode({
+    onPrompt: ({ emit }) => {
+      emit("session.idle", { sessionID: "root" });
+    },
+    onActive: (poll) => {
+      if (poll === 1) {
+        return { root: { type: "running" } };
+      }
+
+      activeCleared = true;
+
+      return {};
+    },
+    isRootMessagesReady: () => activeCleared,
+  });
 
   try {
     const result = await fixture.run(1000);
@@ -797,7 +806,39 @@ test("completes quiescence when session.active clears without a follow-up SSE ev
 });
 
 test("propagates child subagent execution failures as retryable diagnostics", async () => {
-  const fixture = fakeOpenCode("child-failure");
+  const fixture = startFakeOpenCode({
+    onPrompt: ({ emit }) => {
+      emit("session.execution.failed", {
+        sessionID: "child",
+        error: {
+          type: "ServiceUnavailableError",
+          status: 503,
+          message: "Upstream busy",
+        },
+      });
+      emit("session.idle", { sessionID: "root" });
+    },
+    onJobs: (poll) => [
+      {
+        id: "job",
+        kind: "subagent",
+        sessionID: "root",
+        childSessionID: "child",
+        status: "completed",
+      },
+      ...(poll >= 2
+        ? [
+            {
+              id: "nested",
+              kind: "subagent",
+              sessionID: "child",
+              childSessionID: "grandchild",
+              status: "completed",
+            },
+          ]
+        : []),
+    ],
+  });
 
   try {
     const result = await fixture.run(1000);
@@ -813,7 +854,41 @@ test("propagates child subagent execution failures as retryable diagnostics", as
 });
 
 test("waits for buffered unowned events and owned children listed in session.active before quiescence", async () => {
-  const fixture = fakeOpenCode("child-active-and-unowned");
+  let activeCleared = false;
+
+  const fixture = startFakeOpenCode({
+    onPrompt: ({ emit }) => {
+      emit("permission.asked", {
+        id: "ask",
+        sessionID: "child",
+        action: "edit",
+        resources: ["fixture"],
+      });
+      emit("session.idle", { sessionID: "root" });
+    },
+    onJobs: (poll) =>
+      poll >= 2
+        ? [
+            {
+              id: "job",
+              kind: "subagent",
+              sessionID: "root",
+              childSessionID: "child",
+              status: "completed",
+            },
+          ]
+        : [],
+    onActive: (poll) => {
+      if (poll === 1) {
+        return { child: { type: "running" } };
+      }
+
+      activeCleared = true;
+
+      return {};
+    },
+    isRootMessagesReady: () => activeCleared,
+  });
 
   try {
     const result = await fixture.run(1500);
@@ -833,7 +908,40 @@ test("waits for buffered unowned events and owned children listed in session.act
 });
 
 test("does not replay buffered unowned child interactions or overwrite primary failure during teardown", async () => {
-  const fixture = fakeOpenCode("teardown-unowned-error");
+  const fixture = startFakeOpenCode({
+    onPrompt: ({ emit }) => {
+      emit("permission.asked", {
+        id: "ask",
+        sessionID: "child",
+        action: "edit",
+        resources: ["fixture"],
+      });
+      emit("form.created", {
+        form: {
+          id: "child-question",
+          sessionID: "child",
+          title: "Continue?",
+          fields: [{ type: "boolean", key: "continue" }],
+        },
+      });
+      emit("session.idle", { sessionID: "root" });
+    },
+    onJobs: (poll) =>
+      poll === 1
+        ? Response.json(
+            { _tag: "InternalServerError", message: "Job list failed" },
+            { status: 500 }
+          )
+        : [
+            {
+              id: "job",
+              kind: "subagent",
+              sessionID: "root",
+              childSessionID: "child",
+              status: "completed",
+            },
+          ],
+  });
 
   try {
     const result = await fixture.run(1500);
@@ -858,8 +966,58 @@ test("does not replay buffered unowned child interactions or overwrite primary f
   }
 });
 
+const startReportRaceFixture = () => {
+  let reportDelivered = false;
+  let activeCleared = false;
+
+  return startFakeOpenCode({
+    onPrompt: ({ emit }) => {
+      emit("session.idle", { sessionID: "root" });
+    },
+    onJobs: (poll) => [
+      {
+        id: "job",
+        kind: "subagent",
+        sessionID: "root",
+        childSessionID: "child",
+        status: "completed",
+      },
+      ...(poll >= 2
+        ? [
+            {
+              id: "nested",
+              kind: "subagent",
+              sessionID: "child",
+              childSessionID: "grandchild",
+              status: "completed",
+            },
+          ]
+        : []),
+    ],
+    onActive: (poll, emit) => {
+      if (poll === 1) {
+        setTimeout(() => {
+          reportDelivered = true;
+          emit("session.inbox.delivered", {
+            sessionID: "root",
+            inboxID: "child-report",
+          });
+          emit("session.execution.succeeded", { sessionID: "root" });
+        }, 20);
+
+        return { root: { type: "running" } };
+      }
+
+      activeCleared = true;
+
+      return {};
+    },
+    isRootMessagesReady: () => activeCleared && reportDelivered,
+  });
+};
+
 test("does not treat an empty inbox as idle while the root processes a report", async () => {
-  const fixture = fakeOpenCode("report-race");
+  const fixture = startReportRaceFixture();
 
   try {
     const result = await fixture.run();
@@ -874,7 +1032,7 @@ test("does not treat an empty inbox as idle while the root processes a report", 
 });
 
 test("reports an interrupt when abort arrives during message pagination", async () => {
-  const fixture = fakeOpenCode("report-race");
+  const fixture = startReportRaceFixture();
   const abort = new AbortController();
   const page = Promise.withResolvers<undefined>();
   const page2Entered = Promise.withResolvers<undefined>();
@@ -903,7 +1061,7 @@ test("reports an interrupt when abort arrives during message pagination", async 
       "first",
       "second",
     ]);
-    expect(fixture.interrupts()).toBe(1);
+    expect(fixture.interrupts).toEqual(["root"]);
   } finally {
     page.resolve(undefined);
     await fixture.server.stop(true);
@@ -911,13 +1069,49 @@ test("reports an interrupt when abort arrives during message pagination", async 
 });
 
 test.each([
-  ["external", "ExternalFormError", false],
-  ["disconnected", "PrematureSseDisconnectError", true],
-  ["not-connected", "ReadinessTimeoutError", true],
-] as const)(
-  "classifies %s sessions",
-  async (scenario, errorType, retryable) => {
-    const fixture = fakeOpenCode(scenario);
+  {
+    label: "external",
+    options: {
+      onPrompt: ({ emit }: { readonly emit: EmitFn }) => {
+        emit("form.created", {
+          form: {
+            id: "oauth",
+            sessionID: "root",
+            title: "Login",
+            fields: [
+              {
+                type: "external",
+                key: "login",
+                url: "http://127.0.0.1/oauth",
+              },
+            ],
+          },
+        });
+      },
+    },
+    errorType: "ExternalFormError",
+    retryable: false,
+  },
+  {
+    label: "disconnected",
+    options: {
+      onPrompt: ({ closeEvents }: { readonly closeEvents: () => void }) => {
+        closeEvents();
+      },
+    },
+    errorType: "PrematureSseDisconnectError",
+    retryable: true,
+  },
+  {
+    label: "not-connected",
+    options: { connectOnSse: false },
+    errorType: "ReadinessTimeoutError",
+    retryable: true,
+  },
+])(
+  "classifies $label sessions",
+  async ({ label, options, errorType, retryable }) => {
+    const fixture = startFakeOpenCode(options);
 
     try {
       const result = await fixture.run(2000, 75);
@@ -926,7 +1120,7 @@ test.each([
       expect(result.questionFormCount).toBe(0);
       expect(fixture.actions).toEqual([]);
 
-      if (scenario === "not-connected") {
+      if (label === "not-connected") {
         expect(fixture.calls).toEqual(["GET /api/event"]);
       }
     } finally {
@@ -935,8 +1129,10 @@ test.each([
   }
 );
 
-test("interrupts on wall timeout and collects partial messages", async () => {
-  const fixture = fakeOpenCode("timeout");
+test("interrupts on wall timeout, cancels descendant subagent/shell/codemode jobs, and collects partial messages", async () => {
+  const fixture = startFakeOpenCode({
+    onJobs: () => RUNNING_DESCENDANT_JOBS,
+  });
 
   try {
     const result = await fixture.run(250);
@@ -946,7 +1142,10 @@ test("interrupts on wall timeout and collects partial messages", async () => {
       interrupted: false,
       errorDiagnostic: { retryable: false },
     });
-    expect(fixture.interrupts()).toBe(1);
+    expect(fixture.interrupts).toContain("root");
+    expect(fixture.interrupts).toContain("child");
+    expect(fixture.cancelledShells).toEqual(["sh-1"]);
+    expect(fixture.cancelledJobs).toEqual(["cm-1"]);
     expect(result.rootMessages.map(({ id }) => id)).toEqual([
       "first",
       "second",
@@ -956,8 +1155,11 @@ test("interrupts on wall timeout and collects partial messages", async () => {
   }
 });
 
-test("distinguishes external abort from wall timeout", async () => {
-  const fixture = fakeOpenCode("timeout");
+test("distinguishes external abort from wall timeout and cancels descendant jobs", async () => {
+  const fixture = startFakeOpenCode({
+    onJobs: () => RUNNING_DESCENDANT_JOBS,
+  });
+
   const abort = new AbortController();
 
   try {
@@ -974,258 +1176,160 @@ test("distinguishes external abort from wall timeout", async () => {
       timedOut: false,
       interrupted: true,
     });
-    expect(fixture.interrupts()).toBe(1);
+    expect(fixture.interrupts).toContain("root");
+    expect(fixture.interrupts).toContain("child");
+    expect(fixture.cancelledShells).toEqual(["sh-1"]);
+    expect(fixture.cancelledJobs).toEqual(["cm-1"]);
   } finally {
     await fixture.server.stop(true);
   }
 });
 
-test("classifies HTTP and provider errors", () => {
-  for (const status of [
-    408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 528,
-    529,
-  ]) {
-    expect(
-      isRetryableApiFailure({
-        errorType: "UnexpectedStatus",
-        status,
-        message: "",
-      })
-    ).toBe(true);
-  }
-
-  for (const status of [400, 401, 403, 404, 422, 501, 519, 530]) {
-    expect(
-      isRetryableApiFailure({
-        errorType: "UnexpectedStatus",
-        status,
-        message: "",
-      })
-    ).toBe(false);
-  }
-
-  for (const errorType of ["ProviderRequestError", "APICallError"]) {
-    expect(isRetryableApiFailure({ errorType, status: 429, message: "" })).toBe(
-      true
-    );
-    expect(
-      isRetryableApiFailure({ errorType, status: null, message: "" })
-    ).toBe(false);
-  }
-
-  for (const errorType of [
-    "OverloadedError",
-    "RateLimitError",
-    "ServerStartupError",
-  ]) {
-    expect(
-      isRetryableApiFailure({ errorType, status: null, message: "" })
-    ).toBe(true);
-  }
-
-  for (const errorType of [
-    "Transport",
-    "ECONNRESET",
-    "ECONNREFUSED",
-    "ETIMEDOUT",
-    "EPIPE",
-    "UND_ERR_SOCKET",
-    "fetch failed",
-    "PrematureSseDisconnectError",
-    "UnexpectedServerExitError",
-    "ReadinessTimeoutError",
-  ]) {
-    expect(
-      isRetryableApiFailure({ errorType, status: null, message: "" })
-    ).toBe(true);
-  }
-
-  for (const errorType of [
-    "ModelNotFoundError",
-    "UnsupportedModelError",
-    "AgentNotFoundError",
-    "ConfigInvalidError",
-    "SchemaValidationError",
-    "ExternalFormError",
-    "WallClockTimeoutError",
-    "SandboxLaunchError",
-  ]) {
-    expect(
-      isRetryableApiFailure({ errorType, status: 500, message: "fetch failed" })
-    ).toBe(false);
-  }
-});
-
-test("validates pair reviewer git shell commands strictly against commit ranges and safe flags", () => {
-  const pairCases: readonly (readonly [string, boolean])[] = [
-    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD", true],
-    [
-      "git diff --no-ext-diff --no-textconv -U 3 --stat a1b2c3d4..e5f6a7b8 -- docs/--output.md",
-      true,
-    ],
-    [
-      "git log -n 5 --no-ext-diff --no-textconv --format='%h %s' a1b2c3d4..HEAD",
-      true,
-    ],
-    ["git log --no-ext-diff --no-textconv --oneline HEAD", true],
-    ["> pwned.txt; git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD", false],
-    ["git diff --no-ext-diff --no-textconv -S a1b2c3d4..HEAD HEAD", false],
-    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD > pwned.txt", false],
-    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD 2>&1", false],
-    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD &", false],
-    ["git diff --no-ext-diff --no-textconv HEAD file..txt", false],
-    ["git diff --no-ext-diff --no-textconv -- a1b2c3d4..HEAD", false],
-    [
-      "git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD -- ../outside.py",
-      false,
-    ],
-    ["git diff a1b2c3d4..HEAD", false],
-    ["git diff --no-ext-diff --no-textconv --output=pwn a1b2c3d4..HEAD", false],
-    ["git log --no-ext-diff --no-textconv --show-signature HEAD", false],
-    ["git log --no-ext-diff --no-textconv --format=%GG HEAD", false],
-    ["git log --no-ext-diff --no-textconv --format=%+G? HEAD", false],
-    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD && rm -rf .", false],
-  ];
-
-  for (const [command, expected] of pairCases) {
-    expect(isSafePairReviewerShellCommand(command)).toBe(expected);
-  }
-
-  const worktreeCases: readonly (readonly [string, boolean])[] = [
-    ["git diff --no-ext-diff --no-textconv", true],
-    ["git diff --no-ext-diff --no-textconv HEAD", true],
-    ["git diff --no-ext-diff --no-textconv a1b2c3d4", true],
-    ["git diff --no-ext-diff --no-textconv --cached HEAD", true],
-    ["git diff HEAD", false],
-    ["git diff --no-ext-diff --no-textconv HEAD && id", false],
-    ["git diff --no-ext-diff --no-textconv HEAD > /tmp/out", false],
-  ];
-
-  for (const [command, expected] of worktreeCases) {
-    expect(
-      isSafeReviewerShellCommand(command, { allowWorktreeDiff: true })
-    ).toBe(expected);
+test.each([
+  {
+    group: "retryable HTTP statuses",
+    cases: [
+      408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 528,
+      529,
+    ].map((status) => ({
+      errorType: "UnexpectedStatus",
+      status,
+      message: "",
+    })),
+    expected: true,
+  },
+  {
+    group: "non-retryable HTTP statuses",
+    cases: [400, 401, 403, 404, 422, 501, 519, 530].map((status) => ({
+      errorType: "UnexpectedStatus",
+      status,
+      message: "",
+    })),
+    expected: false,
+  },
+  {
+    group: "provider errors with 429 status",
+    cases: ["ProviderRequestError", "APICallError"].map((errorType) => ({
+      errorType,
+      status: 429,
+      message: "",
+    })),
+    expected: true,
+  },
+  {
+    group: "provider errors without status",
+    cases: ["ProviderRequestError", "APICallError"].map((errorType) => ({
+      errorType,
+      status: null,
+      message: "",
+    })),
+    expected: false,
+  },
+  {
+    group: "retryable transient & transport error types",
+    cases: [
+      "OverloadedError",
+      "RateLimitError",
+      "ServerStartupError",
+      "Transport",
+      "ECONNRESET",
+      "ECONNREFUSED",
+      "ETIMEDOUT",
+      "EPIPE",
+      "UND_ERR_SOCKET",
+      "fetch failed",
+      "PrematureSseDisconnectError",
+      "UnexpectedServerExitError",
+      "ReadinessTimeoutError",
+    ].map((errorType) => ({ errorType, status: null, message: "" })),
+    expected: true,
+  },
+  {
+    group: "non-retryable terminal error types",
+    cases: [
+      "ModelNotFoundError",
+      "UnsupportedModelError",
+      "AgentNotFoundError",
+      "ConfigInvalidError",
+      "SchemaValidationError",
+      "ExternalFormError",
+      "WallClockTimeoutError",
+      "SandboxLaunchError",
+    ].map((errorType) => ({
+      errorType,
+      status: 500,
+      message: "fetch failed",
+    })),
+    expected: false,
+  },
+])("classifies HTTP and provider errors: $group", ({ cases, expected }) => {
+  for (const failure of cases) {
+    expect(isRetryableApiFailure(failure)).toBe(expected);
   }
 });
 
-const makeSseResponse = (
-  onController?: (controller: ReadableStreamDefaultController<string>) => void
-): Response => {
-  const stream = new ReadableStream<string>({
-    start(controller) {
-      onController?.(controller);
-      controller.enqueue(
-        `data: ${JSON.stringify({
-          id: "open",
-          type: "server.connected",
-          created: 1000,
-          data: {},
-        })}\n\n`
-      );
-    },
-  });
+const permissionPolicyCases: readonly {
+  readonly label: string;
+  readonly activeRole: "code-reviewer" | "coder";
+  readonly sessionID: string;
+  readonly resources: readonly string[];
+  readonly metadata?: JsonObject;
+  readonly expected: string;
+}[] = [
+  {
+    label: "approves standalone reviewer worktree git diff",
+    activeRole: "code-reviewer",
+    sessionID: "root",
+    resources: ["git diff --no-ext-diff --no-textconv HEAD"],
+    expected: "once",
+  },
+  {
+    label: "rejects pair child worktree git diff",
+    activeRole: "coder",
+    sessionID: "child",
+    resources: ["git diff --no-ext-diff --no-textconv HEAD"],
+    expected: "reject",
+  },
+  {
+    label: "rejects background reviewer shell prompt",
+    activeRole: "code-reviewer",
+    sessionID: "root",
+    resources: ["git diff --no-ext-diff --no-textconv HEAD"],
+    metadata: { background: true },
+    expected: "reject",
+  },
+  {
+    label: "rejects multi-resource reviewer shell prompt",
+    activeRole: "code-reviewer",
+    sessionID: "root",
+    resources: [
+      "git diff --no-ext-diff --no-textconv HEAD",
+      "git log --no-ext-diff --no-textconv -n 1",
+    ],
+    expected: "reject",
+  },
+];
 
-  return new Response(stream.pipeThrough(new TextEncoderStream()), {
-    status: 200,
-    headers: { "content-type": "text/event-stream" },
-  });
-};
-
-const commonSessionRoute = (
-  method: string,
-  pathname: string,
-  childId?: string
-): Response | null => {
-  if (pathname === "/api/agent") {
-    return Response.json({
-      data: [{ id: "coder" }, { id: "code-reviewer" }],
-    });
-  }
-
-  if (pathname === "/api/provider") {
-    return Response.json({ data: [{ id: "synthetic" }] });
-  }
-
-  if (method === "POST" && pathname === "/api/session") {
-    return Response.json({ data: { id: "root", directory: repoDir } });
-  }
-
-  if (pathname === "/api/session/active") {
-    return Response.json({ data: {} });
-  }
-
-  if (pathname === "/api/experimental/job") {
-    return Response.json({
-      data:
-        childId === undefined
+test.each(permissionPolicyCases)(
+  "runSession permission policy: $label",
+  async ({ activeRole, sessionID, resources, metadata, expected }) => {
+    const fixture = startFakeOpenCode({
+      activeRole,
+      modelSpec: "synthetic/model",
+      activeProviderIds: ["synthetic"],
+      onJobs: () =>
+        sessionID === "root"
           ? []
           : [
               {
                 id: "job-child",
                 kind: "subagent",
                 sessionID: "root",
-                childSessionID: childId,
+                childSessionID: sessionID,
                 status: "completed",
               },
             ],
-    });
-  }
-
-  if (pathname.endsWith("/inbox")) {
-    return Response.json({ data: [] });
-  }
-
-  if (pathname.endsWith("/message")) {
-    return Response.json({ data: [idle("root-idle")] });
-  }
-
-  return null;
-};
-
-const runPermissionScenario = async (
-  activeRole: "code-reviewer" | "coder",
-  sessionID: string,
-  resources: readonly string[],
-  metadata?: JsonObject
-) => {
-  const replies: {
-    readonly id: string;
-    readonly decision: string;
-  }[] = [];
-
-  let events: ReadableStreamDefaultController<string> | undefined;
-  let seq = 0;
-
-  const emit = (type: string, data: JsonObject): void => {
-    seq += 1;
-    events?.enqueue(formatSseEvent(seq, type, data));
-  };
-
-  const server = Bun.serve({
-    port: 0,
-    async fetch(request) {
-      const { pathname } = new URL(request.url);
-
-      if (request.method === "GET" && pathname === "/api/event") {
-        return makeSseResponse((controller) => {
-          events = controller;
-        });
-      }
-
-      const common = commonSessionRoute(
-        request.method,
-        pathname,
-        sessionID === "root" ? undefined : sessionID
-      );
-
-      if (common !== null) {
-        return common;
-      }
-
-      if (
-        request.method === "POST" &&
-        pathname === "/api/session/root/prompt"
-      ) {
+      onPrompt: ({ emit }) => {
         const permissionData: JsonObject =
           metadata === undefined
             ? {
@@ -1244,138 +1348,42 @@ const runPermissionScenario = async (
 
         emit("permission.asked", permissionData);
         emit("session.execution.succeeded", { sessionID: "root" });
+      },
+    });
 
-        return Response.json({ data: {} });
-      }
+    try {
+      await fixture.run(5000, 2000);
+      expect(fixture.permissionReplies).toEqual([
+        { id: "perm-shell", decision: expected },
+      ]);
+    } finally {
+      await fixture.server.stop(true);
+    }
+  }
+);
 
-      if (request.method === "POST" && pathname.includes("/permission/")) {
-        const body = decodeJsonString(await request.text());
-
-        if (isJsonObject(body) && Predicate.isString(body.decision)) {
-          replies.push({
-            id: pathname.split("/").at(-2) ?? "",
-            decision: body.decision,
-          });
-        }
-
-        return new Response(null, { status: 204 });
-      }
-
-      return Response.json({ data: {} });
-    },
-  });
-
-  try {
-    await runSession({
-      client: OpenCode.make({ baseUrl: server.url.origin }),
-      repoDir,
-      trialId: "perm-fixture",
-      activeRole,
+test.each([
+  [0, "PrematureSseDisconnectError"],
+  [1, "UnexpectedServerExitError"],
+] as const)(
+  "runSession maps mid-session exitPromise code %d to %s",
+  async (code, expectedErrorType) => {
+    const fixture = startFakeOpenCode({
       modelSpec: "synthetic/model",
       activeProviderIds: ["synthetic"],
-      prompt: "Synthetic task",
-      wallTimeoutMs: 5000,
-      readinessTimeoutMs: 2000,
-      signal: new AbortController().signal,
-    });
-  } finally {
-    await server.stop(true);
-  }
-
-  return replies;
-};
-
-test("runSession approves standalone reviewer worktree git diff and rejects pair/background/multi-resource shell prompts", async () => {
-  expect(
-    await runPermissionScenario("code-reviewer", "root", [
-      "git diff --no-ext-diff --no-textconv HEAD",
-    ])
-  ).toEqual([{ id: "perm-shell", decision: "once" }]);
-
-  expect(
-    await runPermissionScenario("coder", "child", [
-      "git diff --no-ext-diff --no-textconv HEAD",
-    ])
-  ).toEqual([{ id: "perm-shell", decision: "reject" }]);
-
-  expect(
-    await runPermissionScenario(
-      "code-reviewer",
-      "root",
-      ["git diff --no-ext-diff --no-textconv HEAD"],
-      { background: true }
-    )
-  ).toEqual([{ id: "perm-shell", decision: "reject" }]);
-
-  expect(
-    await runPermissionScenario("code-reviewer", "root", [
-      "git diff --no-ext-diff --no-textconv HEAD",
-      "git log --no-ext-diff --no-textconv -n 1",
-    ])
-  ).toEqual([{ id: "perm-shell", decision: "reject" }]);
-});
-
-const runWithExit = async (code: number) => {
-  const { promise: exitPromise, resolve: resolveExit } =
-    Promise.withResolvers<number>();
-
-  const server = Bun.serve({
-    port: 0,
-    fetch(request) {
-      const { pathname } = new URL(request.url);
-
-      if (request.method === "GET" && pathname === "/api/event") {
-        return makeSseResponse();
-      }
-
-      const common = commonSessionRoute(request.method, pathname);
-
-      if (common !== null) {
-        return common;
-      }
-
-      if (
-        request.method === "POST" &&
-        pathname === "/api/session/root/prompt"
-      ) {
+      useExitPromise: true,
+      onPrompt: ({ resolveExit }) => {
         queueMicrotask(() => {
           resolveExit(code);
         });
-
-        return Response.json({ data: {} });
-      }
-
-      return Response.json({ data: [] });
-    },
-  });
-
-  try {
-    return await runSession({
-      client: OpenCode.make({ baseUrl: server.url.origin }),
-      repoDir,
-      trialId: "exit-fixture",
-      activeRole: "coder",
-      modelSpec: "synthetic/model",
-      activeProviderIds: ["synthetic"],
-      prompt: "Synthetic task",
-      wallTimeoutMs: 5000,
-      readinessTimeoutMs: 2000,
-      signal: new AbortController().signal,
-      exitPromise,
+      },
     });
-  } finally {
-    await server.stop(true);
+
+    try {
+      const result = await fixture.run(5000, 2000);
+      expect(result.errorDiagnostic?.errorType).toBe(expectedErrorType);
+    } finally {
+      await fixture.server.stop(true);
+    }
   }
-};
-
-test("runSession maps mid-session exitPromise codes to PrematureSseDisconnectError and UnexpectedServerExitError", async () => {
-  const cleanExit = await runWithExit(0);
-  const crashExit = await runWithExit(1);
-
-  expect(cleanExit.errorDiagnostic?.errorType).toBe(
-    "PrematureSseDisconnectError"
-  );
-  expect(crashExit.errorDiagnostic?.errorType).toBe(
-    "UnexpectedServerExitError"
-  );
-});
+);

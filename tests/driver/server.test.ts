@@ -1,11 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -19,8 +13,7 @@ import { buildTrialEnv } from "../../src/sandbox/env.ts";
 import { compileMountPlan } from "../../src/sandbox/mount-plan.ts";
 import { probeSandbox } from "../../src/sandbox/process.ts";
 import { discoverHostToolFiles } from "../../src/sandbox/tools.ts";
-
-mkdirSync("/tmp/opencode", { recursive: true });
+import { withTempDir } from "../helpers/fs.ts";
 
 const sandbox = await probeSandbox();
 const executable = Bun.which("opencode");
@@ -28,14 +21,13 @@ const executable = Bun.which("opencode");
 test.skipIf(!sandbox.available || executable === null)(
   "starts and closes real sandboxed OpenCode with Basic auth",
   async () => {
-    const trialDir = mkdtempSync("/tmp/opencode/driver-server-");
-    const repoDir = path.join(trialDir, "repo");
-    const hostToolFiles = discoverHostToolFiles();
+    await withTempDir("driver-server-", async (trialDir) => {
+      const repoDir = path.join(trialDir, "repo");
+      const hostToolFiles = discoverHostToolFiles();
 
-    const resolvedHostToolDirs =
-      hostToolFiles.length > 0 ? [path.join(trialDir, "host-bin")] : [];
+      const resolvedHostToolDirs =
+        hostToolFiles.length > 0 ? [path.join(trialDir, "host-bin")] : [];
 
-    try {
       mkdirSync(repoDir);
       mkdirSync(path.join(trialDir, "home"));
       writeTrialConfig(trialDir, buildTrialConfig({ role: "coder" }).config);
@@ -86,9 +78,7 @@ test.skipIf(!sandbox.available || executable === null)(
       } finally {
         await server.close();
       }
-    } finally {
-      rmSync(trialDir, { recursive: true, force: true });
-    }
+    });
   },
   10_000
 );
@@ -97,29 +87,31 @@ const expectServerRejects = async (
   work: Promise<Awaited<ReturnType<typeof startOpenCodeServer>>>,
   expectedMessage: string
 ): Promise<void> => {
-  let caught: Error | null = null;
+  const [settled] = await Promise.allSettled([work]);
 
-  try {
-    await work;
-  } catch (error) {
-    caught = error instanceof Error ? error : new Error(String(error));
-  }
-
-  expect(caught?.message ?? "").toContain(expectedMessage);
+  expect(
+    settled?.status === "rejected" && settled.reason instanceof Error
+      ? settled.reason.message
+      : ""
+  ).toContain(expectedMessage);
 };
 
 const waitForChildExit = async (
   stat: ReturnType<typeof Bun.file>,
   attemptsRemaining: number
 ): Promise<void> => {
-  if (attemptsRemaining <= 0 || !(await stat.exists())) {
+  if (!(await stat.exists())) {
     return;
   }
 
   const text = await stat.text().catch(() => "");
 
-  if (/\) Z /u.test(text)) {
+  if (text === "" || /\) Z /u.test(text)) {
     return;
+  }
+
+  if (attemptsRemaining <= 0) {
+    throw new Error("Timed out waiting for detached child process group exit");
   }
 
   await Bun.sleep(5);
@@ -138,9 +130,7 @@ const withFakeServer = async (
     }) => ReturnType<typeof startOpenCodeServer>
   ) => Promise<void>
 ): Promise<void> => {
-  const trialDir = mkdtempSync(`/tmp/opencode/${prefix}`);
-
-  try {
+  await withTempDir(prefix, async (trialDir) => {
     writeFileSync(path.join(trialDir, "opencode"), `#!/bin/sh\n${script}\n`, {
       mode: 0o700,
     });
@@ -171,9 +161,7 @@ const withFakeServer = async (
         shutdownGraceMs: options.shutdownGraceMs,
       });
     });
-  } finally {
-    rmSync(trialDir, { recursive: true, force: true });
-  }
+  });
 };
 
 test.each([
@@ -237,42 +225,37 @@ wait`,
   );
 }, 10_000);
 
-test("drains stderr before classifying deterministic launch failures as SandboxLaunchError", async () => {
-  await withFakeServer(
+test.each([
+  [
+    "deterministic launch stderr before exit",
     "driver-launch-",
     'printf "%s\\n" "bwrap: Can\'t bind mount /missing" >&2\nexit 1',
-    async (_trialDir, start) => {
-      try {
-        await start();
-        throw new Error("Expected startOpenCodeServer to reject.");
-      } catch (error) {
-        expect(error).toBeInstanceOf(Error);
-        expect(error instanceof Error ? error.name : "").toBe(
-          "SandboxLaunchError"
-        );
-        expect(error instanceof Error ? error.message : "").toContain("bwrap:");
-      }
-    }
-  );
-});
-
-test("preserves SandboxLaunchError when server exits right after printing a startup URL", async () => {
-  await withFakeServer(
+    "bwrap:",
+  ],
+  [
+    "crash immediately after printing startup URL",
     "driver-url-crash-",
     "printf '{\"url\":\"http://127.0.0.1:1\"}\\n'\nprintf 'ConfigInvalid: broken config\\n' >&2\nexit 1",
-    async (_trialDir, start) => {
-      try {
-        await start();
-        throw new Error("Expected startOpenCodeServer to reject.");
-      } catch (error) {
-        expect(error).toBeInstanceOf(Error);
-        expect(error instanceof Error ? error.name : "").toBe(
-          "SandboxLaunchError"
-        );
-        expect(error instanceof Error ? error.message : "").toContain(
-          "ConfigInvalid"
-        );
-      }
-    }
-  );
-});
+    "ConfigInvalid",
+  ],
+])(
+  "classifies %s as SandboxLaunchError",
+  async (_label, prefix, script, expectedDiagnostic) => {
+    await withFakeServer(prefix, script, async (_trialDir, start) => {
+      const [settled] = await Promise.allSettled([start()]);
+
+      expect(settled?.status).toBe("rejected");
+
+      const error: unknown =
+        settled?.status === "rejected" ? settled.reason : null;
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof Error ? error.name : "").toBe(
+        "SandboxLaunchError"
+      );
+      expect(error instanceof Error ? error.message : "").toContain(
+        expectedDiagnostic
+      );
+    });
+  }
+);

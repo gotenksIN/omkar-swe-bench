@@ -6,6 +6,10 @@ import {
   reviewGrade,
   scopeNeeded,
 } from "../../src/graders/findings.ts";
+import {
+  isSafePairReviewerShellCommand,
+  isSafeReviewerShellCommand,
+} from "../../src/graders/reviewer-policy.ts";
 import { computeGradeResult } from "../../src/graders/types.ts";
 import type { Defect, Evidence, GitState } from "../../src/graders/types.ts";
 import { baseEvidence, traceTool } from "../helpers/evidence.ts";
@@ -704,4 +708,56 @@ test("absorbs structured heading metadata, enforces primary/multi-file/bundled c
       cleanSpec
     ).checks.read_only_clean_repo
   ).toBe(true);
+});
+
+test("validates pair reviewer git shell commands strictly against commit ranges and safe flags", () => {
+  const pairCases: readonly (readonly [string, boolean])[] = [
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD", true],
+    [
+      "git diff --no-ext-diff --no-textconv -U 3 --stat a1b2c3d4..e5f6a7b8 -- docs/--output.md",
+      true,
+    ],
+    [
+      "git log -n 5 --no-ext-diff --no-textconv --format='%h %s' a1b2c3d4..HEAD",
+      true,
+    ],
+    ["git log --no-ext-diff --no-textconv --oneline HEAD", true],
+    ["> pwned.txt; git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD", false],
+    ["git diff --no-ext-diff --no-textconv -S a1b2c3d4..HEAD HEAD", false],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD > pwned.txt", false],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD 2>&1", false],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD &", false],
+    ["git diff --no-ext-diff --no-textconv HEAD file..txt", false],
+    ["git diff --no-ext-diff --no-textconv -- a1b2c3d4..HEAD", false],
+    [
+      "git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD -- ../outside.py",
+      false,
+    ],
+    ["git diff a1b2c3d4..HEAD", false],
+    ["git diff --no-ext-diff --no-textconv --output=pwn a1b2c3d4..HEAD", false],
+    ["git log --no-ext-diff --no-textconv --show-signature HEAD", false],
+    ["git log --no-ext-diff --no-textconv --format=%GG HEAD", false],
+    ["git log --no-ext-diff --no-textconv --format=%+G? HEAD", false],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4..HEAD && rm -rf .", false],
+  ];
+
+  for (const [command, expected] of pairCases) {
+    expect(isSafePairReviewerShellCommand(command)).toBe(expected);
+  }
+
+  const worktreeCases: readonly (readonly [string, boolean])[] = [
+    ["git diff --no-ext-diff --no-textconv", true],
+    ["git diff --no-ext-diff --no-textconv HEAD", true],
+    ["git diff --no-ext-diff --no-textconv a1b2c3d4", true],
+    ["git diff --no-ext-diff --no-textconv --cached HEAD", true],
+    ["git diff HEAD", false],
+    ["git diff --no-ext-diff --no-textconv HEAD && id", false],
+    ["git diff --no-ext-diff --no-textconv HEAD > /tmp/out", false],
+  ];
+
+  for (const [command, expected] of worktreeCases) {
+    expect(
+      isSafeReviewerShellCommand(command, { allowWorktreeDiff: true })
+    ).toBe(expected);
+  }
 });
