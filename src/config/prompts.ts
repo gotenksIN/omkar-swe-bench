@@ -63,7 +63,7 @@ interface AgentConfig {
 }
 
 interface TrialPolicy {
-  readonly action: "websearch.use" | "mcp.use" | "integration.use";
+  readonly action: "websearch.use" | "mcp.use" | "skill.use";
   readonly resource: "*";
   readonly effect: "deny";
 }
@@ -138,7 +138,7 @@ const reviewerRules = (): readonly PermissionRule[] => [
 const TRIAL_POLICIES: readonly TrialPolicy[] = [
   { action: "websearch.use", resource: "*", effect: "deny" },
   { action: "mcp.use", resource: "*", effect: "deny" },
-  { action: "integration.use", resource: "*", effect: "deny" },
+  { action: "skill.use", resource: "*", effect: "deny" },
 ];
 
 const PermissionRuleSchema = Schema.Struct({
