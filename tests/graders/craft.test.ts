@@ -2,6 +2,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import nodePath from "node:path";
 
+import { Schema } from "effect";
+
 import { runCli } from "../../src/cli.ts";
 import {
   analyzeTrialCodeCraft,
@@ -13,12 +15,10 @@ import { renderCraftMarkdown } from "../../src/report/craft.ts";
 import type { TrialResult } from "../../src/runner/types.ts";
 import { runTaskGit } from "../../src/tasks/base.ts";
 import { TASKS_BY_ID } from "../../src/tasks/index.ts";
-import {
-  isJsonArray,
-  isJsonObject,
-  parseJsonText,
-} from "../../src/util/json.ts";
+import { decodeJsonString } from "../../src/util/json.ts";
 import { makeTrial } from "../helpers/trial.ts";
+
+const isJsonObject = Schema.is(Schema.JsonObject);
 
 let workspace = "";
 
@@ -363,9 +363,9 @@ test.concurrent("analyzeTrialsCodeCraft and craft CLI filter passing trials by d
   expect(
     await runCli(["craft", "--input", resultsPath, "--out", jsonOut])
   ).toBe(0);
-  const jsonReport = parseJsonText(await readFile(jsonOut, "utf-8"));
+  const jsonReport = decodeJsonString(await readFile(jsonOut, "utf-8"));
   expect(
-    isJsonObject(jsonReport) && isJsonArray(jsonReport.trials)
+    isJsonObject(jsonReport) && Array.isArray(jsonReport.trials)
       ? jsonReport.trials
       : []
   ).toHaveLength(1);

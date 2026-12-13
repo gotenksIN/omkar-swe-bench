@@ -8,6 +8,8 @@ import {
 } from "node:fs";
 import path from "node:path";
 
+import { Predicate, Schema } from "effect";
+
 import { runCli } from "../../src/cli.ts";
 import {
   assertCrossVendorJudge,
@@ -28,15 +30,13 @@ import { runTrial } from "../../src/runner/run-trial.ts";
 import type { TrialResult } from "../../src/runner/types.ts";
 import { RunController } from "../../src/sandbox/process.ts";
 import { tasksForPhase } from "../../src/tasks/index.ts";
-import {
-  isJsonArray,
-  isJsonObject,
-  isString,
-  parseJsonText,
-} from "../../src/util/json.ts";
+import { decodeJsonString } from "../../src/util/json.ts";
 import { overrideEnv } from "../helpers/env.ts";
 import type { EnvSnapshot } from "../helpers/env.ts";
 import { makeTrial } from "../helpers/trial.ts";
+
+const isJsonObject = Schema.is(Schema.JsonObject);
+const isJsonArray = Schema.is(Schema.Array(Schema.Json));
 
 const repo = "/tmp/opencode/synthetic-run/trial_a1/repo";
 const otherRepo = "/custom/workspaces/run-1/trial_123abc/repo";
@@ -344,7 +344,7 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
 
   try {
     expect(await runCli(["list", "--json"])).toBe(0);
-    const printed = parseJsonText(String(log.mock.calls[0]?.[0]));
+    const printed = decodeJsonString(String(log.mock.calls[0]?.[0]));
 
     expect(Array.isArray(printed) && printed.length).toBeGreaterThan(0);
 
@@ -394,7 +394,7 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
     expect(
       await runCli(["list", "--phase", "pair", "--no-json", "--json"])
     ).toBe(0);
-    const repeatedJson = parseJsonText(String(log.mock.calls[0]?.[0]));
+    const repeatedJson = decodeJsonString(String(log.mock.calls[0]?.[0]));
 
     expect(Array.isArray(repeatedJson) && repeatedJson.length).toBe(
       tasksForPhase("pair").length
@@ -423,7 +423,7 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
     writeResultsJson(input, [baseline]);
     expect(readResultsJson(input)).toEqual([baseline]);
     expect(await runCli(["judge", "--input", input, "--out", packet])).toBe(0);
-    const exported = parseJsonText(readFileSync(packet, "utf-8"));
+    const exported = decodeJsonString(readFileSync(packet, "utf-8"));
 
     const firstCase =
       isJsonObject(exported) && isJsonArray(exported.cases)
@@ -431,7 +431,9 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
         : undefined;
 
     const judgeCaseId =
-      isJsonObject(firstCase) && isString(firstCase.id) ? firstCase.id : "";
+      isJsonObject(firstCase) && Predicate.isString(firstCase.id)
+        ? firstCase.id
+        : "";
 
     expect(judgeCaseId).toMatch(/^[a-f0-9]{64}$/u);
     expect(exported).toHaveProperty(
@@ -459,7 +461,7 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
         judged,
       ])
     ).toBe(0);
-    expect(parseJsonText(readFileSync(judged, "utf-8"))).toHaveProperty(
+    expect(decodeJsonString(readFileSync(judged, "utf-8"))).toHaveProperty(
       "judged_cases",
       1
     );
@@ -643,7 +645,7 @@ test("lists TSV and JSON catalogs, validates flags, and creates nested output di
         coderOut,
       ])
     ).toBe(0);
-    expect(parseJsonText(readFileSync(coderOut, "utf-8"))).toHaveProperty(
+    expect(decodeJsonString(readFileSync(coderOut, "utf-8"))).toHaveProperty(
       "cases.0.rubric"
     );
 

@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import nodePath from "node:path";
 
+import { Predicate } from "effect";
 import { parseSync, visitorKeys } from "oxc-parser";
 import type {
   Comment,
@@ -13,7 +14,6 @@ import type {
 } from "oxc-parser";
 
 import { assertNoSymlinkBoundary, walkRegularFiles } from "../util/fs.ts";
-import { isString } from "../util/json.ts";
 
 interface TypeScriptViolation {
   readonly file: string;
@@ -654,7 +654,7 @@ const memberName = (expression: Expression): string | null => {
 
   const property = withoutParens(expression.property);
 
-  return property.type === "Literal" && isString(property.value)
+  return property.type === "Literal" && Predicate.isString(property.value)
     ? property.value
     : null;
 };

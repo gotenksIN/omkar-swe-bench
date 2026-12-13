@@ -1,5 +1,10 @@
-import { parseJsonText } from "../util/json.ts";
+import { Option, Schema } from "effect";
+
 import { runBufferedProcess } from "../util/process.ts";
+
+const decodeBooleanJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Boolean)
+);
 
 interface MonkeypatchCheckOptions {
   readonly projectModules?: readonly string[];
@@ -276,11 +281,9 @@ const runPythonAst = async (request: PythonAstRequest): Promise<boolean> => {
     return false;
   }
 
-  try {
-    return parseJsonText(stdout) === true;
-  } catch {
-    return false;
-  }
+  const parsed = decodeBooleanJson(stdout);
+
+  return Option.isSome(parsed) && parsed.value;
 };
 
 export const checkPythonImportDag = async (

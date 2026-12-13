@@ -2,28 +2,26 @@ import { describe, expect, test } from "bun:test";
 
 import {
   canonicalJsonStringify,
-  isJsonArray,
-  isJsonObject,
+  decodeJsonString,
   parseJsoncObject,
-  parseJsonText,
 } from "../../src/util/json.ts";
 
-describe("parseJsonText", () => {
+describe("decodeJsonString", () => {
   test("parses objects, arrays, and scalar roots", () => {
-    expect(parseJsonText('{"key":[null,true,false,1.5,"text"]}')).toEqual({
+    expect(decodeJsonString('{"key":[null,true,false,1.5,"text"]}')).toEqual({
       key: [null, true, false, 1.5, "text"],
     });
-    expect(parseJsonText("[1,2]")).toEqual([1, 2]);
-    expect(parseJsonText('"text"')).toBe("text");
-    expect(parseJsonText("null")).toBeNull();
-    expect(parseJsonText("0")).toBe(0);
-    expect(parseJsonText("true")).toBe(true);
+    expect(decodeJsonString("[1,2]")).toEqual([1, 2]);
+    expect(decodeJsonString('"text"')).toBe("text");
+    expect(decodeJsonString("null")).toBeNull();
+    expect(decodeJsonString("0")).toBe(0);
+    expect(decodeJsonString("true")).toBe(true);
   });
 
   test.each(["", "{oops}", "null true", "[1,]", "{/* comment */}", "1e999"])(
     "rejects %j",
     (text) => {
-      expect(() => parseJsonText(text)).toThrow(/JSON/u);
+      expect(() => decodeJsonString(text)).toThrow(/JSON/u);
     }
   );
 });
@@ -66,83 +64,15 @@ describe("parseJsoncObject", () => {
     '{"x":1,,}',
     '{"x":12/* note */34}',
     "{} /* unterminated",
-  ])("does not repair malformed input: %j", (text) => {
+    '{"x":1e999}',
+  ])("does not repair malformed or non-JSON input: %j", (text) => {
     expect(() => parseJsoncObject(text)).toThrow(SyntaxError);
-  });
-});
-
-describe("JSON predicates", () => {
-  test("accepts valid nested primitives, arrays, and objects", () => {
-    expect(
-      isJsonArray([null, false, 1.25, "text", [], {}, { x: [{ y: 1 }] }])
-    ).toBe(true);
-    expect(
-      isJsonObject({
-        a: null,
-        b: false,
-        c: 1.25,
-        d: "text",
-        e: [],
-        f: { y: 1 },
-      })
-    ).toBe(true);
-  });
-
-  test("rejects non-JSON values", () => {
-    const sparse: string[] = [];
-    sparse.length = 1;
-
-    const invalidEntries = [
-      undefined,
-      Infinity,
-      Number.NaN,
-      Symbol("invalid"),
-      1n,
-      new Date(),
-      new Object("boxed"),
-      () => 1,
-      [undefined],
-      sparse,
-      { x: undefined },
-      { x: [{ y: Infinity }] },
-    ];
-
-    expect(
-      invalidEntries.every(
-        (entry) => !isJsonArray([entry]) && !isJsonObject({ entry })
-      )
-    ).toBe(true);
-  });
-
-  test("distinguishes objects from arrays and rejects invalid contents", () => {
-    expect(isJsonObject(null)).toBe(false);
-    expect(isJsonArray(null)).toBe(false);
-    expect(isJsonObject([])).toBe(false);
-    expect(isJsonObject([1])).toBe(false);
-    expect(isJsonArray([])).toBe(true);
-    expect(isJsonArray([1])).toBe(true);
-    expect(isJsonArray([undefined])).toBe(false);
-    expect(isJsonObject({})).toBe(true);
-    expect(isJsonObject({ x: null })).toBe(true);
-    expect(isJsonObject({ x: undefined })).toBe(false);
-    expect(isJsonArray({})).toBe(false);
-    expect(isJsonArray({ x: null })).toBe(false);
-  });
-
-  test("rejects cycles but accepts repeated references", () => {
-    const cycle: { children?: object }[] = [];
-    const branch = { children: cycle };
-    cycle.push(branch);
-    const child = { x: 1 };
-
-    expect(isJsonArray(cycle)).toBe(false);
-    expect(isJsonObject({ a: child, b: child })).toBe(true);
   });
 });
 
 describe("canonicalJsonStringify", () => {
   test("sorts keys lexicographically at every level and preserves array order", () => {
-    const value = parseJsonText(
+    const value = decodeJsonString(
       '{"z":[{"b":1,"a":2},0],"2":2,"10":10,"a":{"d":false,"c":null}}'
     );
 
@@ -152,7 +82,7 @@ describe("canonicalJsonStringify", () => {
   });
 
   test("escapes keys and scalar values and preserves own __proto__ data", () => {
-    const value = parseJsonText(
+    const value = decodeJsonString(
       '{"__proto__":{"z":1},"a\\"":"line\\n\\\\","Z":true}'
     );
 

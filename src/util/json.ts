@@ -1,130 +1,27 @@
-type JsonPrimitive = string | number | boolean | null;
+import { Schema } from "effect";
 
-export type JsonArray = readonly JsonValue[];
+export type JsonValue = Schema.Json;
 
-export interface JsonObject {
-  readonly [key: string]: JsonValue;
-}
+export type JsonObject = Schema.JsonObject;
 
-export type JsonValue = JsonPrimitive | JsonArray | JsonObject;
+type JsonArray = readonly JsonValue[];
 
-const checkJsonValue = (
-  value: unknown,
-  ancestors: Set<object>
-): value is JsonValue => {
-  if (value === null) {
-    return true;
-  }
+const decodeJsonValue = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Json)
+);
 
-  const boxed = new Object(value);
+const decodeJsonObject = Schema.decodeUnknownSync(Schema.JsonObject);
+const isJsonObjectValue = Schema.is(Schema.JsonObject);
 
-  if (value !== boxed) {
-    const tag = Object.prototype.toString.call(value);
+const isJsonArrayValue = (value: JsonValue): value is JsonArray =>
+  Array.isArray(value);
 
-    return (
-      tag === "[object String]" ||
-      tag === "[object Boolean]" ||
-      Number.isFinite(value)
-    );
-  }
-
-  const array = Array.isArray(value);
-
-  if (!array) {
-    const prototype: unknown = Object.getPrototypeOf(boxed);
-
-    if (prototype !== Object.prototype && prototype !== null) {
-      return false;
-    }
-  }
-
-  if (ancestors.has(boxed)) {
-    return false;
-  }
-
-  ancestors.add(boxed);
-
+export const decodeJsonString = (text: string): JsonValue => {
   try {
-    const hasJsonDataProperty = (key: string | number): boolean => {
-      const entry = Object.getOwnPropertyDescriptor(boxed, key);
-
-      return (
-        entry !== undefined &&
-        Object.hasOwn(entry, "value") &&
-        checkJsonValue(entry.value, ancestors)
-      );
-    };
-
-    if (array) {
-      for (let index = 0; index < value.length; index += 1) {
-        if (!hasJsonDataProperty(index)) {
-          return false;
-        }
-      }
-    } else {
-      for (const key of Object.getOwnPropertyNames(boxed)) {
-        if (!hasJsonDataProperty(key)) {
-          return false;
-        }
-      }
-    }
-
-    return true;
-  } finally {
-    ancestors.delete(boxed);
-  }
-};
-
-export const isString = (value: unknown): value is string =>
-  Object.prototype.toString.call(value) === "[object String]";
-
-export const isFiniteNumber = (value: unknown): value is number =>
-  Number.isFinite(value);
-
-export const isJsonRecord = (value: JsonValue): value is JsonObject =>
-  value !== null &&
-  !Array.isArray(value) &&
-  Object.prototype.toString.call(value) === "[object Object]";
-
-const isJsonValue = (value: unknown): value is JsonValue =>
-  checkJsonValue(value, new Set());
-
-export const isJsonObject = (value: unknown): value is JsonObject => {
-  if (value === null || Array.isArray(value)) {
-    return false;
-  }
-
-  const boxed = new Object(value);
-
-  if (value !== boxed) {
-    return false;
-  }
-
-  const prototype: unknown = Object.getPrototypeOf(boxed);
-
-  return (
-    (prototype === Object.prototype || prototype === null) &&
-    checkJsonValue(value, new Set())
-  );
-};
-
-export const isJsonArray = (value: unknown): value is JsonArray =>
-  Array.isArray(value) && checkJsonValue(value, new Set());
-
-export const parseJsonText = (text: string): JsonValue => {
-  try {
-    const parsed: unknown = JSON.parse(text);
-
-    if (isJsonValue(parsed)) {
-      return parsed;
-    }
+    return decodeJsonValue(text);
   } catch (error) {
     throw new SyntaxError("Invalid JSON text.", { cause: error });
   }
-
-  throw new SyntaxError(
-    "JSON text contains a value that cannot be represented as JSON."
-  );
 };
 
 export const parseJsoncObject = (text: string): JsonObject => {
@@ -136,17 +33,13 @@ export const parseJsoncObject = (text: string): JsonObject => {
     throw new SyntaxError("Invalid JSONC text.", { cause: error });
   }
 
-  if (!isJsonValue(parsed)) {
-    throw new SyntaxError(
-      "JSONC text contains a value that cannot be represented as JSON."
-    );
+  try {
+    return decodeJsonObject(parsed);
+  } catch (error) {
+    throw new SyntaxError("Expected a JSONC object at the root.", {
+      cause: error,
+    });
   }
-
-  if (isJsonRecord(parsed)) {
-    return parsed;
-  }
-
-  throw new SyntaxError("Expected a JSONC object at the root.");
 };
 
 const compareStrings = (left: string, right: string): number => {
@@ -161,9 +54,6 @@ const compareStrings = (left: string, right: string): number => {
   return 0;
 };
 
-const isJsonArrayValue = (value: JsonValue): value is JsonArray =>
-  Array.isArray(value);
-
 export const canonicalJsonStringify = (value: JsonValue): string => {
   if (isJsonArrayValue(value)) {
     const entries: string[] = [];
@@ -175,7 +65,7 @@ export const canonicalJsonStringify = (value: JsonValue): string => {
     return `[${entries.join(",")}]`;
   }
 
-  if (isJsonRecord(value)) {
+  if (isJsonObjectValue(value)) {
     const entries = Object.entries(value).toSorted(([left], [right]) =>
       compareStrings(left, right)
     );

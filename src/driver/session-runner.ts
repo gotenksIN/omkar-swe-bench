@@ -16,12 +16,12 @@ import {
   FiberSet,
   Latch,
   Option,
+  Predicate,
   Schema,
 } from "effect";
 
 import { parseModelRef } from "../config/models.ts";
 import { isSafeReviewerShellCommand } from "../graders/reviewer-policy.ts";
-import { isFiniteNumber } from "../util/json.ts";
 
 /* oxlint-disable unicorn/throw-new-error -- Schema.TaggedError is a class factory, not an error constructor. */
 export class ReadinessTimeoutError extends Schema.TaggedError<ReadinessTimeoutError>()(
@@ -221,7 +221,11 @@ export const errorDiagnostic = (cause: unknown): ErrorDiagnostic => {
     }
   }
 
-  if ("retryAfterMs" in cause && isFiniteNumber(cause.retryAfterMs)) {
+  if (
+    "retryAfterMs" in cause &&
+    Predicate.isNumber(cause.retryAfterMs) &&
+    Number.isFinite(cause.retryAfterMs)
+  ) {
     details.retryAfterMs = cause.retryAfterMs;
   }
 

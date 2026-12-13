@@ -1,11 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import nodePath from "node:path";
 
+import { Predicate } from "effect";
 import { parseSync, Visitor } from "oxc-parser";
 import type { Expression } from "oxc-parser";
 
 import type { Evidence } from "../../graders/types.ts";
-import { isString } from "../../util/json.ts";
 import { runFixtureCheck, TS_FILES, writeFixtureFiles } from "../base.ts";
 import {
   readStrictRepoFile,
@@ -147,7 +147,7 @@ const isStringArrayLiteral = (
 
     const item = unwrapExpression(el);
 
-    return item.type === "Literal" && isString(item.value);
+    return item.type === "Literal" && Predicate.isString(item.value);
   });
 };
 
@@ -155,7 +155,7 @@ const defaultModelLiteralValue = (expression: Expression): string | null => {
   const expr = unwrapExpression(expression);
 
   return expr.type === "Literal" &&
-    isString(expr.value) &&
+    Predicate.isString(expr.value) &&
     DEFAULT_MODEL_LITERALS.has(expr.value)
     ? expr.value
     : null;

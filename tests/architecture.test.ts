@@ -9,13 +9,13 @@ import {
 } from "node:fs";
 import nodePath from "node:path";
 
+import { Predicate } from "effect";
 import { parseSync } from "oxc-parser";
 
 import oxlintConfig from "../oxlint.config.ts";
 import { FORBIDDEN_HARNESS_MOUNT } from "../src/sandbox/tools.ts";
 import { tasksForPhase } from "../src/tasks/index.ts";
 import { runFixture, runFixtureTsc } from "../src/tasks/probe.ts";
-import { isString } from "../src/util/json.ts";
 
 const REPO_ROOT = nodePath.resolve(import.meta.dir, "..");
 const SRC_ROOT = nodePath.join(REPO_ROOT, "src");
@@ -269,7 +269,7 @@ test("FORBIDDEN_HARNESS_MOUNT covers root harness configs, plugins, packages, an
   }
 
   const pluginSpecifiers = (oxlintConfig.jsPlugins ?? []).map((entry) =>
-    isString(entry) ? entry : entry.specifier
+    Predicate.isString(entry) ? entry : entry.specifier
   );
 
   expect(pluginSpecifiers.length).toBeGreaterThan(0);

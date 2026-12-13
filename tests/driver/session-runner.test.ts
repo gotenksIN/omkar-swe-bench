@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { OpenCode } from "@opencode/client";
+import { Predicate, Schema } from "effect";
 
 import {
   errorDiagnostic,
@@ -11,8 +12,10 @@ import {
   isSafePairReviewerShellCommand,
   isSafeReviewerShellCommand,
 } from "../../src/graders/reviewer-policy.ts";
-import { isJsonObject, isString, parseJsonText } from "../../src/util/json.ts";
+import { decodeJsonString } from "../../src/util/json.ts";
 import type { JsonObject } from "../../src/util/json.ts";
+
+const isJsonObject = Schema.is(Schema.JsonObject);
 
 const repoDir = "/tmp/opencode/session-fixture";
 
@@ -88,7 +91,7 @@ const fakeOpenCode = (
   };
 
   const handlePrompt = async (request: Request): Promise<Response> => {
-    expect(parseJsonText(await request.text())).toEqual({
+    expect(decodeJsonString(await request.text())).toEqual({
       text: "Synthetic task",
     });
 
@@ -480,7 +483,7 @@ const fakeOpenCode = (
     searchParams: URLSearchParams
   ): Promise<Response | null> => {
     if (pathname === "/api/session/child/permission/ask/reply") {
-      expect(parseJsonText(await request.text())).toMatchObject({
+      expect(decodeJsonString(await request.text())).toMatchObject({
         decision: "reject",
       });
       actions.push({ type: "permission" });
@@ -489,7 +492,7 @@ const fakeOpenCode = (
     }
 
     if (pathname === "/api/session/root/permission/ask-ext/reply") {
-      expect(parseJsonText(await request.text())).toMatchObject({
+      expect(decodeJsonString(await request.text())).toMatchObject({
         decision: "reject",
       });
       actions.push({ type: "permission-reject" });
@@ -620,7 +623,7 @@ const fakeOpenCode = (
             );
           }
 
-          expect(parseJsonText(await request.text())).toEqual({
+          expect(decodeJsonString(await request.text())).toEqual({
             agent: "coder",
             model: {
               id: "test-model",
@@ -1246,9 +1249,9 @@ const runPermissionScenario = async (
       }
 
       if (request.method === "POST" && pathname.includes("/permission/")) {
-        const body = parseJsonText(await request.text());
+        const body = decodeJsonString(await request.text());
 
-        if (isJsonObject(body) && isString(body.decision)) {
+        if (isJsonObject(body) && Predicate.isString(body.decision)) {
           replies.push({
             id: pathname.split("/").at(-2) ?? "",
             decision: body.decision,

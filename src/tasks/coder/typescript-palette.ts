@@ -1,10 +1,10 @@
 import { readFile } from "node:fs/promises";
 import nodePath from "node:path";
 
+import { Option, Schema } from "effect";
 import { parseSync, Visitor } from "oxc-parser";
 
 import { assertNoSymlinkBoundary } from "../../util/fs.ts";
-import { isJsonRecord, isString, parseJsonText } from "../../util/json.ts";
 import { runFixtureCheck } from "../base.ts";
 import {
   PALETTE_CONTRAST,
@@ -51,45 +51,40 @@ const tsSourcesFree = async (repoDir: string): Promise<boolean> => {
   }
 };
 
+const PaletteEntrySchema = Schema.Struct({
+  fg: Schema.optionalKey(Schema.String),
+  bg: Schema.optionalKey(Schema.String),
+  darkFg: Schema.optionalKey(Schema.String),
+});
+
+const PaletteSourceSchema = Schema.fromJsonString(
+  Schema.Struct({
+    defs: Schema.JsonObject,
+    semantic: Schema.Record(Schema.String, PaletteEntrySchema),
+    surface: Schema.String,
+  })
+);
+
+const decodePaletteSource = Schema.decodeUnknownOption(PaletteSourceSchema);
+
 const paletteDefsAllReferenced = async (repoDir: string): Promise<boolean> => {
   try {
     const path = nodePath.join(repoDir, "palette/source.json");
 
     assertNoSymlinkBoundary(path, repoDir);
 
-    const root = parseJsonText(await readFile(path, "utf-8"));
+    const decoded = decodePaletteSource(await readFile(path, "utf-8"));
 
-    if (!isJsonRecord(root)) {
+    if (Option.isNone(decoded)) {
       return false;
     }
 
-    const { defs, semantic, surface } = root;
-
-    if (
-      defs === undefined ||
-      semantic === undefined ||
-      !isJsonRecord(defs) ||
-      !isJsonRecord(semantic) ||
-      !isString(surface)
-    ) {
-      return false;
-    }
-
+    const { defs, semantic, surface } = decoded.value;
     const referenced = new Set([surface]);
 
     for (const entry of Object.values(semantic)) {
-      if (!isJsonRecord(entry)) {
-        return false;
-      }
-
-      for (const field of ["fg", "bg", "darkFg"]) {
-        const key = entry[field];
-
+      for (const key of [entry.fg, entry.bg, entry.darkFg]) {
         if (key !== undefined) {
-          if (!isString(key)) {
-            return false;
-          }
-
           referenced.add(key);
         }
       }
