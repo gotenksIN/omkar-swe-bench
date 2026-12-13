@@ -37,6 +37,8 @@ const formatCostAxis = (value: number): string => {
   return `$${value < 1 ? value.toFixed(2) : value.toFixed(1)}`;
 };
 
+const COST_X_LABEL = "Mean Attempt Cost per Evaluated Task (USD, log scale)";
+
 export const renderBenchmarkCharts = (
   summary: BenchmarkSummary
 ): readonly GeneratedChart[] => {
@@ -65,26 +67,6 @@ export const renderBenchmarkCharts = (
       tip: `${displayModelLabel(row.model)} | ACI ${row.aci.toFixed(1)} (Solo ${row.solo.quality.toFixed(1)}, Collab ${row.coderCollabQ === null ? "—" : row.coderCollabQ.toFixed(1)}) | Pass@1 ${row.resolvedCount}/${row.evaluatedTrials} (${(100 * row.passAt1).toFixed(1)}%) | Mean attempt $${row.meanAttemptCostUsd.toFixed(3)}/task | $/Resolved ${row.costPerResolvedUsd === null ? "—" : `$${row.costPerResolvedUsd.toFixed(3)}`} | PAR-1 ${row.par1WallS.toFixed(1)}s`,
     }));
 
-    charts.push(
-      buildParetoChart(
-        {
-          id: "coder-cost-pareto",
-          filename: "coder-cost-pareto.svg",
-          title: "Coder Autonomy vs. Cost Pareto Frontier",
-          subtitle:
-            "Task-proportional ACI vs. mean attempt inference cost per evaluated task (USD, log scale, excludes 429/5xx retries)",
-          category: "coder",
-        },
-        {
-          xLabel: "Mean Attempt Cost per Evaluated Task (USD, log scale)",
-          yLabel: "Autonomous Coder Index (ACI, 0–100)",
-          logX: true,
-          formatX: formatCostAxis,
-          items: costItems,
-        }
-      )
-    );
-
     const speedItems: ScatterItem[] = evaluatedCombined.map((row) => ({
       id: row.model,
       label: displayModelLabel(row.model),
@@ -96,6 +78,23 @@ export const renderBenchmarkCharts = (
     }));
 
     charts.push(
+      buildParetoChart(
+        {
+          id: "coder-cost-pareto",
+          filename: "coder-cost-pareto.svg",
+          title: "Coder Autonomy vs. Cost Pareto Frontier",
+          subtitle:
+            "Task-proportional ACI vs. mean attempt inference cost per evaluated task (USD, log scale, excludes 429/5xx retries)",
+          category: "coder",
+        },
+        {
+          xLabel: COST_X_LABEL,
+          yLabel: "Autonomous Coder Index (ACI, 0–100)",
+          logX: true,
+          formatX: formatCostAxis,
+          items: costItems,
+        }
+      ),
       buildParetoChart(
         {
           id: "coder-speed-pareto",
@@ -115,16 +114,6 @@ export const renderBenchmarkCharts = (
       )
     );
   } else if (evaluatedCoders.length > 0) {
-    const costItems: ScatterItem[] = evaluatedCoders.map((row) => ({
-      id: row.label,
-      label: displayModelLabel(row.model),
-      keyMetric: `${row.quality.toFixed(1)} · $${row.meanAttemptCostUsd.toFixed(3)}`,
-      provider: row.provider,
-      x: row.meanAttemptCostUsd,
-      y: row.quality,
-      tip: `${displayModelLabel(row.model)} | Solo Q ${row.quality.toFixed(1)} | Pass@1 ${row.resolvedCount}/${row.evaluatedTrials} (${(100 * row.passAt1).toFixed(1)}%) | Mean attempt $${row.meanAttemptCostUsd.toFixed(3)}/task | PAR-1 ${row.par1WallS.toFixed(1)}s`,
-    }));
-
     charts.push(
       buildParetoChart(
         {
@@ -136,11 +125,19 @@ export const renderBenchmarkCharts = (
           category: "coder",
         },
         {
-          xLabel: "Mean Attempt Cost per Evaluated Task (USD, log scale)",
+          xLabel: COST_X_LABEL,
           yLabel: "Quality Score (Q, 0–100)",
           logX: true,
           formatX: formatCostAxis,
-          items: costItems,
+          items: evaluatedCoders.map((row) => ({
+            id: row.label,
+            label: displayModelLabel(row.model),
+            keyMetric: `${row.quality.toFixed(1)} · $${row.meanAttemptCostUsd.toFixed(3)}`,
+            provider: row.provider,
+            x: row.meanAttemptCostUsd,
+            y: row.quality,
+            tip: `${displayModelLabel(row.model)} | Solo Q ${row.quality.toFixed(1)} | Pass@1 ${row.resolvedCount}/${row.evaluatedTrials} (${(100 * row.passAt1).toFixed(1)}%) | Mean attempt $${row.meanAttemptCostUsd.toFixed(3)}/task | PAR-1 ${row.par1WallS.toFixed(1)}s`,
+          })),
         }
       )
     );
@@ -148,16 +145,6 @@ export const renderBenchmarkCharts = (
 
   if (evaluatedReviewers.length > 0) {
     const calNote = `${evaluatedReviewers[0]?.evaluatedTrials ?? 0} tasks`;
-
-    const reviewerCostItems: ScatterItem[] = evaluatedReviewers.map((row) => ({
-      id: row.label,
-      label: displayModelLabel(row.model),
-      keyMetric: `${row.quality.toFixed(1)} · $${row.meanAttemptCostUsd.toFixed(3)}`,
-      provider: row.provider,
-      x: row.meanAttemptCostUsd,
-      y: row.quality,
-      tip: `${displayModelLabel(row.model)} | Reviewer Q ${row.quality.toFixed(1)} | Pass@1 ${row.resolvedCount}/${row.evaluatedTrials} | FP ${row.falsePositiveP0P2}, P3 ${row.nitpickP3} | Mean attempt $${row.meanAttemptCostUsd.toFixed(3)}/task | PAR-1 ${row.par1WallS.toFixed(1)}s`,
-    }));
 
     charts.push(
       buildParetoChart(
@@ -169,11 +156,19 @@ export const renderBenchmarkCharts = (
           category: "reviewer",
         },
         {
-          xLabel: "Mean Attempt Cost per Evaluated Task (USD, log scale)",
+          xLabel: COST_X_LABEL,
           yLabel: "Code Reviewer Quality Score (Q_rev, 0–100)",
           logX: true,
           formatX: formatCostAxis,
-          items: reviewerCostItems,
+          items: evaluatedReviewers.map((row) => ({
+            id: row.label,
+            label: displayModelLabel(row.model),
+            keyMetric: `${row.quality.toFixed(1)} · $${row.meanAttemptCostUsd.toFixed(3)}`,
+            provider: row.provider,
+            x: row.meanAttemptCostUsd,
+            y: row.quality,
+            tip: `${displayModelLabel(row.model)} | Reviewer Q ${row.quality.toFixed(1)} | Pass@1 ${row.resolvedCount}/${row.evaluatedTrials} | FP ${row.falsePositiveP0P2}, P3 ${row.nitpickP3} | Mean attempt $${row.meanAttemptCostUsd.toFixed(3)}/task | PAR-1 ${row.par1WallS.toFixed(1)}s`,
+          })),
         }
       ),
       {

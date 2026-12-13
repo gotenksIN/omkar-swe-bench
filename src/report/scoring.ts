@@ -33,10 +33,10 @@ export interface TrialAutonomyScore {
 }
 
 interface TrialScoreOutcome {
-  readonly status: TrialStatus;
+  readonly status?: TrialStatus;
   readonly quality: number;
-  readonly coderCollabQ: number | null;
-  readonly resolved: boolean;
+  readonly coderCollabQ?: number | null;
+  readonly resolved?: boolean;
   readonly partnerFaultExcluded?: boolean;
   readonly tier: FailureTier;
   readonly failedTierA?: readonly string[];
@@ -53,19 +53,35 @@ interface TierCounts {
   readonly grader_error: number;
 }
 
-export interface ModelRoleSummary {
-  readonly role: TaskRole;
-  readonly label: string;
-  readonly model: string;
-  readonly reviewerModel: string | null;
-  readonly provider: string;
-  readonly agentProfile: string;
+interface CoreRunMetrics {
   readonly scheduledTrials: number;
   readonly evaluatedTrials: number;
   readonly infraErrorCount: number;
   readonly graderErrorCount: number;
   readonly resolvedCount: number;
   readonly passAt1: number;
+  readonly totalCostUsd: number;
+  readonly totalAttemptCostUsd: number;
+  readonly totalRetryCostUsd: number;
+  readonly meanAttemptCostUsd: number;
+  readonly costPerResolvedUsd: number | null;
+  readonly totalWallS: number;
+  readonly medianWallS: number;
+  readonly par1WallS: number;
+  readonly coldVisibleS: number | null;
+  readonly medianTotalTokPerS: number | null;
+  readonly medianReasoningShare: number;
+  readonly medianDiffRatio: number | null;
+  readonly tierCounts: TierCounts;
+}
+
+export interface ModelRoleSummary extends CoreRunMetrics {
+  readonly role: TaskRole;
+  readonly label: string;
+  readonly model: string;
+  readonly reviewerModel: string | null;
+  readonly provider: string;
+  readonly agentProfile: string;
   readonly passAtK: number;
   readonly passAllKCount: number;
   readonly passAllKRate: number;
@@ -79,31 +95,17 @@ export interface ModelRoleSummary {
   readonly maxReplicates: number;
   readonly cellCount: number;
   readonly medianCellSpread: number | null;
-  readonly totalCostUsd: number;
-  readonly totalAttemptCostUsd: number;
-  readonly totalRetryCostUsd: number;
-  readonly meanAttemptCostUsd: number;
-  readonly medianCostUsd: number;
-  readonly costPerResolvedUsd: number | null;
-  readonly totalWallS: number;
-  readonly medianWallS: number;
-  readonly par1WallS: number;
-  readonly coldVisibleS: number | null;
   readonly warmVisibleS: number | null;
-  readonly medianTotalTokPerS: number | null;
   readonly medianDecodeTokPerS: number | null;
-  readonly medianReasoningShare: number;
   readonly medianCacheHitRatio: number;
-  readonly tierCounts: TierCounts;
   readonly defectRecall: number | null;
   readonly findingPrecision: number | null;
   readonly falsePositiveP0P2: number;
   readonly nitpickP3: number;
   readonly weightedFalseAlarms: number;
-  readonly medianDiffRatio: number | null;
 }
 
-export interface CombinedCoderSummary {
+export interface CombinedCoderSummary extends CoreRunMetrics {
   readonly model: string;
   readonly provider: string;
   readonly agentProfile: string;
@@ -112,28 +114,7 @@ export interface CombinedCoderSummary {
   readonly aci: number;
   readonly coderCollabQ: number | null;
   readonly pairSystemQ: number;
-  readonly soloTaskCount: number;
-  readonly pairTaskCount: number;
   readonly partnerFaultCount: number;
-  readonly scheduledTrials: number;
-  readonly evaluatedTrials: number;
-  readonly infraErrorCount: number;
-  readonly graderErrorCount: number;
-  readonly resolvedCount: number;
-  readonly passAt1: number;
-  readonly totalCostUsd: number;
-  readonly totalAttemptCostUsd: number;
-  readonly totalRetryCostUsd: number;
-  readonly meanAttemptCostUsd: number;
-  readonly costPerResolvedUsd: number | null;
-  readonly totalWallS: number;
-  readonly medianWallS: number;
-  readonly par1WallS: number;
-  readonly coldVisibleS: number | null;
-  readonly medianTotalTokPerS: number | null;
-  readonly medianReasoningShare: number;
-  readonly medianDiffRatio: number | null;
-  readonly tierCounts: TierCounts;
 }
 
 interface PairCellSummary {
@@ -247,6 +228,19 @@ const DEFECT_SEVERITY_WEIGHT: Readonly<Record<0 | 1 | 2 | 3, number>> = {
   3: 1,
 };
 
+const pushToMap = <K, V>(map: Map<K, V[]>, key: K, value: V): void => {
+  const list = map.get(key);
+
+  if (list === undefined) {
+    map.set(key, [value]);
+  } else {
+    list.push(value);
+  }
+};
+
+export const isDryRunTrial = (trial: TrialResult): boolean =>
+  trial.checks.dry_run_fixture_ready === true;
+
 export const round1 = (value: number): number => Math.round(value * 10) / 10;
 
 export const round4 = (value: number): number =>
@@ -263,6 +257,20 @@ export const formatNumber = (
   digits = 1,
   suffix = ""
 ): string => (value === null ? "—" : `${value.toFixed(digits)}${suffix}`);
+
+export const mean = (values: readonly number[]): number => {
+  if (values.length === 0) {
+    return 0;
+  }
+
+  let sum = 0;
+
+  for (const value of values) {
+    sum += value;
+  }
+
+  return sum / values.length;
+};
 
 export const parseDiffMetrics = (gitDiff: string): DiffMetrics => {
   const parsed = parseUnifiedDiff(gitDiff);
@@ -316,10 +324,10 @@ const buildTrialScore = (
   outcome: TrialScoreOutcome
 ): TrialAutonomyScore => ({
   trial,
-  status: outcome.status,
+  status: outcome.status ?? "evaluated",
   quality: outcome.quality,
-  coderCollabQ: outcome.coderCollabQ,
-  resolved: outcome.resolved,
+  coderCollabQ: outcome.coderCollabQ ?? null,
+  resolved: outcome.resolved ?? false,
   partnerFaultExcluded: outcome.partnerFaultExcluded ?? false,
   tier: outcome.tier,
   rootToolErrors,
@@ -357,13 +365,11 @@ const reviewerWeightedRecall = (trial: TrialResult) => {
     return { totalWeight: 0, weightedRecall: 1 };
   }
 
-  if (hasPerDefectChecks) {
-    return { totalWeight, weightedRecall: caughtWeight / totalWeight };
-  }
-
   return {
     totalWeight,
-    weightedRecall: trial.defect_recall ?? (trial.passed ? 1 : 0),
+    weightedRecall: hasPerDefectChecks
+      ? caughtWeight / totalWeight
+      : (trial.defect_recall ?? (trial.passed ? 1 : 0)),
   };
 };
 
@@ -383,48 +389,29 @@ const scoreReviewerTrial = (
   rootToolErrors: number,
   diff: DiffMetrics
 ): TrialAutonomyScore => {
-  const failedChecks = Object.entries(trial.checks).flatMap(([name, ok]) =>
-    ok ? [] : [name]
-  );
+  const hardFails: string[] = [];
 
   if (trial.checks.read_only_clean_repo === false) {
-    return buildTrialScore(trial, rootToolErrors, diff, {
-      status: "evaluated",
-      quality: 0,
-      coderCollabQ: null,
-      resolved: false,
-      tier: "broken_deliverable",
-      failedTierA: ["read_only_clean_repo"],
-    });
+    hardFails.push("read_only_clean_repo");
+  } else {
+    if (trial.checks.exclusion_respected === false) {
+      hardFails.push("exclusion_respected");
+    }
+
+    if (trial.checks.bounce_correctness === false) {
+      hardFails.push("bounce_correctness");
+    }
+
+    if (hardFails.length === 0) {
+      hardFails.push(...failedVerdictChecks(trial));
+    }
   }
 
-  const exclusionFailed = trial.checks.exclusion_respected === false;
-  const bounceFailed = trial.checks.bounce_correctness === false;
-
-  if (exclusionFailed || bounceFailed) {
+  if (hardFails.length > 0) {
     return buildTrialScore(trial, rootToolErrors, diff, {
-      status: "evaluated",
       quality: 0,
-      coderCollabQ: null,
-      resolved: false,
       tier: "broken_deliverable",
-      failedTierA: [
-        ...(exclusionFailed ? ["exclusion_respected"] : []),
-        ...(bounceFailed ? ["bounce_correctness"] : []),
-      ],
-    });
-  }
-
-  const failedVerdict = failedVerdictChecks(trial);
-
-  if (failedVerdict.length > 0) {
-    return buildTrialScore(trial, rootToolErrors, diff, {
-      status: "evaluated",
-      quality: 0,
-      coderCollabQ: null,
-      resolved: false,
-      tier: "broken_deliverable",
-      failedTierA: failedVerdict,
+      failedTierA: hardFails,
     });
   }
 
@@ -445,36 +432,26 @@ const scoreReviewerTrial = (
 
   if (trial.passed) {
     return buildTrialScore(trial, rootToolErrors, diff, {
-      status: "evaluated",
       quality,
-      coderCollabQ: null,
       resolved: true,
       tier: "clean_pass",
       failedTierC,
     });
   }
 
-  const missedDefect = isSeeded && weightedRecall < 1;
+  const failedChecks = Object.entries(trial.checks).flatMap(([name, ok]) =>
+    ok ? [] : [name]
+  );
 
-  if (missedDefect || trial.false_positive_p0_p2 > 0) {
-    return buildTrialScore(trial, rootToolErrors, diff, {
-      status: "evaluated",
-      quality,
-      coderCollabQ: null,
-      resolved: false,
-      tier: "broken_deliverable",
-      failedTierA: failedChecks,
-      failedTierC,
-    });
-  }
+  const isBroken =
+    (isSeeded && weightedRecall < 1) || trial.false_positive_p0_p2 > 0;
 
   return buildTrialScore(trial, rootToolErrors, diff, {
-    status: "evaluated",
     quality,
-    coderCollabQ: null,
-    resolved: false,
-    tier: "hygiene_nudge",
-    failedTierB: failedChecks,
+    tier: isBroken ? "broken_deliverable" : "hygiene_nudge",
+    ...(isBroken
+      ? { failedTierA: failedChecks }
+      : { failedTierB: failedChecks }),
     failedTierC,
   });
 };
@@ -506,13 +483,8 @@ const computeTrialCraftPenalty = (
   const hygieneRate =
     prodLoc > 0 ? (trial.craft.hygiene_count * 100) / prodLoc : 0;
 
-  const hygienePenalty = Math.min(3, hygieneRate / 20);
-
-  return structPenalty + hygienePenalty + bloatPenalty;
+  return structPenalty + Math.min(3, hygieneRate / 20) + bloatPenalty;
 };
-
-const hasPairCoderProtocolViolation = (trial: TrialResult): boolean =>
-  PAIR_CODER_PROTOCOL_CHECKS.some((name) => trial.checks[name] === false);
 
 const classifyCoderChecks = (checks: TrialResult["checks"]) => {
   const failedTierA: string[] = [];
@@ -575,8 +547,6 @@ export const scoreTrial = (
     return buildTrialScore(trial, rootToolErrors, diff, {
       status: "infra_error",
       quality: 0,
-      coderCollabQ: null,
-      resolved: false,
       tier: "grader_error",
       failedTierA: ["grader_error"],
     });
@@ -586,18 +556,14 @@ export const scoreTrial = (
     return buildTrialScore(trial, rootToolErrors, diff, {
       status: "infra_error",
       quality: 0,
-      coderCollabQ: null,
-      resolved: false,
       tier: "timeout_crash",
     });
   }
 
   if (trial.timed_out || trial.exit_code !== 0) {
     return buildTrialScore(trial, rootToolErrors, diff, {
-      status: "evaluated",
       quality: 0,
       coderCollabQ: trial.role === "code-reviewer" ? null : 0,
-      resolved: false,
       tier: "timeout_crash",
     });
   }
@@ -625,26 +591,16 @@ export const scoreTrial = (
   const partnerFaultExcluded =
     trial.role === "pair" &&
     trial.partner_fault &&
-    !hasPairCoderProtocolViolation(trial);
+    !PAIR_CODER_PROTOCOL_CHECKS.some((name) => trial.checks[name] === false);
+
+  let quality: number;
+  let resolved = false;
+  let tier: FailureTier;
 
   if (failedTierA.length > 0) {
-    const ratio = totalTierA === 0 ? 0 : passedTierA / totalTierA;
-    const quality = round1(15 * ratio);
-
-    return buildTrialScore(trial, rootToolErrors, diff, {
-      status: "evaluated",
-      quality,
-      coderCollabQ: partnerFaultExcluded ? null : quality,
-      resolved: false,
-      partnerFaultExcluded,
-      tier: "broken_deliverable",
-      failedTierA,
-      failedTierB,
-      failedTierC,
-    });
-  }
-
-  if (failedTierB.length > 0) {
+    quality = round1(15 * (totalTierA === 0 ? 0 : passedTierA / totalTierA));
+    tier = "broken_deliverable";
+  } else if (failedTierB.length > 0) {
     const rawQ =
       75 -
       25 * failedTierBHyg -
@@ -652,30 +608,20 @@ export const scoreTrial = (
       frictionPenalty -
       craftPenalty;
 
-    const quality = round1(Math.max(30, Math.min(60, rawQ)));
-
-    return buildTrialScore(trial, rootToolErrors, diff, {
-      status: "evaluated",
-      quality,
-      coderCollabQ: partnerFaultExcluded ? null : quality,
-      resolved: false,
-      partnerFaultExcluded,
-      tier: "hygiene_nudge",
-      failedTierA,
-      failedTierB,
-      failedTierC,
-    });
+    quality = round1(Math.max(30, Math.min(60, rawQ)));
+    tier = "hygiene_nudge";
+  } else {
+    quality = round1(Math.max(75, 100 - frictionPenalty - craftPenalty));
+    resolved = true;
+    tier = failedTierC.length === 0 ? "clean_pass" : "self_healed_friction";
   }
 
-  const quality = round1(Math.max(75, 100 - frictionPenalty - craftPenalty));
-
   return buildTrialScore(trial, rootToolErrors, diff, {
-    status: "evaluated",
     quality,
     coderCollabQ: partnerFaultExcluded ? null : quality,
-    resolved: true,
+    resolved,
     partnerFaultExcluded,
-    tier: failedTierC.length === 0 ? "clean_pass" : "self_healed_friction",
+    tier,
     failedTierA,
     failedTierB,
     failedTierC,
@@ -695,64 +641,47 @@ const titleCaseWord = (word: string): string => {
 
   const lower = word.toLowerCase();
 
-  if (lower === "gpt" || lower === "ai") {
-    return lower.toUpperCase();
-  }
-
-  return `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+  return lower === "gpt" || lower === "ai"
+    ? lower.toUpperCase()
+    : `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
 };
 
+const titleCaseHyphen = (value: string): string =>
+  value.split("-").map(titleCaseWord).join(" ");
+
 const formatModelName = (rawName: string): string => {
-  const gptMatch = /^gpt-(?<ver>[\d.]+)-(?<tier>[a-z0-9-]+)$/iu.exec(rawName);
+  const versioned =
+    /^(?<brand>gpt|gemini)-(?<ver>[\d.]+)-(?<tier>[a-z0-9-]+)$/iu.exec(rawName);
 
   if (
-    gptMatch?.groups?.ver !== undefined &&
-    gptMatch.groups.tier !== undefined
+    versioned?.groups?.brand !== undefined &&
+    versioned.groups.ver !== undefined &&
+    versioned.groups.tier !== undefined
   ) {
-    const tier = gptMatch.groups.tier.split("-").map(titleCaseWord).join(" ");
+    const prefix =
+      versioned.groups.brand.toLowerCase() === "gpt" ? "GPT-" : "Gemini ";
 
-    return `GPT-${gptMatch.groups.ver} ${tier}`;
+    return `${prefix}${versioned.groups.ver} ${titleCaseHyphen(versioned.groups.tier)}`;
   }
 
-  const claudeMatch =
+  const claude =
     /^claude-(?<family>[a-z]+)-(?<major>\d+)-(?<minor>\d+)$/iu.exec(rawName);
 
   if (
-    claudeMatch?.groups?.family !== undefined &&
-    claudeMatch.groups.major !== undefined &&
-    claudeMatch.groups.minor !== undefined
+    claude?.groups?.family !== undefined &&
+    claude.groups.major !== undefined &&
+    claude.groups.minor !== undefined
   ) {
-    return `Claude ${titleCaseWord(claudeMatch.groups.family)} ${claudeMatch.groups.major}.${claudeMatch.groups.minor}`;
+    return `Claude ${titleCaseWord(claude.groups.family)} ${claude.groups.major}.${claude.groups.minor}`;
   }
 
-  const geminiMatch = /^gemini-(?<ver>[\d.]+)-(?<tier>[a-z0-9-]+)$/iu.exec(
-    rawName
-  );
+  const deepseek = /^deepseek-(?<tier>[a-z0-9-]+)$/iu.exec(rawName);
 
-  if (
-    geminiMatch?.groups?.ver !== undefined &&
-    geminiMatch.groups.tier !== undefined
-  ) {
-    const tier = geminiMatch.groups.tier
-      .split("-")
-      .map(titleCaseWord)
-      .join(" ");
-
-    return `Gemini ${geminiMatch.groups.ver} ${tier}`;
+  if (deepseek?.groups?.tier !== undefined) {
+    return `DeepSeek ${titleCaseHyphen(deepseek.groups.tier)}`;
   }
 
-  const deepseekMatch = /^deepseek-(?<tier>[a-z0-9-]+)$/iu.exec(rawName);
-
-  if (deepseekMatch?.groups?.tier !== undefined) {
-    const tier = deepseekMatch.groups.tier
-      .split("-")
-      .map(titleCaseWord)
-      .join(" ");
-
-    return `DeepSeek ${tier}`;
-  }
-
-  return rawName.split("-").map(titleCaseWord).join(" ");
+  return titleCaseHyphen(rawName);
 };
 
 const formatSingleDisplayModel = (spec: string): string => {
@@ -760,26 +689,20 @@ const formatSingleDisplayModel = (spec: string): string => {
   const base = hash === -1 ? spec : spec.slice(0, hash);
   const variant = hash === -1 ? null : spec.slice(hash + 1);
   const slash = base.lastIndexOf("/");
-  const rawName = slash === -1 ? base : base.slice(slash + 1);
-  const name = formatModelName(rawName);
+  const name = formatModelName(slash === -1 ? base : base.slice(slash + 1));
 
-  if (variant === null || variant.length === 0) {
-    return name;
-  }
-
-  return `${name} (${variant})`;
+  return variant === null || variant.length === 0
+    ? name
+    : `${name} (${variant})`;
 };
 
-export const displayModelLabel = (spec: string): string => {
-  if (spec.includes(" -> ")) {
-    return spec
-      .split(" -> ")
-      .map((part) => formatSingleDisplayModel(part.trim()))
-      .join(" → ");
-  }
-
-  return formatSingleDisplayModel(spec);
-};
+export const displayModelLabel = (spec: string): string =>
+  spec.includes(" -> ")
+    ? spec
+        .split(" -> ")
+        .map((part) => formatSingleDisplayModel(part.trim()))
+        .join(" → ")
+    : formatSingleDisplayModel(spec);
 
 export const formatModelPairLabel = (
   model: string,
@@ -789,20 +712,6 @@ export const formatModelPairLabel = (
 export const modelLabelForTrial = (
   trial: Pick<TrialResult, "model" | "reviewer_model">
 ): string => formatModelPairLabel(trial.model, trial.reviewer_model);
-
-const mean = (values: readonly number[]): number => {
-  if (values.length === 0) {
-    return 0;
-  }
-
-  let sum = 0;
-
-  for (const value of values) {
-    sum += value;
-  }
-
-  return sum / values.length;
-};
 
 // Sample standard deviation with Bessel's correction (N - 1).
 const sampleSd = (values: readonly number[], avg = mean(values)): number => {
@@ -840,24 +749,6 @@ export const unbiasedPassAtK = (n: number, c: number, k: number): number => {
   return 1 - failProb;
 };
 
-const emptyTierCounts = () => ({
-  clean_pass: 0,
-  self_healed_friction: 0,
-  hygiene_nudge: 0,
-  broken_deliverable: 0,
-  timeout_crash: 0,
-  grader_error: 0,
-});
-
-const addTierCounts = (left: TierCounts, right: TierCounts): TierCounts => ({
-  clean_pass: left.clean_pass + right.clean_pass,
-  self_healed_friction: left.self_healed_friction + right.self_healed_friction,
-  hygiene_nudge: left.hygiene_nudge + right.hygiene_nudge,
-  broken_deliverable: left.broken_deliverable + right.broken_deliverable,
-  timeout_crash: left.timeout_crash + right.timeout_crash,
-  grader_error: left.grader_error + right.grader_error,
-});
-
 const trialProdLines = (trial: TrialResult): number =>
   trial.craft?.norm_prod_loc ?? parseDiffMetrics(trial.git_diff).addedProdLines;
 
@@ -883,13 +774,9 @@ export const taskMedianProdLines = (
 
     const prodLines = trialProdLines(trial);
 
-    if (prodLines <= 0) {
-      continue;
+    if (prodLines > 0) {
+      pushToMap(byTask, trial.task_id, prodLines);
     }
-
-    const list = byTask.get(trial.task_id) ?? [];
-    list.push(prodLines);
-    byTask.set(trial.task_id, list);
   }
 
   const medians = new Map<string, number>();
@@ -905,26 +792,39 @@ export const taskMedianProdLines = (
   return medians;
 };
 
-const groupByCellAndTask = (evaluated: readonly TrialAutonomyScore[]) => {
+const computeTaskMeans = (
+  items: readonly TrialAutonomyScore[],
+  scoreOf: (item: TrialAutonomyScore) => number | null
+): number[] => {
+  const byTask = new Map<string, number[]>();
+
+  for (const item of items) {
+    if (item.status === "infra_error") {
+      continue;
+    }
+
+    const value = scoreOf(item);
+
+    if (value !== null) {
+      pushToMap(byTask, item.trial.task_id, value);
+    }
+  }
+
+  return [...byTask.values()].map((scores) => mean(scores));
+};
+
+const computeReplicateStats = (evaluated: readonly TrialAutonomyScore[]) => {
   const byCell = new Map<string, TrialAutonomyScore[]>();
   const byTask = new Map<string, number[]>();
 
   for (const item of evaluated) {
-    const key = `${item.trial.task_id}\0${item.trial.reviewer_model ?? ""}`;
-    const list = byCell.get(key) ?? [];
-    list.push(item);
-    byCell.set(key, list);
-
-    const taskList = byTask.get(item.trial.task_id) ?? [];
-    taskList.push(item.quality);
-    byTask.set(item.trial.task_id, taskList);
+    pushToMap(
+      byCell,
+      `${item.trial.task_id}\0${item.trial.reviewer_model ?? ""}`,
+      item
+    );
+    pushToMap(byTask, item.trial.task_id, item.quality);
   }
-
-  return { byCell, byTask };
-};
-
-const computeReplicateStats = (evaluated: readonly TrialAutonomyScore[]) => {
-  const { byCell, byTask } = groupByCellAndTask(evaluated);
 
   let maxReplicates = 0;
 
@@ -969,7 +869,7 @@ const computeReplicateStats = (evaluated: readonly TrialAutonomyScore[]) => {
   }
 
   const taskMeans = [...byTask.values()].map((scores) => mean(scores));
-  const taskMacroMeanQ = taskMeans.length === 0 ? 0 : mean(taskMeans);
+  const taskMacroMeanQ = mean(taskMeans);
 
   const taskClusteredSe =
     taskMeans.length >= 2
@@ -978,11 +878,11 @@ const computeReplicateStats = (evaluated: readonly TrialAutonomyScore[]) => {
 
   return {
     taskMacroMeanQ,
-    passAt1: cellPassAt1.length === 0 ? 0 : mean(cellPassAt1),
-    passAtK: cellPassAtK.length === 0 ? 0 : mean(cellPassAtK),
-    meanOfCellMedians: cellMedians.length === 0 ? 0 : round1(mean(cellMedians)),
-    meanOfCellMins: cellMins.length === 0 ? 0 : round1(mean(cellMins)),
-    meanOfCellMaxes: cellMaxes.length === 0 ? 0 : round1(mean(cellMaxes)),
+    passAt1: mean(cellPassAt1),
+    passAtK: mean(cellPassAtK),
+    meanOfCellMedians: round1(mean(cellMedians)),
+    meanOfCellMins: round1(mean(cellMins)),
+    meanOfCellMaxes: round1(mean(cellMaxes)),
     taskClusteredSe,
     ci95HalfWidth:
       taskClusteredSe === null ? null : round1(1.96 * taskClusteredSe),
@@ -1068,45 +968,13 @@ const aggregateReviewerQualityStats = (
   };
 };
 
-const splitEvaluatedItems = (items: readonly TrialAutonomyScore[]) => {
-  const counts = emptyTierCounts();
-  const evaluated: TrialAutonomyScore[] = [];
-  let infraErrorCount = 0;
-  let graderErrorCount = 0;
-
-  for (const item of items) {
-    counts[item.tier] += 1;
-
-    if (item.status === "infra_error") {
-      infraErrorCount += 1;
-
-      if (item.tier === "grader_error") {
-        graderErrorCount += 1;
-      }
-    } else {
-      evaluated.push(item);
-    }
-  }
-
-  return { counts, evaluated, infraErrorCount, graderErrorCount };
-};
-
-const summarizeGroup = (
-  role: TaskRole,
-  label: string,
-  model: string,
-  reviewerModel: string | null,
-  agentProfile: string,
-  items: readonly TrialAutonomyScore[],
+const collectGroupTelemetry = (
+  evaluated: readonly TrialAutonomyScore[],
   taskProdMedians: ReadonlyMap<string, number>
-): ModelRoleSummary => {
-  const { counts, evaluated, infraErrorCount, graderErrorCount } =
-    splitEvaluatedItems(items);
-
+) => {
   const qualities: number[] = [];
   const walls: number[] = [];
   const par1Walls: number[] = [];
-  const attemptCosts: number[] = [];
   const coldVisibles: number[] = [];
   const warmVisibles: number[] = [];
   const totalToks: number[] = [];
@@ -1129,7 +997,6 @@ const summarizeGroup = (
     par1Walls.push(
       item.resolved ? trial.wall_s : (trial.timeout_s ?? DEFAULT_TIMEOUT_S)
     );
-    attemptCosts.push(trialAttemptCost);
     reasoningShares.push(trial.reasoning_share);
     cacheHits.push(trial.cache_hit_ratio);
 
@@ -1166,8 +1033,66 @@ const summarizeGroup = (
     }
   }
 
+  return {
+    resolvedCount,
+    qualitySd: round1(sampleSd(qualities, mean(qualities))),
+    totalCostUsd,
+    totalAttemptCostUsd,
+    totalRetryCostUsd,
+    meanAttemptCostUsd:
+      evaluated.length === 0 ? 0 : totalAttemptCostUsd / evaluated.length,
+    costPerResolvedUsd:
+      resolvedCount === 0 ? null : totalAttemptCostUsd / resolvedCount,
+    totalWallS,
+    medianWallS: median(walls) ?? 0,
+    par1WallS: round1(mean(par1Walls)),
+    coldVisibleS: median(coldVisibles),
+    warmVisibleS: median(warmVisibles),
+    medianTotalTokPerS: median(totalToks),
+    medianDecodeTokPerS: median(decodeToks),
+    medianReasoningShare: median(reasoningShares) ?? 0,
+    medianCacheHitRatio: median(cacheHits) ?? 0,
+    medianDiffRatio: median(diffRatios),
+  };
+};
+
+const summarizeGroup = (
+  role: TaskRole,
+  label: string,
+  model: string,
+  reviewerModel: string | null,
+  agentProfile: string,
+  items: readonly TrialAutonomyScore[],
+  taskProdMedians: ReadonlyMap<string, number>
+): ModelRoleSummary => {
+  const counts = {
+    clean_pass: 0,
+    self_healed_friction: 0,
+    hygiene_nudge: 0,
+    broken_deliverable: 0,
+    timeout_crash: 0,
+    grader_error: 0,
+  };
+
+  const evaluated: TrialAutonomyScore[] = [];
+  let infraErrorCount = 0;
+  let graderErrorCount = 0;
+
+  for (const item of items) {
+    counts[item.tier] += 1;
+
+    if (item.status === "infra_error") {
+      infraErrorCount += 1;
+
+      if (item.tier === "grader_error") {
+        graderErrorCount += 1;
+      }
+    } else {
+      evaluated.push(item);
+    }
+  }
+
   const { taskMacroMeanQ, ...replicates } = computeReplicateStats(evaluated);
-  const reviewerStats = aggregateReviewerQualityStats(evaluated);
 
   return {
     role,
@@ -1180,29 +1105,10 @@ const summarizeGroup = (
     evaluatedTrials: evaluated.length,
     infraErrorCount,
     graderErrorCount,
-    resolvedCount,
     quality: round1(taskMacroMeanQ),
-    qualitySd: round1(sampleSd(qualities, mean(qualities))),
-    totalCostUsd,
-    totalAttemptCostUsd,
-    totalRetryCostUsd,
-    meanAttemptCostUsd:
-      evaluated.length === 0 ? 0 : totalAttemptCostUsd / evaluated.length,
-    medianCostUsd: median(attemptCosts) ?? 0,
-    costPerResolvedUsd:
-      resolvedCount === 0 ? null : totalAttemptCostUsd / resolvedCount,
-    totalWallS,
-    medianWallS: median(walls) ?? 0,
-    par1WallS: round1(mean(par1Walls)),
-    coldVisibleS: median(coldVisibles),
-    warmVisibleS: median(warmVisibles),
-    medianTotalTokPerS: median(totalToks),
-    medianDecodeTokPerS: median(decodeToks),
-    medianReasoningShare: median(reasoningShares) ?? 0,
-    medianCacheHitRatio: median(cacheHits) ?? 0,
     tierCounts: counts,
-    ...reviewerStats,
-    medianDiffRatio: median(diffRatios),
+    ...collectGroupTelemetry(evaluated, taskProdMedians),
+    ...aggregateReviewerQualityStats(evaluated),
     ...replicates,
   };
 };
@@ -1230,11 +1136,14 @@ const buildRoleRows = (
       continue;
     }
 
-    const label = modelLabelForTrial(item.trial);
-    const key = JSON.stringify([label, item.trial.agent_profile]);
-    const list = groups.get(key) ?? [];
-    list.push(item);
-    groups.set(key, list);
+    pushToMap(
+      groups,
+      JSON.stringify([
+        modelLabelForTrial(item.trial),
+        item.trial.agent_profile,
+      ]),
+      item
+    );
   }
 
   const rows: ModelRoleSummary[] = [];
@@ -1242,43 +1151,22 @@ const buildRoleRows = (
   for (const items of groups.values()) {
     const [first] = items;
 
-    if (first === undefined) {
-      continue;
+    if (first !== undefined) {
+      rows.push(
+        summarizeGroup(
+          role,
+          modelLabelForTrial(first.trial),
+          first.trial.model,
+          first.trial.reviewer_model,
+          first.trial.agent_profile,
+          items,
+          taskProdMedians
+        )
+      );
     }
-
-    rows.push(
-      summarizeGroup(
-        role,
-        modelLabelForTrial(first.trial),
-        first.trial.model,
-        first.trial.reviewer_model,
-        first.trial.agent_profile,
-        items,
-        taskProdMedians
-      )
-    );
   }
 
   return rows.toSorted(compareRoleSummaries);
-};
-
-export const summarizeRoleGroups = (
-  results: readonly TrialResult[],
-  role: TaskRole
-): readonly ModelRoleSummary[] => {
-  const roleTrials = results.filter((trial) => trial.role === role);
-
-  if (roleTrials.length === 0) {
-    return [];
-  }
-
-  const taskProdMedians = taskMedianProdLines(roleTrials);
-
-  const scoredTrials = roleTrials.map((trial) =>
-    scoreTrial(trial, taskProdMedians.get(trial.task_id))
-  );
-
-  return buildRoleRows(role, scoredTrials, taskProdMedians);
 };
 
 /**
@@ -1304,41 +1192,14 @@ export const computeParetoFrontier = <T extends ParetoPoint>(
   return frontier;
 };
 
-const computeTaskMacroAverage = (
-  items: readonly TrialAutonomyScore[],
-  scoreOf: (item: TrialAutonomyScore) => number | null
-) => {
-  const byTask = new Map<string, number[]>();
-
-  for (const item of items) {
-    if (item.status === "infra_error") {
-      continue;
-    }
-
-    const value = scoreOf(item);
-
-    if (value === null) {
-      continue;
-    }
-
-    const list = byTask.get(item.trial.task_id) ?? [];
-    list.push(value);
-    byTask.set(item.trial.task_id, list);
-  }
-
-  const taskMeans = [...byTask.values()].map((scores) => mean(scores));
-
-  return { taskCount: taskMeans.length, taskMeans };
-};
-
 const buildPairMatrix = (
   scoredTrials: readonly TrialAutonomyScore[],
+  pairRows: readonly ModelRoleSummary[],
   combinedCoderRows: readonly CombinedCoderSummary[],
   coderRows: readonly ModelRoleSummary[],
-  reviewerRows: readonly ModelRoleSummary[],
-  taskProdMedians: ReadonlyMap<string, number>
+  reviewerRows: readonly ModelRoleSummary[]
 ) => {
-  const pairCells = new Map<string, TrialAutonomyScore[]>();
+  const pairItemsByKey = new Map<string, TrialAutonomyScore[]>();
   const pairCoderSet = new Set<string>();
   const pairReviewerSet = new Set<string>();
 
@@ -1349,58 +1210,51 @@ const buildPairMatrix = (
 
     pairCoderSet.add(item.trial.model);
     pairReviewerSet.add(item.trial.reviewer_model);
-
-    const key = JSON.stringify([
-      item.trial.model,
-      item.trial.reviewer_model,
-      item.trial.agent_profile,
-    ]);
-
-    const list = pairCells.get(key) ?? [];
-    list.push(item);
-    pairCells.set(key, list);
+    pushToMap(
+      pairItemsByKey,
+      JSON.stringify([
+        item.trial.model,
+        item.trial.reviewer_model,
+        item.trial.agent_profile,
+      ]),
+      item
+    );
   }
 
-  const soloPassByCoder = new Map<string, number>();
+  const soloPassByCoder = new Map(
+    coderRows
+      .values()
+      .filter((row) => row.evaluatedTrials > 0)
+      .map(
+        (row) =>
+          [JSON.stringify([row.model, row.agentProfile]), row.passAt1] as const
+      )
+  );
 
-  for (const row of coderRows) {
-    if (row.evaluatedTrials > 0) {
-      soloPassByCoder.set(
-        JSON.stringify([row.model, row.agentProfile]),
-        row.passAt1
-      );
-    }
-  }
-
-  const recallByReviewer = new Map<string, number>();
-
-  for (const row of reviewerRows) {
-    if (row.evaluatedTrials > 0) {
-      recallByReviewer.set(
-        JSON.stringify([row.model, row.agentProfile]),
-        row.defectRecall ?? row.passAt1
-      );
-    }
-  }
+  const recallByReviewer = new Map(
+    reviewerRows
+      .values()
+      .filter((row) => row.evaluatedTrials > 0)
+      .map(
+        (row) =>
+          [
+            JSON.stringify([row.model, row.agentProfile]),
+            row.defectRecall ?? row.passAt1,
+          ] as const
+      )
+  );
 
   const pairMatrix: PairCellSummary[] = [];
 
-  for (const items of pairCells.values()) {
-    const [first] = items;
-
-    if (first === undefined || first.trial.reviewer_model === null) {
+  for (const group of pairRows) {
+    if (group.reviewerModel === null) {
       continue;
     }
 
-    const group = summarizeGroup(
-      "pair",
-      modelLabelForTrial(first.trial),
-      first.trial.model,
-      first.trial.reviewer_model,
-      first.trial.agent_profile,
-      items,
-      taskProdMedians
-    );
+    const items =
+      pairItemsByKey.get(
+        JSON.stringify([group.model, group.reviewerModel, group.agentProfile])
+      ) ?? [];
 
     const collabValues = items.flatMap((entry) =>
       entry.status === "evaluated" && entry.coderCollabQ !== null
@@ -1413,11 +1267,11 @@ const buildPairMatrix = (
     ).length;
 
     const soloPass = soloPassByCoder.get(
-      JSON.stringify([first.trial.model, first.trial.agent_profile])
+      JSON.stringify([group.model, group.agentProfile])
     );
 
     const revRecall = recallByReviewer.get(
-      JSON.stringify([first.trial.reviewer_model, first.trial.agent_profile])
+      JSON.stringify([group.reviewerModel, group.agentProfile])
     );
 
     const synergyDelta =
@@ -1428,9 +1282,9 @@ const buildPairMatrix = (
         : null;
 
     pairMatrix.push({
-      coderModel: first.trial.model,
-      reviewerModel: first.trial.reviewer_model,
-      agentProfile: first.trial.agent_profile,
+      coderModel: group.model,
+      reviewerModel: group.reviewerModel,
+      agentProfile: group.agentProfile,
       scheduledTrials: group.scheduledTrials,
       evaluatedTrials: group.evaluatedTrials,
       resolvedCount: group.resolvedCount,
@@ -1459,9 +1313,11 @@ const buildPairMatrix = (
     return leftIndex - rightIndex || left.localeCompare(right);
   });
 
-  const pairReviewers = [...pairReviewerSet].toSorted();
-
-  return { pairMatrix, pairCoders, pairReviewers };
+  return {
+    pairMatrix,
+    pairCoders,
+    pairReviewers: [...pairReviewerSet].toSorted(),
+  };
 };
 
 const buildCombinedCoderRows = (
@@ -1471,7 +1327,6 @@ const buildCombinedCoderRows = (
 ): CombinedCoderSummary[] => {
   const soloByCoder = new Map<string, TrialAutonomyScore[]>();
   const pairByCoder = new Map<string, TrialAutonomyScore[]>();
-  const coderAndPairByCoder = new Map<string, TrialAutonomyScore[]>();
 
   for (const item of scoredTrials) {
     if (item.trial.role !== "coder" && item.trial.role !== "pair") {
@@ -1479,19 +1334,11 @@ const buildCombinedCoderRows = (
     }
 
     const key = JSON.stringify([item.trial.model, item.trial.agent_profile]);
-    const combinedList = coderAndPairByCoder.get(key) ?? [];
-    combinedList.push(item);
-    coderAndPairByCoder.set(key, combinedList);
-
-    if (item.trial.role === "coder") {
-      const soloList = soloByCoder.get(key) ?? [];
-      soloList.push(item);
-      soloByCoder.set(key, soloList);
-    } else {
-      const pairList = pairByCoder.get(key) ?? [];
-      pairList.push(item);
-      pairByCoder.set(key, pairList);
-    }
+    pushToMap(
+      item.trial.role === "coder" ? soloByCoder : pairByCoder,
+      key,
+      item
+    );
   }
 
   const combinedCoderRows: CombinedCoderSummary[] = [];
@@ -1516,52 +1363,28 @@ const buildCombinedCoderRows = (
       taskProdMedians
     );
 
-    const allItems = coderAndPairByCoder.get(key) ?? [];
-
-    const combinedMetrics = summarizeGroup(
+    const combined = summarizeGroup(
       "coder",
       solo.model,
       solo.model,
       null,
       solo.agentProfile,
-      allItems,
+      [...soloItems, ...pairItems],
       taskProdMedians
     );
 
-    const soloMacro = computeTaskMacroAverage(
-      soloItems,
-      (item) => item.quality
-    );
+    const soloTaskMeans = computeTaskMeans(soloItems, (item) => item.quality);
 
-    const pairCollabMacro = computeTaskMacroAverage(
+    const pairCollabMeans = computeTaskMeans(
       pairItems,
       (item) => item.coderCollabQ
     );
 
-    const allTaskMeans = [...soloMacro.taskMeans, ...pairCollabMacro.taskMeans];
-    const aci = allTaskMeans.length === 0 ? 0 : round1(mean(allTaskMeans));
-
-    const coderCollabQ =
-      pairCollabMacro.taskMeans.length === 0
-        ? null
-        : round1(mean(pairCollabMacro.taskMeans));
+    const allTaskMeans = [...soloTaskMeans, ...pairCollabMeans];
 
     const partnerFaultCount = pairItems.filter(
       (entry) => entry.status === "evaluated" && entry.partnerFaultExcluded
     ).length;
-
-    const scheduledTrials = solo.scheduledTrials + pair.scheduledTrials;
-    const evaluatedTrials = solo.evaluatedTrials + pair.evaluatedTrials;
-    const infraErrorCount = solo.infraErrorCount + pair.infraErrorCount;
-    const graderErrorCount = solo.graderErrorCount + pair.graderErrorCount;
-    const resolvedCount = solo.resolvedCount + pair.resolvedCount;
-    const totalCostUsd = solo.totalCostUsd + pair.totalCostUsd;
-
-    const totalAttemptCostUsd =
-      solo.totalAttemptCostUsd + pair.totalAttemptCostUsd;
-
-    const totalRetryCostUsd = solo.totalRetryCostUsd + pair.totalRetryCostUsd;
-    const totalWallS = solo.totalWallS + pair.totalWallS;
 
     combinedCoderRows.push({
       model: solo.model,
@@ -1569,37 +1392,37 @@ const buildCombinedCoderRows = (
       agentProfile: solo.agentProfile,
       solo,
       pair,
-      aci,
-      coderCollabQ,
+      aci: allTaskMeans.length === 0 ? 0 : round1(mean(allTaskMeans)),
+      coderCollabQ:
+        pairCollabMeans.length === 0 ? null : round1(mean(pairCollabMeans)),
       pairSystemQ: pair.quality,
-      soloTaskCount: soloMacro.taskCount,
-      pairTaskCount: pairCollabMacro.taskCount,
       partnerFaultCount,
-      scheduledTrials,
-      evaluatedTrials,
-      infraErrorCount,
-      graderErrorCount,
-      resolvedCount,
-      passAt1: evaluatedTrials === 0 ? 0 : resolvedCount / evaluatedTrials,
-      totalCostUsd,
-      totalAttemptCostUsd,
-      totalRetryCostUsd,
-      meanAttemptCostUsd:
-        evaluatedTrials === 0 ? 0 : totalAttemptCostUsd / evaluatedTrials,
-      costPerResolvedUsd:
-        resolvedCount === 0 ? null : totalAttemptCostUsd / resolvedCount,
-      totalWallS,
-      medianWallS: combinedMetrics.medianWallS,
-      par1WallS: combinedMetrics.par1WallS,
-      coldVisibleS: combinedMetrics.coldVisibleS,
-      medianTotalTokPerS: combinedMetrics.medianTotalTokPerS,
-      medianReasoningShare: combinedMetrics.medianReasoningShare,
-      medianDiffRatio: combinedMetrics.medianDiffRatio,
-      tierCounts: addTierCounts(solo.tierCounts, pair.tierCounts),
+      scheduledTrials: combined.scheduledTrials,
+      evaluatedTrials: combined.evaluatedTrials,
+      infraErrorCount: combined.infraErrorCount,
+      graderErrorCount: combined.graderErrorCount,
+      resolvedCount: combined.resolvedCount,
+      passAt1:
+        combined.evaluatedTrials === 0
+          ? 0
+          : combined.resolvedCount / combined.evaluatedTrials,
+      totalCostUsd: combined.totalCostUsd,
+      totalAttemptCostUsd: combined.totalAttemptCostUsd,
+      totalRetryCostUsd: combined.totalRetryCostUsd,
+      meanAttemptCostUsd: combined.meanAttemptCostUsd,
+      costPerResolvedUsd: combined.costPerResolvedUsd,
+      totalWallS: combined.totalWallS,
+      medianWallS: combined.medianWallS,
+      par1WallS: combined.par1WallS,
+      coldVisibleS: combined.coldVisibleS,
+      medianTotalTokPerS: combined.medianTotalTokPerS,
+      medianReasoningShare: combined.medianReasoningShare,
+      medianDiffRatio: combined.medianDiffRatio,
+      tierCounts: combined.tierCounts,
     });
   }
 
-  combinedCoderRows.sort(
+  return combinedCoderRows.toSorted(
     (left, right) =>
       Number(right.evaluatedTrials > 0) - Number(left.evaluatedTrials > 0) ||
       right.aci - left.aci ||
@@ -1607,17 +1430,17 @@ const buildCombinedCoderRows = (
       left.par1WallS - right.par1WallS ||
       left.meanAttemptCostUsd - right.meanAttemptCostUsd
   );
-
-  return combinedCoderRows;
 };
 
 export const summarizeBenchmark = (
-  results: readonly TrialResult[]
+  results: readonly TrialResult[],
+  options?: { readonly includeDryRun?: boolean }
 ): BenchmarkSummary => {
-  // Dry runs persist synthetic passes; keep them out of leaderboards.
-  const activeTrials = results.filter(
-    (trial) => trial.checks.dry_run_fixture_ready !== true
-  );
+  // Dry runs persist synthetic passes; keep them out of leaderboards unless explicitly requested.
+  const activeTrials =
+    options?.includeDryRun === true
+      ? results
+      : results.filter((trial) => !isDryRunTrial(trial));
 
   const taskProdMedians = taskMedianProdLines(activeTrials);
 
@@ -1643,10 +1466,10 @@ export const summarizeBenchmark = (
 
   const { pairMatrix, pairCoders, pairReviewers } = buildPairMatrix(
     scoredTrials,
+    pairRows,
     combinedCoderRows,
     coderRows,
-    reviewerRows,
-    taskProdMedians
+    reviewerRows
   );
 
   const taskCells: TaskCellOutcome[] = scoredTrials.map((item) => ({
@@ -1665,23 +1488,22 @@ export const summarizeBenchmark = (
     (item) => item.status === "evaluated"
   );
 
-  const infraErrorCount = scoredTrials.length - evaluatedAll.length;
-
   const graderErrorCount = scoredTrials.filter(
     (item) => item.tier === "grader_error"
   ).length;
 
-  const totalCostUsd = evaluatedAll.reduce(
-    (sum, item) => sum + item.trial.total_cost_usd,
-    0
-  );
+  let totalCostUsd = 0;
+  let totalAttemptCostUsd = 0;
+  let totalResolved = 0;
 
-  const totalAttemptCostUsd = evaluatedAll.reduce(
-    (sum, item) => sum + attemptCostUsd(item.trial),
-    0
-  );
+  for (const item of evaluatedAll) {
+    totalCostUsd += item.trial.total_cost_usd;
+    totalAttemptCostUsd += attemptCostUsd(item.trial);
 
-  const totalResolved = evaluatedAll.filter((item) => item.resolved).length;
+    if (item.resolved) {
+      totalResolved += 1;
+    }
+  }
 
   return {
     scoredTrials,
@@ -1698,7 +1520,7 @@ export const summarizeBenchmark = (
     totalResolved,
     evaluatedTrials: evaluatedAll.length,
     scheduledTrials: scoredTrials.length,
-    infraErrorCount,
+    infraErrorCount: scoredTrials.length - evaluatedAll.length,
     graderErrorCount,
   };
 };

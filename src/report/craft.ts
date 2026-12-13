@@ -5,7 +5,8 @@ import { analyzeCodeCraft } from "../graders/craft.ts";
 import type { CodeCraftMetrics } from "../graders/craft.ts";
 import type { TrialResult } from "../runner/types.ts";
 import { TASKS_BY_ID } from "../tasks/index.ts";
-import { displayModelLabel } from "./scoring.ts";
+import { detailsBlock, tableHeader, tableRow } from "./markdown.ts";
+import { displayModelLabel, formatNumber } from "./scoring.ts";
 
 interface TrialCraftReport {
   readonly taskId: string;
@@ -244,13 +245,29 @@ export const renderCraftMarkdown = (report: BatchCraftReport): string => {
     "",
     "Back to [`summary.md`](summary.md) or [`report.html`](report.html).",
     "",
-    "| Model | Trials | Norm +LOC | Hygiene | Structural | Diff Ratio |",
-    "| :--- | ---: | ---: | ---: | ---: | ---: |",
+    ...tableHeader(
+      ["Model", "Trials", "Norm +LOC", "Hygiene", "Structural", "Diff Ratio"],
+      "lrrrrr"
+    ),
   ];
 
   const detailedLines = [
-    "| Model | Trials | Norm +LOC | Py Churn | TS Spacing | TS Curly | Curly / 100 LOC | Complexity | Nesting | Perf / Slop | Med Log Ratio |",
-    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ...tableHeader(
+      [
+        "Model",
+        "Trials",
+        "Norm +LOC",
+        "Py Churn",
+        "TS Spacing",
+        "TS Curly",
+        "Curly / 100 LOC",
+        "Complexity",
+        "Nesting",
+        "Perf / Slop",
+        "Med Log Ratio",
+      ],
+      "lrrrrrrrrrr"
+    ),
   ];
 
   for (const row of report.models) {
@@ -269,32 +286,38 @@ export const renderCraftMarkdown = (report: BatchCraftReport): string => {
         ? "—"
         : `${Math.exp(row.medianLogDiffExpansion).toFixed(2)}×`;
 
-    const curlyRate =
-      row.tsCurlyPer100Loc === null ? "—" : row.tsCurlyPer100Loc.toFixed(1);
-
-    const logRatio =
-      row.medianLogDiffExpansion === null
-        ? "—"
-        : row.medianLogDiffExpansion.toFixed(2);
-
     lines.push(
-      `| ${displayModelLabel(row.model)} | ${row.trials} | ${row.totalAddedProdLines} | ${hygiene} | ${structural} | ${diffRatio} |`
+      tableRow([
+        displayModelLabel(row.model),
+        String(row.trials),
+        String(row.totalAddedProdLines),
+        String(hygiene),
+        String(structural),
+        diffRatio,
+      ])
     );
 
     detailedLines.push(
-      `| \`${row.model}\` | ${row.trials} | ${row.totalAddedProdLines} | ${row.pythonFormatChurnLines} | ${row.tsSpacingViolations} | ${row.tsCurlyViolations} | ${curlyRate} | ${row.complexityViolations} | ${row.nestingViolations} | ${row.perfAndSlopViolations} | ${logRatio} |`
+      tableRow([
+        `\`${row.model}\``,
+        String(row.trials),
+        String(row.totalAddedProdLines),
+        String(row.pythonFormatChurnLines),
+        String(row.tsSpacingViolations),
+        String(row.tsCurlyViolations),
+        formatNumber(row.tsCurlyPer100Loc, 1),
+        String(row.complexityViolations),
+        String(row.nestingViolations),
+        String(row.perfAndSlopViolations),
+        formatNumber(row.medianLogDiffExpansion, 2),
+      ])
     );
   }
 
   lines.push(
     "",
-    "<details>",
-    "<summary>Detailed craft metrics (11 columns)</summary>",
-    "",
-    ...detailedLines,
-    "",
-    "</details>"
+    ...detailsBlock("Detailed craft metrics (11 columns)", detailedLines)
   );
 
-  return `${lines.join("\n")}\n`;
+  return `${lines.join("\n").trimEnd()}\n`;
 };

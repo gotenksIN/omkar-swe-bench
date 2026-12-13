@@ -8,13 +8,12 @@ import {
   formatUsd,
   modelLabelForTrial,
   summarizeBenchmark,
-  summarizeRoleGroups,
 } from "./scoring.ts";
 import type { BenchmarkSummary, ModelRoleSummary } from "./scoring.ts";
 
 const roles = ["code-reviewer", "coder", "pair"] as const;
 
-const tableRow = (cells: readonly string[]): string =>
+export const tableRow = (cells: readonly string[]): string =>
   `| ${cells
     .map((cell) =>
       cell
@@ -24,33 +23,30 @@ const tableRow = (cells: readonly string[]): string =>
     )
     .join(" | ")} |`;
 
-type Alignment = "left" | "right" | "center";
+const ALIGN_BY_CHAR = new Map<string, string>([
+  ["l", ":---"],
+  ["r", "---:"],
+  ["c", ":---:"],
+]);
 
-const alignMarker = (align: Alignment): string => {
-  if (align === "right") {
-    return "---:";
-  }
-
-  if (align === "center") {
-    return ":---:";
-  }
-
-  return ":---";
-};
-
-const tableHeader = (
+export const tableHeader = (
   columns: readonly string[],
-  alignments?: readonly Alignment[]
+  alignSpec?: string
 ): string[] => [
   tableRow(columns),
   tableRow(
     columns.map((_, idx) =>
-      alignments === undefined ? "---" : alignMarker(alignments[idx] ?? "left")
+      alignSpec === undefined
+        ? "---"
+        : (ALIGN_BY_CHAR.get(alignSpec[idx] ?? "l") ?? ":---")
     )
   ),
 ];
 
-const detailsBlock = (title: string, body: readonly string[]): string[] => [
+export const detailsBlock = (
+  title: string,
+  body: readonly string[]
+): string[] => [
   "<details>",
   `<summary>${title}</summary>`,
   "",
@@ -79,102 +75,10 @@ const leaderboardRow = (summary: ModelRoleSummary): string =>
     formatUsd(summary.meanAttemptCostUsd, 4),
   ]);
 
-export const renderMarkdownReport = (
-  results: readonly TrialResult[]
-): string => {
-  const lines = ["# OmkarSWE bench", ""];
-  const summary = summarizeBenchmark(results);
-
-  if (summary.infraErrorCount > 0) {
-    lines.push(
-      `> **Coverage notice:** Excluded **${summary.infraErrorCount}** \`infra_error\` trial(s) (**${summary.graderErrorCount}** \`grader_error\`) from capability means (${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated).`,
-      ""
-    );
-  }
-
-  const summaryRowsByRole: Readonly<
-    Record<(typeof roles)[number], readonly ModelRoleSummary[]>
-  > = {
-    "code-reviewer": summary.reviewerRows,
-    coder: summary.coderRows,
-    pair: summary.pairRows,
-  };
-
-  for (const role of roles) {
-    const groups = summarizeRoleGroups(results, role);
-
-    if (groups.length === 0) {
-      continue;
-    }
-
-    lines.push(
-      `## ${role} leaderboard`,
-      "",
-      ...tableHeader([
-        "Model",
-        "Profile",
-        "Q",
-        "Pass@1",
-        "Q SD",
-        "Cold visible",
-        "Warm visible",
-        "Decode tok/s",
-        "Total tok/s",
-        "Cache hit",
-        "Wall",
-        "Cost/task",
-      ])
-    );
-
-    for (const row of groups) {
-      lines.push(leaderboardRow(row));
-    }
-
-    lines.push(...replicateAndTieNotes(summaryRowsByRole[role]), "");
-  }
-
-  lines.push(
-    "## Per-trial breakdown",
-    "",
-    ...tableHeader([
-      "Task",
-      "Model",
-      "Profile",
-      "Rep",
-      "Resolved",
-      "Q",
-      "Wall",
-      "Cold visible",
-      "Notes",
-    ])
-  );
-
-  for (const item of summary.scoredTrials) {
-    const { trial } = item;
-
-    lines.push(
-      tableRow([
-        trial.task_id,
-        modelLabelForTrial(trial),
-        trial.agent_profile,
-        String(trial.repetition),
-        item.resolved ? "Yes" : "No",
-        item.quality.toFixed(1),
-        formatNumber(trial.wall_s, 1, "s"),
-        formatNumber(trial.first_ttfvt_s, 2, "s"),
-        trial.notes.join("; "),
-      ])
-    );
-  }
-
-  return `${lines.join("\n")}\n`;
-};
-
 const replicateAndTieNotes = (rows: readonly ModelRoleSummary[]): string[] => {
   const notes: string[] = [];
-  const hasReplicates = rows.some((row) => row.maxReplicates >= 2);
 
-  if (hasReplicates) {
+  if (rows.some((row) => row.maxReplicates >= 2)) {
     const summary = rows
       .map(
         (row) =>
@@ -221,63 +125,138 @@ const replicateAndTieNotes = (rows: readonly ModelRoleSummary[]): string[] => {
   return notes;
 };
 
+const coverageNotice = (summary: BenchmarkSummary): string[] =>
+  summary.infraErrorCount > 0
+    ? [
+        `> **Coverage notice:** Excluded **${summary.infraErrorCount}** \`infra_error\` trial(s) (**${summary.graderErrorCount}** \`grader_error\`) from capability means (${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated).`,
+        "",
+      ]
+    : [];
+
+export const renderMarkdownReport = (
+  results: readonly TrialResult[]
+): string => {
+  const liveSummary = summarizeBenchmark(results);
+
+  const summary =
+    liveSummary.scoredTrials.length > 0 || results.length === 0
+      ? liveSummary
+      : summarizeBenchmark(results, { includeDryRun: true });
+
+  const lines = ["# OmkarSWE bench", "", ...coverageNotice(summary)];
+
+  const rowsByRole: Readonly<
+    Record<(typeof roles)[number], readonly ModelRoleSummary[]>
+  > = {
+    "code-reviewer": summary.reviewerRows,
+    coder: summary.coderRows,
+    pair: summary.pairRows,
+  };
+
+  for (const role of roles) {
+    const groups = rowsByRole[role];
+
+    if (groups.length === 0) {
+      continue;
+    }
+
+    lines.push(
+      `## ${role} leaderboard`,
+      "",
+      ...tableHeader([
+        "Model",
+        "Profile",
+        "Q",
+        "Pass@1",
+        "Q SD",
+        "Cold visible",
+        "Warm visible",
+        "Decode tok/s",
+        "Total tok/s",
+        "Cache hit",
+        "Wall",
+        "Cost/task",
+      ]),
+      ...groups.map(leaderboardRow),
+      ...replicateAndTieNotes(groups),
+      ""
+    );
+  }
+
+  lines.push(
+    "## Per-trial breakdown",
+    "",
+    ...tableHeader([
+      "Task",
+      "Model",
+      "Profile",
+      "Rep",
+      "Resolved",
+      "Q",
+      "Wall",
+      "Cold visible",
+      "Notes",
+    ]),
+    ...summary.scoredTrials.map((item) =>
+      tableRow([
+        item.trial.task_id,
+        modelLabelForTrial(item.trial),
+        item.trial.agent_profile,
+        String(item.trial.repetition),
+        item.resolved ? "Yes" : "No",
+        item.quality.toFixed(1),
+        formatNumber(item.trial.wall_s, 1, "s"),
+        formatNumber(item.trial.first_ttfvt_s, 2, "s"),
+        item.trial.notes.join("; "),
+      ])
+    )
+  );
+
+  return `${lines.join("\n")}\n`;
+};
+
+const rankAlignSpec = (count: number): string =>
+  `rl${"r".repeat(Math.max(0, count - 2))}`;
+
 const compactRoleTableLines = (
   rows: readonly ModelRoleSummary[],
   isReviewer: boolean
 ): string[] => {
-  if (isReviewer) {
-    const lines = [
-      ...tableHeader(
-        ["Rank", "Model", "Q_rev", "Micro-Recall", "Alarms", "Cost/task"],
-        ["right", "left", "right", "right", "right", "right"]
-      ),
-    ];
+  const header = isReviewer
+    ? ["Rank", "Model", "Q_rev", "Micro-Recall", "Alarms", "Cost/task"]
+    : ["Rank", "Model", "Q", "Pass@1", "Cost/task · PAR-1"];
 
-    for (const [index, row] of rows.entries()) {
+  const body = rows.map((row, index) => {
+    if (isReviewer) {
       const alarms =
         row.falsePositiveP0P2 === 0 && row.nitpickP3 === 0
           ? "0"
           : `${row.falsePositiveP0P2} FP · ${row.nitpickP3} P3`;
 
-      lines.push(
-        tableRow([
-          String(index + 1),
-          displayModelLabel(row.label),
-          row.quality.toFixed(1),
-          row.defectRecall === null ? "—" : formatPct(row.defectRecall, 0),
-          alarms,
-          formatUsd(row.meanAttemptCostUsd, 3),
-        ])
-      );
-    }
-
-    lines.push(...replicateAndTieNotes(rows));
-
-    return lines;
-  }
-
-  const lines = [
-    ...tableHeader(
-      ["Rank", "Model", "Q", "Pass@1", "Cost/task · PAR-1"],
-      ["right", "left", "right", "right", "right"]
-    ),
-  ];
-
-  for (const [index, row] of rows.entries()) {
-    lines.push(
-      tableRow([
+      return tableRow([
         String(index + 1),
         displayModelLabel(row.label),
         row.quality.toFixed(1),
-        `${row.resolvedCount}/${row.evaluatedTrials} (${formatPct(row.passAt1, 0)})`,
-        `${formatUsd(row.meanAttemptCostUsd, 3)} · ${formatNumber(row.par1WallS, 0, "s")}`,
-      ])
-    );
-  }
+        row.defectRecall === null ? "—" : formatPct(row.defectRecall, 0),
+        alarms,
+        formatUsd(row.meanAttemptCostUsd, 3),
+      ]);
+    }
 
-  lines.push(...replicateAndTieNotes(rows));
+    return tableRow([
+      String(index + 1),
+      displayModelLabel(row.label),
+      row.quality.toFixed(1),
+      `${row.resolvedCount}/${row.evaluatedTrials} (${formatPct(row.passAt1, 0)})`,
+      `${formatUsd(row.meanAttemptCostUsd, 3)} · ${formatNumber(row.par1WallS, 0, "s")}`,
+    ]);
+  });
 
-  return lines;
+  return [
+    ...tableHeader(header, rankAlignSpec(header.length)),
+    ...body,
+    ...replicateAndTieNotes(rows),
+  ];
 };
 
 const fullRoleTableLines = (
@@ -316,53 +295,39 @@ const fullRoleTableLines = (
         "Reasoning %",
       ];
 
-  const alignments: Alignment[] = header.map((_, idx) =>
-    idx === 1 ? "left" : "right"
-  );
+  const body = rows.map((row, index) => {
+    const prefix = [
+      String(index + 1),
+      `\`${row.label}\``,
+      row.quality.toFixed(1),
+      formatPct(row.passAt1),
+      `${row.resolvedCount}/${row.evaluatedTrials}`,
+    ];
 
-  const lines = [...tableHeader(header, alignments)];
+    const middle = isReviewer
+      ? [
+          row.defectRecall === null ? "—" : formatPct(row.defectRecall),
+          row.findingPrecision === null ? "—" : formatPct(row.findingPrecision),
+          String(row.falsePositiveP0P2),
+          String(row.nitpickP3),
+        ]
+      : [
+          formatNumber(row.ci95HalfWidth, 1),
+          formatNumber(row.medianDiffRatio, 2, "×"),
+        ];
 
-  for (const [index, row] of rows.entries()) {
-    lines.push(
-      tableRow(
-        isReviewer
-          ? [
-              String(index + 1),
-              `\`${row.label}\``,
-              row.quality.toFixed(1),
-              formatPct(row.passAt1),
-              `${row.resolvedCount}/${row.evaluatedTrials}`,
-              row.defectRecall === null ? "—" : formatPct(row.defectRecall),
-              row.findingPrecision === null
-                ? "—"
-                : formatPct(row.findingPrecision),
-              String(row.falsePositiveP0P2),
-              String(row.nitpickP3),
-              formatUsd(row.meanAttemptCostUsd, 3),
-              formatNumber(row.par1WallS, 1, "s"),
-              formatNumber(row.coldVisibleS, 2, "s"),
-              formatNumber(row.medianTotalTokPerS, 0),
-              formatPct(row.medianReasoningShare, 0),
-            ]
-          : [
-              String(index + 1),
-              `\`${row.label}\``,
-              row.quality.toFixed(1),
-              formatPct(row.passAt1),
-              `${row.resolvedCount}/${row.evaluatedTrials}`,
-              formatNumber(row.ci95HalfWidth, 1),
-              formatNumber(row.medianDiffRatio, 2, "×"),
-              formatUsd(row.meanAttemptCostUsd, 3),
-              formatNumber(row.par1WallS, 1, "s"),
-              formatNumber(row.coldVisibleS, 2, "s"),
-              formatNumber(row.medianTotalTokPerS, 0),
-              formatPct(row.medianReasoningShare, 0),
-            ]
-      )
-    );
-  }
+    return tableRow([
+      ...prefix,
+      ...middle,
+      formatUsd(row.meanAttemptCostUsd, 3),
+      formatNumber(row.par1WallS, 1, "s"),
+      formatNumber(row.coldVisibleS, 2, "s"),
+      formatNumber(row.medianTotalTokPerS, 0),
+      formatPct(row.medianReasoningShare, 0),
+    ]);
+  });
 
-  return lines;
+  return [...tableHeader(header, rankAlignSpec(header.length)), ...body];
 };
 
 const highlightRows = (summary: BenchmarkSummary): string[] => {
@@ -384,18 +349,14 @@ const highlightRows = (summary: BenchmarkSummary): string[] => {
       ]);
     }
 
-    const costFrontier = computeParetoFrontier(
+    const bestValue = computeParetoFrontier(
       evaluatedCombined.map((row) => ({
         id: row.model,
         row,
         x: row.meanAttemptCostUsd,
         y: row.aci,
       }))
-    );
-
-    const bestValue = costFrontier.find(
-      (entry) => entry.row.model !== topCoder?.model
-    );
+    ).find((entry) => entry.row.model !== topCoder?.model);
 
     if (bestValue !== undefined) {
       items.push([
@@ -406,16 +367,14 @@ const highlightRows = (summary: BenchmarkSummary): string[] => {
       ]);
     }
 
-    const speedFrontier = computeParetoFrontier(
+    const fastest = computeParetoFrontier(
       evaluatedCombined.map((row) => ({
         id: row.model,
         row,
         x: row.par1WallS,
         y: row.aci,
       }))
-    );
-
-    const fastest = speedFrontier.find(
+    ).find(
       (entry) =>
         entry.row.model !== topCoder?.model &&
         entry.row.model !== bestValue?.row.model
@@ -444,21 +403,24 @@ const highlightRows = (summary: BenchmarkSummary): string[] => {
     ]);
   }
 
-  if (items.length === 0) {
-    return [];
-  }
-
-  return [
-    "## Highlights",
-    "",
-    ...tableHeader(
-      ["Category", "Model", "Score", "Cost · Speed"],
-      ["left", "left", "right", "right"]
-    ),
-    ...items.map(tableRow),
-    "",
-  ];
+  return items.length === 0
+    ? []
+    : [
+        "## Highlights",
+        "",
+        ...tableHeader(["Category", "Model", "Score", "Cost · Speed"], "llrr"),
+        ...items.map(tableRow),
+        "",
+      ];
 };
+
+const METHODOLOGY_LINES = [
+  "- **Resolved (`Pass@1` / `Pass@k` / `Pass^k`):** Orthogonal binary deliverable gate requiring all Tier A outcome checks and Tier B hygiene/verification checks to pass. Self-healed Tier C in-session friction does not flip `resolved` to `false`.",
+  "- **Banded Quality Score (`Q`, 0–100):** Timeouts/crashes score `0`; broken deliverables (Tier A fail) live in `[0, 15]`; human-nudge deliverables (Tier B fail) live in `[30, 60]`; resolved deliverables live in `[75, 100]` minus per-trial friction (`P_fric`, with 1 free exploratory root tool error) and production-LOC-normalized craft (`P_craft`).",
+  "- **Task-Proportional ACI:** Equal weight per coder-evaluated task across Solo (`Q`) and Pair (`CoderCollabQ`, which excludes unstimulated `partner_fault` cells where the paired Reviewer missed `caughtEdge` or a planted trap).",
+  "- **Code Reviewer `Q_rev`:** Empty/malformed and failed bounce/exclusion verdicts score `0`. Seeded tasks use severity-weighted rational precision-recall decay (`w_P0=4, w_P1=3, w_P2=2, w_P3=1`) with micro-recall and finding precision.",
+  "- **Orthogonal Cost & PAR-1 Pareto Axes:** Cost plots mean attempt inference cost per evaluated task (excluding outer 429/5xx retries); speed plots PAR-1 timeout-penalized mean wall time per task.",
+] as const;
 
 export const renderDetailedReport = (
   input: BenchmarkSummary | readonly TrialResult[],
@@ -482,73 +444,49 @@ export const renderDetailedReport = (
       : summary.totalResolved / summary.evaluatedTrials
   );
 
-  const coverageWarning =
-    summary.infraErrorCount > 0
-      ? [
-          `> **Coverage notice:** Excluded **${summary.infraErrorCount}** \`infra_error\` trial(s) (**${summary.graderErrorCount}** \`grader_error\`) from capability means (${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated).`,
-          "",
-        ]
-      : [];
-
   const lines: string[] = [
     "# OmkarSWE bench — Evaluation Report",
     "",
     `**${summary.evaluatedTrials}/${summary.scheduledTrials} evaluated trials** · **${summary.totalResolved}/${summary.evaluatedTrials}** Pass@1 (${passPct}) · **$${summary.totalAttemptCostUsd.toFixed(2)}** attempt API cost`,
     "",
-    ...coverageWarning,
+    ...coverageNotice(summary),
     "Open [`report.html`](report.html) for interactive hover tooltips and phase tabs, or read [`craft.md`](craft.md) for host-side code craft metrics.",
     "",
     ...highlightRows(summary),
-    ...detailsBlock("Scoring methodology (Resolved, Q, ACI, Q_rev)", [
-      "- **Resolved (`Pass@1` / `Pass@k` / `Pass^k`):** Orthogonal binary deliverable gate requiring all Tier A outcome checks and Tier B hygiene/verification checks to pass. Self-healed Tier C in-session friction does not flip `resolved` to `false`.",
-      "- **Banded Quality Score (`Q`, 0–100):** Timeouts/crashes score `0`; broken deliverables (Tier A fail) live in `[0, 15]`; human-nudge deliverables (Tier B fail) live in `[30, 60]`; resolved deliverables live in `[75, 100]` minus per-trial friction (`P_fric`, with 1 free exploratory root tool error) and production-LOC-normalized craft (`P_craft`).",
-      "- **Task-Proportional ACI:** Equal weight per coder-evaluated task across Solo (`Q`) and Pair (`CoderCollabQ`, which excludes unstimulated `partner_fault` cells where the paired Reviewer missed `caughtEdge` or a planted trap).",
-      "- **Code Reviewer `Q_rev`:** Empty/malformed and failed bounce/exclusion verdicts score `0`. Seeded tasks use severity-weighted rational precision-recall decay (`w_P0=4, w_P1=3, w_P2=2, w_P3=1`) with micro-recall and finding precision.",
-      "- **Orthogonal Cost & PAR-1 Pareto Axes:** Cost plots mean attempt inference cost per evaluated task (excluding outer 429/5xx retries); speed plots PAR-1 timeout-penalized mean wall time per task.",
-    ]),
+    ...detailsBlock(
+      "Scoring methodology (Resolved, Q, ACI, Q_rev)",
+      METHODOLOGY_LINES
+    ),
   ];
 
   if (summary.combinedCoderRows.length > 0) {
-    const compactCombined: string[] = [
-      ...tableHeader(
-        ["Rank", "Coder", "ACI", "Pass@1", "Cost/task · PAR-1"],
-        ["right", "left", "right", "right", "right"]
-      ),
+    const compactHeader = [
+      "Rank",
+      "Coder",
+      "ACI",
+      "Pass@1",
+      "Cost/task · PAR-1",
     ];
 
-    const fullCombined: string[] = [
-      ...tableHeader(
-        [
-          "Rank",
-          "Coder",
-          "ACI",
-          "Solo Q",
-          "Collab Q",
-          "Pass@1",
-          "Cost/task",
-          "$/resolved",
-          "PAR-1 wall",
-          "Active tok/s",
-          "Prod diff ratio",
-        ],
-        [
-          "right",
-          "left",
-          "right",
-          "right",
-          "right",
-          "right",
-          "right",
-          "right",
-          "right",
-          "right",
-          "right",
-        ]
-      ),
+    const fullHeader = [
+      "Rank",
+      "Coder",
+      "ACI",
+      "Solo Q",
+      "Collab Q",
+      "Pass@1",
+      "Cost/task",
+      "$/resolved",
+      "PAR-1 wall",
+      "Active tok/s",
+      "Prod diff ratio",
     ];
 
-    for (const [index, row] of summary.combinedCoderRows.entries()) {
-      compactCombined.push(
+    lines.push(
+      "## Combined Autonomous Coder Index (Phases 1 + 3)",
+      "",
+      ...tableHeader(compactHeader, rankAlignSpec(compactHeader.length)),
+      ...summary.combinedCoderRows.map((row, index) =>
         tableRow([
           String(index + 1),
           displayModelLabel(row.model),
@@ -556,37 +494,29 @@ export const renderDetailedReport = (
           `${row.resolvedCount}/${row.evaluatedTrials} (${formatPct(row.passAt1, 0)})`,
           `${formatUsd(row.meanAttemptCostUsd, 3)} · ${formatMinutes(row.par1WallS)}`,
         ])
-      );
-
-      fullCombined.push(
-        tableRow([
-          String(index + 1),
-          `\`${row.model}\``,
-          row.aci.toFixed(1),
-          row.solo.quality.toFixed(1),
-          formatNumber(row.coderCollabQ, 1),
-          `${formatPct(row.passAt1)} (${row.resolvedCount}/${row.evaluatedTrials})`,
-          formatUsd(row.meanAttemptCostUsd, 3),
-          formatUsd(row.costPerResolvedUsd, 3),
-          `${Math.round(row.par1WallS)}s`,
-          formatNumber(row.medianTotalTokPerS, 0),
-          formatNumber(row.medianDiffRatio, 2, "×"),
-        ])
-      );
-    }
-
-    lines.push(
-      "## Combined Autonomous Coder Index (Phases 1 + 3)",
-      "",
-      ...compactCombined,
+      ),
       "",
       ...embed("coder-cost-pareto"),
       ...embed("coder-speed-pareto"),
       ...embed("overhead-and-diff"),
-      ...detailsBlock(
-        "Full coder telemetry (11 metrics, Phases 1 + 3)",
-        fullCombined
-      )
+      ...detailsBlock("Full coder telemetry (11 metrics, Phases 1 + 3)", [
+        ...tableHeader(fullHeader, rankAlignSpec(fullHeader.length)),
+        ...summary.combinedCoderRows.map((row, index) =>
+          tableRow([
+            String(index + 1),
+            `\`${row.model}\``,
+            row.aci.toFixed(1),
+            row.solo.quality.toFixed(1),
+            formatNumber(row.coderCollabQ, 1),
+            `${formatPct(row.passAt1)} (${row.resolvedCount}/${row.evaluatedTrials})`,
+            formatUsd(row.meanAttemptCostUsd, 3),
+            formatUsd(row.costPerResolvedUsd, 3),
+            `${Math.round(row.par1WallS)}s`,
+            formatNumber(row.medianTotalTokPerS, 0),
+            formatNumber(row.medianDiffRatio, 2, "×"),
+          ])
+        ),
+      ])
     );
   }
 
@@ -632,7 +562,7 @@ export const renderDetailedReport = (
     );
   }
 
-  const trialRows: string[] = [
+  const trialRows = [
     ...tableHeader(
       [
         "Task",
@@ -645,48 +575,33 @@ export const renderDetailedReport = (
         "Cost",
         "Notes",
       ],
-      [
-        "left",
-        "left",
-        "left",
-        "left",
-        "right",
-        "center",
-        "right",
-        "right",
-        "left",
-      ]
+      "llllrcrrl"
     ),
-  ];
+    ...summary.scoredTrials.map((item) => {
+      const failed = [
+        ...item.failedTierA,
+        ...item.failedTierB,
+        ...item.failedTierC,
+      ];
 
-  for (const item of summary.scoredTrials) {
-    const { trial } = item;
+      const detail = [
+        ...(failed.length > 0 ? [`failed: ${failed.join(", ")}`] : []),
+        ...item.trial.notes,
+      ].join("; ");
 
-    const failed = [
-      ...item.failedTierA,
-      ...item.failedTierB,
-      ...item.failedTierC,
-    ];
-
-    const detail = [
-      ...(failed.length > 0 ? [`failed: ${failed.join(", ")}`] : []),
-      ...trial.notes,
-    ].join("; ");
-
-    trialRows.push(
-      tableRow([
-        trial.task_id,
-        trial.role,
-        modelLabelForTrial(trial),
+      return tableRow([
+        item.trial.task_id,
+        item.trial.role,
+        modelLabelForTrial(item.trial),
         item.tier,
         item.quality.toFixed(1),
         item.resolved ? "Yes" : "No",
-        formatNumber(trial.wall_s, 1, "s"),
-        formatUsd(trial.total_cost_usd, 4),
+        formatNumber(item.trial.wall_s, 1, "s"),
+        formatUsd(item.trial.total_cost_usd, 4),
         detail,
-      ])
-    );
-  }
+      ]);
+    }),
+  ];
 
   lines.push(
     "## Diagnostics",

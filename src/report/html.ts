@@ -1,5 +1,6 @@
 import { escapeMarkup, providerCssKey } from "./charts.ts";
 import type { GeneratedChart } from "./charts.ts";
+import { REPORT_THEME_CSS_VARS } from "./charts/primitives.ts";
 import {
   displayModelLabel,
   formatNumber,
@@ -17,6 +18,14 @@ const pct = formatPct;
 const usd = formatUsd;
 const num = formatNumber;
 const providerClass = providerCssKey;
+
+const renderHtmlTable = (headersHtml: string, rowsHtml: string): string => `
+    <div class="table-wrap">
+      <table>
+        <thead><tr>${headersHtml}</tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>`;
 
 const renderCombinedCoderTable = (
   rows: readonly CombinedCoderSummary[]
@@ -44,19 +53,10 @@ const renderCombinedCoderTable = (
     )
     .join("");
 
-  return `
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>#</th><th>Coder Model</th><th>ACI</th><th>Solo Q</th><th>Collab Q</th>
-            <th>Pass@1</th><th>Attempt Cost</th><th>$/Resolved</th>
-            <th>PAR-1 Wall</th><th>Active tok/s</th><th>Prod Diff Ratio</th>
-          </tr>
-        </thead>
-        <tbody>${body}</tbody>
-      </table>
-    </div>`;
+  return renderHtmlTable(
+    "<th>#</th><th>Coder Model</th><th>ACI</th><th>Solo Q</th><th>Collab Q</th><th>Pass@1</th><th>Attempt Cost</th><th>$/Resolved</th><th>PAR-1 Wall</th><th>Active tok/s</th><th>Prod Diff Ratio</th>",
+    body
+  );
 };
 
 const renderRoleTable = (
@@ -92,23 +92,14 @@ const renderRoleTable = (
     )
     .join("");
 
-  return `
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>#</th><th>Model</th><th>Q</th><th>Pass@1</th>
-            ${
-              isReviewer
-                ? "<th>Micro-Recall</th><th>Precision</th><th>FP / P3</th>"
-                : "<th>95% CI</th><th>Prod Diff Ratio</th>"
-            }
-            <th>Cost / Task</th><th>PAR-1 Wall</th><th>Cold TTFT</th><th>Active tok/s</th><th>Reasoning %</th>
-          </tr>
-        </thead>
-        <tbody>${body}</tbody>
-      </table>
-    </div>`;
+  return renderHtmlTable(
+    `<th>#</th><th>Model</th><th>Q</th><th>Pass@1</th>${
+      isReviewer
+        ? "<th>Micro-Recall</th><th>Precision</th><th>FP / P3</th>"
+        : "<th>95% CI</th><th>Prod Diff Ratio</th>"
+    }<th>Cost / Task</th><th>PAR-1 Wall</th><th>Cold TTFT</th><th>Active tok/s</th><th>Reasoning %</th>`,
+    body
+  );
 };
 
 const chartBlock = (chart: GeneratedChart | undefined): string => {
@@ -119,99 +110,20 @@ const chartBlock = (chart: GeneratedChart | undefined): string => {
   return `<div class="chart-card" data-chart-id="${esc(chart.id)}">${chart.svg}</div>`;
 };
 
+const DARK_PAGE_VARS = `--bg:#000000;--card:#0a0a0a;--card-subtle:#111111;--muted-bg:#171717;--secondary:#222222;--border:#262626;--text:#ffffff;--muted:#a3a3a3;--dim:#737373;--primary:#ffffff;--primary-fg:#000000;--shadow:0 1px 2px rgba(0,0,0,0.4);--p-anthropic:#e88b6d;--p-google:#60a5fa;--p-openai:#f4f4f5;--p-deepseek:#738bff;--p-other:#71717a;`;
+
 const HTML_STYLES = `
   :root {
     color-scheme: light dark;
-    --bg: #fcfcfc;
-    --card: #ffffff;
-    --card-subtle: #fafafa;
-    --muted-bg: #f5f5f5;
-    --secondary: #ebebeb;
-    --border: #e5e5e5;
-    --text: #000000;
-    --muted: #525252;
-    --dim: #737373;
-    --primary: #000000;
-    --primary-fg: #ffffff;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-    --p-anthropic: #d97757;
-    --p-google: #4285f4;
-    --p-openai: #18181b;
-    --p-deepseek: #4d6bfe;
-    --p-other: #52525b;
+    --bg:#fcfcfc;--card:#ffffff;--card-subtle:#fafafa;--muted-bg:#f5f5f5;--secondary:#ebebeb;--border:#e5e5e5;--text:#000000;--muted:#525252;--dim:#737373;--primary:#000000;--primary-fg:#ffffff;--shadow:0 1px 2px rgba(0,0,0,0.06);--p-anthropic:#d97757;--p-google:#4285f4;--p-openai:#18181b;--p-deepseek:#4d6bfe;--p-other:#52525b;
     --sans: Geist, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     --mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --bg: #000000;
-      --card: #0a0a0a;
-      --card-subtle: #111111;
-      --muted-bg: #171717;
-      --secondary: #222222;
-      --border: #262626;
-      --text: #ffffff;
-      --muted: #a3a3a3;
-      --dim: #737373;
-      --primary: #ffffff;
-      --primary-fg: #000000;
-      --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-      --p-anthropic: #e88b6d;
-      --p-google: #60a5fa;
-      --p-openai: #f4f4f5;
-      --p-deepseek: #738bff;
-      --p-other: #71717a;
-    }
-  }
-  html[data-theme="dark"] {
-    color-scheme: dark;
-    --bg: #000000;
-    --card: #0a0a0a;
-    --card-subtle: #111111;
-    --muted-bg: #171717;
-    --secondary: #222222;
-    --border: #262626;
-    --text: #ffffff;
-    --muted: #a3a3a3;
-    --dim: #737373;
-    --primary: #ffffff;
-    --primary-fg: #000000;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-    --p-anthropic: #e88b6d;
-    --p-google: #60a5fa;
-    --p-openai: #f4f4f5;
-    --p-deepseek: #738bff;
-    --p-other: #71717a;
-  }
-  html[data-theme="light"] {
-    color-scheme: light;
-  }
-  html[data-theme="light"] .omkar-chart {
-    --c-bg: #fcfcfc; --c-card: #ffffff; --c-muted-bg: #f5f5f5; --c-border: #e5e5e5;
-    --c-grid: #efefef; --c-axis: #d4d4d4; --c-text: #09090b; --c-muted: #52525b;
-    --c-subtle: #71717a; --c-frontier: #18181b; --c-quadrant: #f4f4f5;
-    --c-reason-overlay: rgba(0, 0, 0, 0.24);
-    --p-anthropic: #d97757; --p-google: #4285f4; --p-openai: #18181b; --p-deepseek: #4d6bfe; --p-other: #52525b;
-    --p-badge-ink: #ffffff; --p-openai-ink: #ffffff;
-    --t-clean: #18181b; --t-clean-ink: #ffffff; --t-friction: #3167f6; --t-friction-ink: #ffffff;
-    --t-nudge: #f5a623; --t-nudge-ink: #000000; --t-broken: #e5484d; --t-broken-ink: #ffffff;
-    --t-timeout: #a3a3a3; --t-timeout-ink: #000000; --t-grader: #7c3aed; --t-grader-ink: #ffffff;
-    --m-top: #18181b; --m-high: #3167f6; --m-mid: #f5a623; --m-low: #e5484d;
-    --d-balanced: #18181b; --d-compressed: #f5a623; --d-verbose: #e5484d;
-  }
-  html[data-theme="dark"] .omkar-chart {
-    --c-bg: #000000; --c-card: #0a0a0a; --c-muted-bg: #171717; --c-border: #262626;
-    --c-grid: #1a1a1a; --c-axis: #3a3a3a; --c-text: #fafafa; --c-muted: #a1a1aa;
-    --c-subtle: #71717a; --c-frontier: #fafafa; --c-quadrant: #141417;
-    --c-reason-overlay: rgba(0, 0, 0, 0.45);
-    --p-anthropic: #e88b6d; --p-google: #60a5fa; --p-openai: #f4f4f5; --p-deepseek: #738bff; --p-other: #71717a;
-    --p-badge-ink: #ffffff; --p-openai-ink: #09090b;
-    --t-clean: #e5e5e5; --t-clean-ink: #000000; --t-friction: #3b82f6; --t-friction-ink: #ffffff;
-    --t-nudge: #f5a623; --t-nudge-ink: #000000; --t-broken: #f2555a; --t-broken-ink: #000000;
-    --t-timeout: #525252; --t-timeout-ink: #ffffff; --t-grader: #a78bfa; --t-grader-ink: #09090b;
-    --m-top: #ffffff; --m-high: #3b82f6; --m-mid: #f5a623; --m-low: #f2555a;
-    --d-balanced: #e5e5e5; --d-compressed: #f5a623; --d-verbose: #f2555a;
-  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { ${DARK_PAGE_VARS} } }
+  html[data-theme="dark"] { color-scheme: dark; ${DARK_PAGE_VARS} }
+  html[data-theme="light"] { color-scheme: light; }
+  html[data-theme="light"] .omkar-chart { ${REPORT_THEME_CSS_VARS.light} }
+  html[data-theme="dark"] .omkar-chart { ${REPORT_THEME_CSS_VARS.dark} }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.5; -webkit-font-smoothing: antialiased; }
   .wrap { max-width: 1120px; margin: 0 auto; padding: 32px 24px 64px; }

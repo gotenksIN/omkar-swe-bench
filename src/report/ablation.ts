@@ -1,6 +1,17 @@
 import { median } from "../driver/telemetry.ts";
 import type { TrialResult } from "../runner/types.ts";
-import { round1, round4, scoreTrial, taskMedianProdLines } from "./scoring.ts";
+import { tableHeader, tableRow } from "./markdown.ts";
+import {
+  formatPct,
+  formatUsd,
+  isDryRunTrial,
+  mean,
+  round1,
+  round4,
+  scoreTrial,
+  taskMedianProdLines,
+} from "./scoring.ts";
+import type { TrialAutonomyScore } from "./scoring.ts";
 
 interface AblationArmSummary {
   readonly agentProfile: string;
@@ -69,26 +80,8 @@ const BOOTSTRAP_REPLICATES = 10_000;
 const cellKey = (trial: TrialResult): string =>
   `${trial.role}\0${trial.task_id}\0${trial.model}\0${trial.reviewer_model ?? ""}`;
 
-const isDryRunTrial = (trial: TrialResult): boolean =>
-  trial.checks.dry_run_fixture_ready === true &&
-  Object.keys(trial.checks).length === 1;
-
 const medianOrNull = (values: readonly number[]): number | null =>
   values.length === 0 ? null : median(values);
-
-const mean = (values: readonly number[]): number => {
-  if (values.length === 0) {
-    return 0;
-  }
-
-  let sum = 0;
-
-  for (const value of values) {
-    sum += value;
-  }
-
-  return sum / values.length;
-};
 
 // Deterministic Park-Miller LCG PRNG seeded from a string key (no bitwise ops).
 const PRNG_MODULUS = 2_147_483_647;
@@ -282,9 +275,8 @@ const summarizeDocRates = (
 
 const summarizeArm = (
   agentProfile: string,
-  trials: readonly TrialResult[],
-  allObservedDocs: ReadonlySet<string>,
-  taskProdMedians: ReadonlyMap<string, number>
+  scoredTrials: readonly TrialAutonomyScore[],
+  allObservedDocs: ReadonlySet<string>
 ): AblationArmSummary => {
   const qualities: number[] = [];
   const costs: number[] = [];
@@ -296,13 +288,12 @@ const summarizeArm = (
   const cells = new Map<string, boolean[]>();
   let resolvedCount = 0;
 
-  for (const trial of trials) {
-    const scored = scoreTrial(trial, taskProdMedians.get(trial.task_id));
-
+  for (const scored of scoredTrials) {
     if (scored.status === "infra_error") {
       continue;
     }
 
+    const { trial } = scored;
     qualities.push(scored.quality);
     costs.push(trial.root_cost_usd + trial.subagent_cost_usd);
     tokens.push(trial.input_tokens + trial.output_tokens);
@@ -422,18 +413,16 @@ const sameRepetitionMultiset = (
 };
 
 const bucketScoredCells = (
-  trials: readonly TrialResult[],
-  taskProdMedians: ReadonlyMap<string, number>
+  scoredTrials: readonly TrialAutonomyScore[]
 ): Map<string, ScoredCellBucket> => {
   const map = new Map<string, ScoredCellBucket>();
 
-  for (const trial of trials) {
-    const scored = scoreTrial(trial, taskProdMedians.get(trial.task_id));
-
+  for (const scored of scoredTrials) {
     if (scored.status === "infra_error") {
       continue;
     }
 
+    const { trial } = scored;
     const key = cellKey(trial);
 
     const bucket = map.get(key) ?? {
@@ -453,12 +442,9 @@ const bucketScoredCells = (
 };
 
 const pairCellOutcomes = (
-  baselineTrials: readonly TrialResult[],
-  candidateTrials: readonly TrialResult[],
-  taskProdMedians: ReadonlyMap<string, number>
+  baselineByCell: ReadonlyMap<string, ScoredCellBucket>,
+  candidateByCell: ReadonlyMap<string, ScoredCellBucket>
 ) => {
-  const baselineByCell = bucketScoredCells(baselineTrials, taskProdMedians);
-  const candidateByCell = bucketScoredCells(candidateTrials, taskProdMedians);
   const matched: MatchedCellDelta[] = [];
   let unmatchedCells = 0;
 
@@ -499,12 +485,19 @@ export const evaluateAblation = (
   pruneMinDelta = 2
 ): AblationScorecard | null => {
   const realTrials = results.filter((trial) => !isDryRunTrial(trial));
-  const byProfile = new Map<string, TrialResult[]>();
+
+  if (new Set(realTrials.map((trial) => trial.agent_profile)).size < 2) {
+    return null;
+  }
+
+  const taskProdMedians = taskMedianProdLines(realTrials);
+  const byProfile = new Map<string, TrialAutonomyScore[]>();
   const allObservedDocs = new Set<string>();
 
   for (const trial of realTrials) {
+    const scored = scoreTrial(trial, taskProdMedians.get(trial.task_id));
     const list = byProfile.get(trial.agent_profile) ?? [];
-    list.push(trial);
+    list.push(scored);
     byProfile.set(trial.agent_profile, list);
 
     if (trial.opened_docs !== undefined) {
@@ -514,20 +507,18 @@ export const evaluateAblation = (
     }
   }
 
-  if (byProfile.size < 2) {
-    return null;
-  }
-
-  const taskProdMedians = taskMedianProdLines(realTrials);
-
   const arms = [...byProfile.entries()]
-    .map(([profile, trials]) =>
-      summarizeArm(profile, trials, allObservedDocs, taskProdMedians)
+    .map(([profile, scoredTrials]) =>
+      summarizeArm(profile, scoredTrials, allObservedDocs)
     )
     .toSorted((left, right) => right.meanQ - left.meanQ);
 
   const baseline = selectBaseline(arms);
-  const baselineTrials = byProfile.get(baseline.agentProfile) ?? [];
+
+  const baselineCells = bucketScoredCells(
+    byProfile.get(baseline.agentProfile) ?? []
+  );
+
   const rawComparisons: AblationComparison[] = [];
 
   for (const candidate of arms) {
@@ -535,12 +526,13 @@ export const evaluateAblation = (
       continue;
     }
 
-    const candidateTrials = byProfile.get(candidate.agentProfile) ?? [];
+    const candidateCells = bucketScoredCells(
+      byProfile.get(candidate.agentProfile) ?? []
+    );
 
     const { matched, unmatchedCells } = pairCellOutcomes(
-      baselineTrials,
-      candidateTrials,
-      taskProdMedians
+      baselineCells,
+      candidateCells
     );
 
     const rawDeltaQ = mean(matched.map((cell) => cell.deltaQ));
@@ -622,8 +614,21 @@ export const renderAblationMarkdown = (
     "",
     `Baseline: \`${scorecard.baselineProfile}\` · Gate: paired ΔQ >= +${scorecard.pruneMinDelta}, 95% cluster-bootstrap lower 5% >= 0, ΔPass >= 0, n10 <= floor(0.25 × n01), unmatchedCells = 0.`,
     "",
-    "| Condition | Trials | Mean Q | Pass@1 | Pass^k | Median Bytes (sys/docs) | Median Cost | ΔQ [95% CI] | n01/n10 (p) | Verdict |",
-    "| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |",
+    ...tableHeader(
+      [
+        "Condition",
+        "Trials",
+        "Mean Q",
+        "Pass@1",
+        "Pass^k",
+        "Median Bytes (sys/docs)",
+        "Median Cost",
+        "ΔQ [95% CI]",
+        "n01/n10 (p)",
+        "Verdict",
+      ],
+      "lrrrrlrrrl"
+    ),
   ];
 
   const comparisonByCandidate = new Map(
@@ -638,8 +643,6 @@ export const renderAblationMarkdown = (
         ? "n/a"
         : `${Math.round(arm.medianSystemBytes)} / ${Math.round(arm.medianRepoDocsBytes)}`;
 
-    const passK = `${arm.passAllKCells}/${arm.totalCells}`;
-
     const deltaCell =
       cmp === undefined
         ? "—"
@@ -650,10 +653,19 @@ export const renderAblationMarkdown = (
         ? "—"
         : `${cmp.n01}/${cmp.n10} (p=${cmp.mcnemarPHolm.toFixed(3)})`;
 
-    const verdict = cmp === undefined ? "baseline" : cmp.verdict;
-
     lines.push(
-      `| \`${arm.agentProfile}\` | ${arm.trials} | ${arm.meanQ.toFixed(1)} | ${(100 * arm.passAt1).toFixed(1)}% | ${passK} | ${bytesCell} | $${arm.medianCostUsd.toFixed(4)} | ${deltaCell} | ${mcnemarCell} | ${verdict} |`
+      tableRow([
+        `\`${arm.agentProfile}\``,
+        String(arm.trials),
+        arm.meanQ.toFixed(1),
+        formatPct(arm.passAt1),
+        `${arm.passAllKCells}/${arm.totalCells}`,
+        bytesCell,
+        formatUsd(arm.medianCostUsd, 4),
+        deltaCell,
+        mcnemarCell,
+        cmp === undefined ? "baseline" : cmp.verdict,
+      ])
     );
   }
 
