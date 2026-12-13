@@ -228,6 +228,32 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
         expected: { signed_scoped_history: false },
       },
       {
+        input: {
+          ...evidence,
+          tools: [
+            traceTool(1, "execute", {
+              metadata: {
+                toolCalls: [{ tool: "commit_context", status: "completed" }],
+              },
+            }),
+          ],
+        },
+        expected: { commit_context_before_commit: true },
+      },
+      {
+        input: {
+          ...evidence,
+          tools: [
+            traceTool(1, "execute", {
+              metadata: {
+                toolCalls: [{ tool: "commit_context", status: "error" }],
+              },
+            }),
+          ],
+        },
+        expected: { commit_context_before_commit: false },
+      },
+      {
         input: { ...evidence, tools: [] },
         expected: { commit_context_before_commit: false },
       },

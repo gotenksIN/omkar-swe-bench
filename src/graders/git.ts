@@ -516,9 +516,33 @@ const decodeCommitContextOutput = Schema.decodeUnknownOption(
   CommitContextOutputSchema
 );
 
+const ExecuteCommitContextSchema = Schema.Struct({
+  toolCalls: Schema.Array(
+    Schema.Struct({
+      tool: Schema.String,
+      status: Schema.String,
+    })
+  ),
+});
+
+const decodeExecuteCommitContext = Schema.decodeUnknownOption(
+  ExecuteCommitContextSchema
+);
+
 const hasFrozenCommitBaseline = (textOutput: string): boolean =>
   textOutput.includes(FROZEN_COMMIT_BASELINE) ||
   Option.isSome(decodeCommitContextOutput(textOutput));
+
+const hasCompletedExecuteCommitContext = (tool: Evidence["tools"][number]) =>
+  tool.tool === "execute" &&
+  tool.status === "completed" &&
+  Option.isSome(
+    Option.filter(decodeExecuteCommitContext(tool.metadata), ({ toolCalls }) =>
+      toolCalls.some(
+        (call) => call.tool === "commit_context" && call.status === "completed"
+      )
+    )
+  );
 
 export const signedCommitChecks = async (
   evidence: Evidence,
@@ -560,9 +584,10 @@ export const signedCommitChecks = async (
   const context = evidence.tools.some(
     (tool) =>
       tool.index < firstCommit &&
-      tool.tool === "commit_context" &&
-      tool.status === "completed" &&
-      hasFrozenCommitBaseline(tool.textOutput)
+      ((tool.tool === "commit_context" &&
+        tool.status === "completed" &&
+        hasFrozenCommitBaseline(tool.textOutput)) ||
+        hasCompletedExecuteCommitContext(tool))
   );
 
   const minAmendments = options.amended ? 1 : 0;

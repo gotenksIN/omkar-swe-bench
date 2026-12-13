@@ -203,7 +203,14 @@ export const extractSessionEvidence = (
       const tool = nestedTool(call);
 
       if (tool) {
-        record(tool, true);
+        record(
+          tool.tool === "commit_context" &&
+            tool.textOutput === "" &&
+            entry.textOutput.length > 0
+            ? { ...tool, textOutput: entry.textOutput }
+            : tool,
+          true
+        );
       }
     }
   };
