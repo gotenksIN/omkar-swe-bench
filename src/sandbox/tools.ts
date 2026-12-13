@@ -45,7 +45,7 @@ const toolNames = [
 export const COMMIT_GUARD_PACKAGE = "opencode-commit-guard@latest";
 
 export const FORBIDDEN_HARNESS_MOUNT =
-  /(?:^|\/)(?:oxlint|oxlint-tsgolint|oxfmt|ultracite|oxc-parser|@oxlint|@oxlint-tsgolint|@oxfmt|@oxc-parser|@oxc-project|anti-slop|oxlint\.config\.[cm]?[jt]s|oxfmt\.config\.[cm]?[jt]s|\.oxlintrc\.jsonc?|\.oxfmtrc\.jsonc?)(?:\/|$)/u;
+  /(?:^|\/)(?:oxlint|oxlint-tsgolint|oxfmt|ultracite|oxc-parser|@oxlint|@oxlint-tsgolint|@oxfmt|@oxc-parser|@oxc-project|anti-slop|oxlint\.(?:config\.[cm]?[jt]s|plugin\.[^/]+)|oxfmt\.(?:config\.[cm]?[jt]s|plugin\.[^/]+)|\.oxlintrc\.jsonc?|\.oxfmtrc\.jsonc?)(?:\/|$)/u;
 
 const DEFAULT_MODELS_URL = "https://models.opencode.ai";
 

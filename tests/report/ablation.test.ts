@@ -97,7 +97,7 @@ test("evaluateAblation applies pre-registered prune threshold, regression gate, 
   expect(scorecard).not.toBeNull();
 
   if (scorecard === null) {
-    return;
+    throw new Error("Expected ablation scorecard.");
   }
 
   expect(scorecard.baselineProfile).toBe("minimal");

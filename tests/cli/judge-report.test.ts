@@ -34,6 +34,8 @@ import {
   isString,
   parseJsonText,
 } from "../../src/util/json.ts";
+import { overrideEnv } from "../helpers/env.ts";
+import type { EnvSnapshot } from "../helpers/env.ts";
 import { makeTrial } from "../helpers/trial.ts";
 
 const repo = "/tmp/opencode/synthetic-run/trial_a1/repo";
@@ -928,7 +930,7 @@ test("rejects cleanly without hanging when a runPool executor throws synchronous
 test("retries transient API failures with cost folding and isolates post-run grading errors in runPool", async () => {
   mkdirSync("/tmp/opencode", { recursive: true });
   const directory = mkdtempSync("/tmp/opencode/bench-live-trial-");
-  const previousPath = process.env.PATH;
+  let pathEnv: EnvSnapshot | undefined;
 
   try {
     const binDir = path.join(directory, "bin");
@@ -995,7 +997,9 @@ await server.stop(true);
 `;
 
     writeFileSync(path.join(binDir, "opencode"), fakeServer, { mode: 0o755 });
-    process.env.PATH = `${binDir}:${previousPath ?? "/usr/bin:/bin"}`;
+    pathEnv = overrideEnv({
+      PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    });
 
     const [reviewTask] = tasksForPhase("reviewer");
 
@@ -1070,12 +1074,7 @@ await server.stop(true);
       error_message: "grader_error: Error: Synthetic host grader crash.",
     });
   } finally {
-    if (previousPath === undefined) {
-      delete process.env.PATH;
-    } else {
-      process.env.PATH = previousPath;
-    }
-
+    pathEnv?.restore();
     rmSync(directory, { recursive: true, force: true });
   }
 }, 20_000);

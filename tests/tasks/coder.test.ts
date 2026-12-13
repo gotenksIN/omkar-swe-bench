@@ -24,27 +24,25 @@ import type {
 import { CODER_TASKS } from "../../src/tasks/coder/index.ts";
 import { PALETTE_MODULE, paletteFiles } from "../../src/tasks/palette.ts";
 import type { PaletteSource } from "../../src/tasks/palette.ts";
+import { overrideEnv } from "../helpers/env.ts";
+import type { EnvSnapshot } from "../helpers/env.ts";
 import { baseEvidence } from "../helpers/evidence.ts";
 
 let workspace = "";
-let hostHome: string | undefined;
+let homeEnv: EnvSnapshot | undefined;
 
 beforeAll(async () => {
   await mkdir("/tmp/opencode", { recursive: true });
   workspace = await mkdtemp("/tmp/opencode/coder-tests-");
-  hostHome = process.env.HOME;
   const home = nodePath.join(workspace, "home");
 
   await mkdir(home);
-  process.env.HOME = home;
+  homeEnv = overrideEnv({ HOME: home });
 });
 
 afterAll(async () => {
-  if (hostHome === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = hostHome;
-  }
+  homeEnv?.restore();
+  homeEnv = undefined;
 
   if (workspace) {
     await rm(workspace, { recursive: true, force: true });

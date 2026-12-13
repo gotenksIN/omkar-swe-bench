@@ -128,23 +128,29 @@ test("rejects a directory or missing file referenced by an active provider", () 
 });
 
 test("uses the XDG config home and rejects missing active providers even in dry runs", () => {
-  process.env.XDG_CONFIG_HOME = path.join(workspace, "xdg");
-  const sourceDir = path.join(process.env.XDG_CONFIG_HOME, "opencode");
+  const xdgHome = path.join(workspace, "xdg");
+  const localEnv = overrideEnv({ XDG_CONFIG_HOME: xdgHome });
 
-  mkdirSync(sourceDir, { recursive: true });
-  writeFileSync(
-    path.join(sourceDir, "opencode.jsonc"),
-    '{"providers":{"google":{}}}'
-  );
-  expect(
-    loadProviderConfig({ activeProviderIds: ["google"] }).filteredProviders
-  ).toEqual({ google: {} });
-  expect(() =>
-    loadProviderConfig({ activeProviderIds: ["openai"], dryRun: true })
-  ).toThrow('Missing active provider "openai"');
-  expect(() =>
-    loadProviderConfig({ activeProviderIds: ["constructor"] })
-  ).toThrow('Missing active provider "constructor"');
+  try {
+    const sourceDir = path.join(xdgHome, "opencode");
+
+    mkdirSync(sourceDir, { recursive: true });
+    writeFileSync(
+      path.join(sourceDir, "opencode.jsonc"),
+      '{"providers":{"google":{}}}'
+    );
+    expect(
+      loadProviderConfig({ activeProviderIds: ["google"] }).filteredProviders
+    ).toEqual({ google: {} });
+    expect(() =>
+      loadProviderConfig({ activeProviderIds: ["openai"], dryRun: true })
+    ).toThrow('Missing active provider "openai"');
+    expect(() =>
+      loadProviderConfig({ activeProviderIds: ["constructor"] })
+    ).toThrow('Missing active provider "constructor"');
+  } finally {
+    localEnv.restore();
+  }
 });
 
 test("falls back to a synthetic stub only for dry runs with no host file", () => {

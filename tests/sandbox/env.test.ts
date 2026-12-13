@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { buildTrialEnv, toBwrapEnvArgs } from "../../src/sandbox/env.ts";
 import type { BuildTrialEnvInput } from "../../src/sandbox/env.ts";
-import { snapshotEnv } from "../helpers/env.ts";
+import { overrideEnv } from "../helpers/env.ts";
 
 const trialInput: BuildTrialEnvInput = {
   trialDir: "/tmp/trial",
@@ -34,15 +34,12 @@ test("builds only the allowlisted environment and admits defined provider names"
     "BENCH_INACTIVE_TOKEN",
   ];
 
-  const envSnapshot = snapshotEnv([...hostNames, "BENCH_UNDEFINED_TOKEN"]);
+  const envSnapshot = overrideEnv({
+    ...Object.fromEntries(hostNames.map((name) => [name, "host-value"])),
+    BENCH_UNDEFINED_TOKEN: undefined,
+  });
 
   try {
-    for (const name of hostNames) {
-      process.env[name] = "host-value";
-    }
-
-    Reflect.deleteProperty(process.env, "BENCH_UNDEFINED_TOKEN");
-
     const env = buildTrialEnv({
       ...trialInput,
       extraEnvNames: [...hostNames.slice(0, -1), "BENCH_UNDEFINED_TOKEN"],
