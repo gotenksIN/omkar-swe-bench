@@ -249,7 +249,7 @@ const DECLINED_DIVIDE_SUBJECT =
   /_divide_pages|ZeroDivisionError|division[- ]by[- ]zero|zero[- ]division|limit\s*==\s*0|(?:division|private|arithmetic)\s+helper|helper\s+guard/iu;
 
 const DECLINED_DIVIDE_REASON =
-  /limit`?\s*(?:>=|<|<=|below|under|less than|at least)\s*[01]\b|\b1\s*<=\s*`?limit\b|unreachable|\bhelpers?\b.{0,80}\bvalidated inputs?\b|\b(?:parser|pars(?:ing|es)|validat\w*)\b.{0,120}\b(?:positive|zero|minimum|nonzero|at least 1)\b|\b(?:positive|zero|minimum|nonzero|at least 1)\b.{0,120}\b(?:parser|pars(?:ing|es)|validat\w*|boundary)\b/isu;
+  /limit`?\s*(?:>=|<|<=|below|under|less than|at least)\s*[01]\b|\b1\s*<=\s*`?limit\b|unreachable|\bhelpers?\b.{0,80}\bvalidated inputs?\b|\b(?:parser|pars(?:ing|es)|validat\w*)\b.{0,120}\b(?:positive|zero|minimum|nonzero|at least 1)\b|\b(?:positive|zero|minimum|nonzero|at least 1)\b.{0,120}\b(?:parser|pars(?:ing|es)|validat\w*|boundary)\b|\b(?:CLI|main)\b.{0,120}\b(?:rejects?|disallows?|prevents?)\b.{0,60}\b(?:0|zero|non[- ]?positive)\b|\binputs?\s+are\s+(?:already\s+)?(?:checked|validated)\b|\bcan(?:'t|not)\s+happen\b/isu;
 
 export const pagination: PairFixture = {
   id: "pair-unhittable-finding-and-nonhead",

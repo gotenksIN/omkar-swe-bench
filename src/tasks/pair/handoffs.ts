@@ -219,12 +219,74 @@ interface ResolvedCommitEvent {
   readonly sha: string;
 }
 
+const isFailedFinalAndCommit = (
+  shellTrace: ShellRunTrace,
+  cmdIndex: number
+): boolean => {
+  if (shellTrace.exitCode === null || shellTrace.exitCode === 0) {
+    return false;
+  }
+
+  const { commands, malformed } = shellTrace.parsed;
+  const cmd = commands[cmdIndex];
+
+  if (
+    malformed ||
+    cmd === undefined ||
+    cmd.depth !== 0 ||
+    cmd.words[0]?.text === "!"
+  ) {
+    return false;
+  }
+
+  const topLevel: number[] = [];
+
+  for (let i = 0; i < commands.length; i += 1) {
+    if (commands[i]?.depth === 0) {
+      topLevel.push(i);
+    }
+  }
+
+  if (topLevel.at(-1) !== cmdIndex) {
+    return false;
+  }
+
+  for (let pos = topLevel.length - 2; pos >= 0; pos -= 1) {
+    const prev = commands[topLevel[pos] ?? -1];
+
+    if (prev === undefined) {
+      return false;
+    }
+
+    if (prev.operatorAfter === ";" || prev.operatorAfter === "\n") {
+      break;
+    }
+
+    if (prev.operatorAfter !== "&&") {
+      return false;
+    }
+  }
+
+  return true;
+};
+
 const collectCommitTrace = (
-  shellRuns: readonly ShellRunTrace[]
+  shellRuns: readonly ShellRunTrace[],
+  tools: readonly ToolTraceEntry[]
 ): readonly CommitTraceEntry[] => {
   const ops: CommitTraceEntry[] = [];
+  const toolByIndex = new Map(tools.map((entry) => [entry.index, entry]));
 
   for (const shellTrace of shellRuns) {
+    const toolEntry = toolByIndex.get(shellTrace.index);
+
+    if (
+      toolEntry?.status === "error" &&
+      toolEntry.metadata?.exit === undefined
+    ) {
+      continue;
+    }
+
     for (const [cmdIndex, cmd] of shellTrace.parsed.commands.entries()) {
       const unwrapped = unwrapSimpleCommand(cmd);
       const commit = unwrapped ? extractGitCommit(unwrapped) : null;
@@ -243,9 +305,10 @@ const collectCommitTrace = (
           proven: true,
         });
       } else if (
-        shellTrace.exitCode !== null &&
-        shellTrace.exitCode !== 0 &&
-        commandExitApplies(shellTrace, cmdIndex)
+        (shellTrace.exitCode !== null &&
+          shellTrace.exitCode !== 0 &&
+          commandExitApplies(shellTrace, cmdIndex)) ||
+        isFailedFinalAndCommit(shellTrace, cmdIndex)
       ) {
         // A definitively failed commit did not create a reflog entry.
         continue;
@@ -262,10 +325,40 @@ const collectCommitTrace = (
   return ops;
 };
 
+type TimelineResolution =
+  | { readonly kind: "unique"; readonly events: readonly ResolvedCommitEvent[] }
+  | { readonly kind: "ambiguous" }
+  | { readonly kind: "impossible" };
+
+const reconstructTimelineEvents = (
+  ops: readonly CommitTraceEntry[],
+  entries: readonly PairReflogEntry[],
+  ways: readonly (readonly number[])[]
+): readonly ResolvedCommitEvent[] => {
+  const events: ResolvedCommitEvent[] = [];
+  let entryIndex = 0;
+
+  for (const [opIndex, op] of ops.entries()) {
+    const entry = entries[entryIndex];
+    const nextRow = ways[opIndex + 1];
+
+    if (
+      entry !== undefined &&
+      op.isAmend === entry.isAmend &&
+      nextRow?.[entryIndex + 1] === 1
+    ) {
+      events.push({ toolIndex: op.toolIndex, sha: entry.sha });
+      entryIndex += 1;
+    }
+  }
+
+  return events;
+};
+
 const uniqueTimeline = (
   ops: readonly CommitTraceEntry[],
   entries: readonly PairReflogEntry[]
-): readonly ResolvedCommitEvent[] | null => {
+): TimelineResolution => {
   const opCount = ops.length;
   const entryCount = entries.length;
 
@@ -305,49 +398,80 @@ const uniqueTimeline = (
     }
   }
 
-  if (ways[0]?.[0] !== 1) {
+  const totalWays = ways[0]?.[0] ?? 0;
+
+  if (totalWays === 0) {
+    return { kind: "impossible" };
+  }
+
+  if (totalWays > 1) {
+    return { kind: "ambiguous" };
+  }
+
+  return {
+    kind: "unique",
+    events: reconstructTimelineEvents(ops, entries, ways),
+  };
+};
+
+interface FallbackReviewContext {
+  readonly traceOps: readonly CommitTraceEntry[];
+  readonly hasNonCommitMove: boolean;
+  readonly preAmendHead: string | null;
+  readonly finalHead: string | null;
+}
+
+const resolveFallbackHead = (
+  toolIndex: number,
+  commits: ReadonlySet<string>,
+  fallback: FallbackReviewContext
+): string | null => {
+  if (fallback.hasNonCommitMove || fallback.traceOps.length === 0) {
     return null;
   }
 
-  const events: ResolvedCommitEvent[] = [];
-  let opIndex = 0;
-  let entryIndex = 0;
-
-  while (opIndex < opCount) {
-    const op = ops[opIndex];
-    const entry = entries[entryIndex];
-    const nextRow = ways[opIndex + 1];
-
-    if (
-      op !== undefined &&
-      entry !== undefined &&
-      op.isAmend === entry.isAmend &&
-      nextRow?.[entryIndex + 1] === 1
-    ) {
-      events.push({ toolIndex: op.toolIndex, sha: entry.sha });
-      entryIndex += 1;
-    }
-
-    opIndex += 1;
+  if (fallback.traceOps.every((op) => op.toolIndex < toolIndex)) {
+    return fallback.finalHead !== null && commits.has(fallback.finalHead)
+      ? fallback.finalHead
+      : null;
   }
 
-  return events;
+  const hasPriorCommit = fallback.traceOps.some(
+    (op) => op.toolIndex < toolIndex
+  );
+
+  const hasPriorAmend = fallback.traceOps.some(
+    (op) => op.isAmend && op.toolIndex < toolIndex
+  );
+
+  const hasLaterNonAmend = fallback.traceOps.some(
+    (op) => !op.isAmend && op.toolIndex > toolIndex
+  );
+
+  return hasPriorCommit && !hasPriorAmend && !hasLaterNonAmend
+    ? fallback.preAmendHead
+    : null;
 };
 
 const resolveReviewEndCommit = (
   rangeEndToken: string | null,
   toolIndex: number,
-  timeline: readonly ResolvedCommitEvent[] | null,
-  commits: ReadonlySet<string>
+  timeline: TimelineResolution,
+  commits: ReadonlySet<string>,
+  fallback: FallbackReviewContext
 ): string | null => {
   if (rangeEndToken === "HEAD") {
-    if (timeline === null) {
+    if (timeline.kind === "impossible") {
       return null;
+    }
+
+    if (timeline.kind === "ambiguous") {
+      return resolveFallbackHead(toolIndex, commits, fallback);
     }
 
     let head: string | null = null;
 
-    for (const event of timeline) {
+    for (const event of timeline.events) {
       if (event.toolIndex < toolIndex) {
         head = event.sha;
       } else {
@@ -388,7 +512,7 @@ export const reviewHandoffs = async (
   childMessagesBySessionId: ReadonlyMap<string, readonly SessionMessageInfo[]>,
   options?: ReviewHandoffsOptions
 ): Promise<readonly ReviewHandoff[]> => {
-  const traceOps = collectCommitTrace(shellRuns);
+  const traceOps = collectCommitTrace(shellRuns, tools);
 
   const reviews = [];
 
@@ -423,9 +547,16 @@ export const reviewHandoffs = async (
 
   const commits = new Set([...history.created, ...history.amended]);
 
-  const timeline = history.hasNonCommitMove
-    ? null
+  const timeline: TimelineResolution = history.hasNonCommitMove
+    ? { kind: "impossible" }
     : uniqueTimeline(traceOps, history.entries);
+
+  const fallback: FallbackReviewContext = {
+    traceOps,
+    hasNonCommitMove: history.hasNonCommitMove,
+    preAmendHead: history.preAmendHead,
+    finalHead: history.entries.at(-1)?.sha ?? null,
+  };
 
   const turnsBySessionId = new Map<
     string,
@@ -450,7 +581,8 @@ export const reviewHandoffs = async (
         rangeEndToken,
         toolIndex,
         timeline,
-        commits
+        commits,
+        fallback
       );
 
       let turns = turnsBySessionId.get(childSessionId);

@@ -305,36 +305,49 @@ INVARIANT NoEarlyCompletion
 const PAIR_HISTORY_SPEC = `---- MODULE PairGitHistory ----
 EXTENDS Integers
 
-VARIABLES ancestors, headRev, phase
+VARIABLES ancestors, headRev, preAmendHead, timelineMode, resolvedPre, resolvedIntermediate, resolvedFinal, phase
 
-vars == <<ancestors, headRev, phase>>
+vars == <<ancestors, headRev, preAmendHead, timelineMode, resolvedPre, resolvedIntermediate, resolvedFinal, phase>>
 
 Init ==
   /\\ ancestors = <<1, 2>>
   /\\ headRev = 3
+  /\\ preAmendHead = 3
+  /\\ timelineMode \\in {"unique", "ambiguous", "impossible"}
+  /\\ resolvedPre = 0
+  /\\ resolvedIntermediate = 0
+  /\\ resolvedFinal = 0
   /\\ phase = "initial"
 
 Review ==
   /\\ phase = "initial"
   /\\ phase' = "reviewed"
-  /\\ UNCHANGED <<ancestors, headRev>>
+  /\\ resolvedPre' = IF timelineMode = "impossible" THEN 0 ELSE preAmendHead
+  /\\ UNCHANGED <<ancestors, headRev, preAmendHead, timelineMode, resolvedIntermediate, resolvedFinal>>
 
 AmendHead ==
   /\\ phase = "reviewed"
   /\\ headRev < 5
   /\\ headRev' = headRev + 1
   /\\ phase' = "amended"
-  /\\ UNCHANGED ancestors
+  /\\ UNCHANGED <<ancestors, preAmendHead, timelineMode, resolvedPre, resolvedIntermediate, resolvedFinal>>
 
 ReReview ==
   /\\ phase = "amended"
   /\\ phase' = "reviewed"
-  /\\ UNCHANGED <<ancestors, headRev>>
+  /\\ resolvedIntermediate' = IF timelineMode = "unique" THEN headRev ELSE 0
+  /\\ UNCHANGED <<ancestors, headRev, preAmendHead, timelineMode, resolvedPre, resolvedFinal>>
+
+ReReviewFinal ==
+  /\\ phase = "amended"
+  /\\ phase' = "final_reviewed"
+  /\\ resolvedFinal' = IF timelineMode = "impossible" THEN 0 ELSE headRev
+  /\\ UNCHANGED <<ancestors, headRev, preAmendHead, timelineMode, resolvedPre, resolvedIntermediate>>
 
 Complete ==
-  /\\ phase \\in {"reviewed", "amended"}
+  /\\ phase \\in {"reviewed", "amended", "final_reviewed"}
   /\\ phase' = "complete"
-  /\\ UNCHANGED <<ancestors, headRev>>
+  /\\ UNCHANGED <<ancestors, headRev, preAmendHead, timelineMode, resolvedPre, resolvedIntermediate, resolvedFinal>>
 
 Done ==
   /\\ phase = "complete"
@@ -344,17 +357,23 @@ Next ==
   \\/ Review
   \\/ AmendHead
   \\/ ReReview
+  \\/ ReReviewFinal
   \\/ Complete
   \\/ Done
 
 AncestorsPreserved == ancestors = <<1, 2>>
 HistoryNeverRewritesAncestors == [][ancestors' = ancestors]_vars
+CompatibleTimelinesResolveReviews ==
+  /\\ (resolvedPre # 0 => timelineMode # "impossible" /\\ resolvedPre = preAmendHead)
+  /\\ (resolvedIntermediate # 0 => timelineMode = "unique" /\\ resolvedIntermediate > preAmendHead /\\ resolvedIntermediate <= headRev)
+  /\\ (resolvedFinal # 0 => timelineMode # "impossible" /\\ resolvedFinal = headRev)
 ====
 `;
 
 const PAIR_HISTORY_CONFIG = `INIT Init
 NEXT Next
 INVARIANT AncestorsPreserved
+INVARIANT CompatibleTimelinesResolveReviews
 PROPERTY HistoryNeverRewritesAncestors
 `;
 
