@@ -349,7 +349,7 @@ const runCommand = Command.make(
       Flag.Int("workers").pipe(
         Flag.withDescription("Maximum concurrent workers")
       ),
-      4
+      6
     ).pipe(Flag.withSchema(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))),
     apiRetries: scalarFlag(
       Flag.Int("api-retries").pipe(

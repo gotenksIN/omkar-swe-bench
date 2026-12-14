@@ -110,7 +110,7 @@ export const makeAbortDeferred = (signal: AbortSignal) =>
 export const runPool = async (
   jobs: readonly TrialJob[],
   execute: (job: TrialJob, signal: AbortSignal) => Promise<TrialResult>,
-  { workers = 4, maxPerProvider = 2, signal, onResult }: PoolOptions
+  { workers = 6, maxPerProvider = 3, signal, onResult }: PoolOptions
 ): Promise<readonly TrialResult[]> => {
   if (!Number.isSafeInteger(workers) || workers < 1) {
     throw new RangeError("Set workers to a positive integer.");
