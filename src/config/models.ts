@@ -16,18 +16,16 @@ export const CODER_MODELS: readonly string[] = [
 ];
 
 export const REVIEWER_MODELS: readonly string[] = [
-  "openai/gpt-6.3-astra#low",
-  "openai/gpt-6.3-astra#medium",
   "openai/gpt-6.3-astra#high",
   "google/gemini-4-neon#medium",
-  "google/gemini-4-neon#high",
-  "anthropic/claude-opus-5-5#medium",
   "anthropic/claude-opus-5-5#high",
   "anthropic/claude-fable-5-2#medium",
+  "deepseek/deepseek-flash#high",
+  "deepseek/deepseek-flash#max",
 ];
 
 export const PAIR_REVIEWER_MODELS: readonly string[] = [
-  "openai/gpt-6.3-astra#medium",
+  "openai/gpt-6.3-astra#high",
   "google/gemini-4-neon#medium",
 ];
 
