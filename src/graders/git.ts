@@ -566,7 +566,9 @@ export const signedCommitChecks = async (
       firstCommit = Math.min(firstCommit, shell.index);
 
       if (invocation.amend) {
-        amendments += 1;
+        if (shell.exitCode === 0) {
+          amendments += 1;
+        }
       } else {
         commits += 1;
       }
