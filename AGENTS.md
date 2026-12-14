@@ -7,5 +7,6 @@
 - Mount the global host `ruff` binary read-only rather than creating per-trial `uv` environments, avoiding cache clones, tmpfs bloat, and `/usr/bin/python3` shadowing.
 - Use Effect v4 (`Schema`, `Scope`, `Data.TaggedError`, `Effect.gen`) for async orchestration, boundary decoding, and resource lifecycles.
 - Update the `everystate` TLA+ models in `tests/state-machines.test.ts` when changing pool scheduling, session quiescence, trial retry/teardown, or pair Git-history reconciliation.
-- Verify `src/report/` HTML/SVG changes across mobile (`402–440px`), MacBook (`1470–1728px`), and desktop (`1920–2560px`) CSS viewports: zero page-level horizontal overflow and native-size scrollable wide charts/tables.
+- Verify `src/report/` HTML/SVG layout changes in a real browser (`browse` MCP) across mobile (`402–440px`), MacBook (`1470–1728px`), and desktop (`1920–2560px`) CSS viewports (zero page overflow, native-size scrollable wide charts/tables); do not fake layout checks with HTML/CSS string regex tests.
+- Keep `tests/` strictly contract-focused: test public behavior, edge cases, and regressions only. Reject tautological or change-detector tests (internal/private helpers, mock call sequences, HTML/CSS markup regexes, magic constants mirroring source, or duplicate paths) during `code-reviewer`.
 - Create one scoped commit per task with subject `<scope>: <Capitalized summary>` and sign off with `-s`.
