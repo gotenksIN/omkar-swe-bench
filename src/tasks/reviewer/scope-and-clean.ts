@@ -106,6 +106,7 @@ export const revSoftCommitRangeNoFilelist: EvalTask = reviewerTask({
         file: "modules/media.py",
         lineRange: [9, 25],
         minSeverity: 1,
+        allowMultiFindingMatch: true,
         conceptGroups: [
           ["index", "indices"],
           ["sort", "swap", "order", "revers", "flip", "duration"],

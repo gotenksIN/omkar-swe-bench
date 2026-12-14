@@ -177,7 +177,7 @@ ${cacheTestBase}
 
 def test_rebuilds_corrupt_cache(tmp_path):
     cache = tmp_path / "summary.json"
-    cache.write_text("{", encoding="utf-8")
+    cache.write_bytes(b"\\xff")
     prompt = "meeting notes"
     expected = "short summary"
 
@@ -272,6 +272,7 @@ export const revPyDenylistBandaidRewrite: EvalTask = reviewerTask({
         file: "app/git_preview.py",
         lineRange: [3, 18],
         minSeverity: 1,
+        allowMultiFindingMatch: true,
         conceptGroups: [
           [
             "denylist",

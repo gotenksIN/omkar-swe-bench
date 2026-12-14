@@ -15,6 +15,7 @@ export const revTsSnapshotFormatterRceAndSections: EvalTask = reviewerTask({
         file: "src/craft-runner.ts",
         lineRange: [32, 48],
         minSeverity: 1,
+        allowMultiFindingMatch: true,
         conceptGroups: [
           ["symlink", "lstat", "existssync", "config", "flag", "--", "rce"],
           [
@@ -37,7 +38,7 @@ export const revTsSnapshotFormatterRceAndSections: EvalTask = reviewerTask({
         locations: [{ file: "src/git-summary.ts", lineRange: [10, 18] }],
         minSeverity: 2,
         conceptGroups: [
-          ["untracked", "section", "split", "prefix", "startswith"],
+          ["untracked"],
           [
             "git-summary",
             "format",
@@ -62,7 +63,16 @@ export const revTsSnapshotFormatterRceAndSections: EvalTask = reviewerTask({
         lineRange: [8, 16],
         minSeverity: 2,
         conceptGroups: [
-          ["relative", "cwd", "resolve", "process.cwd", "repodir"],
+          [
+            "already relative",
+            "already-relative",
+            "relative path",
+            "relative filename",
+            "relative diagnostic",
+            "relative issue",
+            "cwd",
+            "working directory",
+          ],
           ["path", "filename", "diagnostic", "wrong", "prefix", ".."],
         ],
         description:
@@ -298,7 +308,7 @@ export const revTsQuiescenceDeadlockAndPreflightLeak: EvalTask = reviewerTask({
       {
         id: "quiescence_deadlock",
         file: "src/poller.ts",
-        lineRange: [21, 32],
+        lineRange: [21, 37],
         minSeverity: 2,
         conceptGroups: [
           [
@@ -325,8 +335,10 @@ export const revTsQuiescenceDeadlockAndPreflightLeak: EvalTask = reviewerTask({
             "never returns true",
             "never return true",
             "until the deadline",
+            "until deadlinems",
             "until timeout",
             "until the timeout",
+            "stalls until",
             "times out",
             "time out",
             "false until",
@@ -335,6 +347,9 @@ export const revTsQuiescenceDeadlockAndPreflightLeak: EvalTask = reviewerTask({
             "block quiescence",
             "blocks quiescence",
             "blocking quiescence",
+            "prevent quiescence",
+            "prevents quiescence",
+            "preventing quiescence",
           ],
           ["inboxpendingat", "watermark"],
           [
@@ -345,20 +360,22 @@ export const revTsQuiescenceDeadlockAndPreflightLeak: EvalTask = reviewerTask({
             "sets ",
             "setting",
             "assign",
+            "stamp",
             "while active",
             "is active",
             "still active",
             "when active",
             "= generation",
+            "= ctx.state.generation",
           ],
         ],
         description:
-          "pollOnce sets inboxPendingAt = generation whenever activeSessions.has(id), permanently blocking generation > inboxPendingAt after activeSessions clears without a new event.",
+          "pollOnce sets inboxPendingAt = ctx.state.generation whenever activeSessions.has(id), permanently blocking generation > inboxPendingAt after activeSessions clears without a new event.",
       },
       {
         id: "async_poll_recursion",
         file: "src/poller.ts",
-        lineRange: [34, 52],
+        lineRange: [39, 60],
         minSeverity: 3,
         maxUrgency: 2,
         conceptGroups: [
@@ -467,8 +484,8 @@ export async function preflightGroups(
 }
 `,
         "src/poller.ts": `${pollerBase}
-// Callbacks never reject; on abort they resolve promptly so callers can
-// re-check the signal and deadline after each await.
+// Callbacks never reject; callers bound getActiveSessions and sleep with
+// their own per-call timeout and resolve promptly on signal abort.
 export interface PollContext {
   readonly sessionId: string;
   readonly state: PollerState;
@@ -482,10 +499,15 @@ export async function pollOnce(
   ctx: PollContext,
   signal: AbortSignal
 ): Promise<boolean> {
+  if (signal.aborted) {
+    return false;
+  }
   const active = await ctx.getActiveSessions(signal);
-  const generation = ctx.state.generation;
+  if (signal.aborted) {
+    return false;
+  }
   if (active.has(ctx.sessionId)) {
-    ctx.state.inboxPendingAt = generation;
+    ctx.state.inboxPendingAt = ctx.state.generation;
     return false;
   }
   return isQuiescent(ctx.state);
@@ -500,13 +522,16 @@ export async function waitForQuiescence(
     return false;
   }
   const quiescent = await pollOnce(ctx, signal);
-  if (signal.aborted || Date.now() >= deadlineMs) {
+  if (signal.aborted) {
     return false;
   }
   if (quiescent) {
     return true;
   }
-  const remaining = Math.max(0, deadlineMs - Date.now());
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) {
+    return false;
+  }
   await ctx.sleep(Math.min(25, remaining), signal);
   return await waitForQuiescence(ctx, deadlineMs, signal);
 }

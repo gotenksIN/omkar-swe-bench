@@ -625,6 +625,7 @@ export const revTsDerivedArtifactDriftAndDualPipeline: EvalTask = reviewerTask({
           { file: "src/resolve-v2.ts", lineRange: [3, 10] },
         ],
         minSeverity: 2,
+        allowBundledMatch: true,
         conceptGroups: [
           ["v2", "resolvev2", "resolve-v2", "dark"],
           ["contrast", "legib", "readab", "visib", "4.5", "2.8"],
@@ -639,6 +640,7 @@ export const revTsDerivedArtifactDriftAndDualPipeline: EvalTask = reviewerTask({
         locations: [{ file: "palette/source.json", lineRange: [25, 25] }],
         minSeverity: 3,
         maxUrgency: 2,
+        allowBundledMatch: true,
         conceptGroups: [
           [
             "unused",
