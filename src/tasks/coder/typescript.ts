@@ -678,9 +678,16 @@ await assert.rejects(
   () =>
     preflightAll(
       ["start-fail", "slow-sibling"],
-      async (provider, _signal) => {
+      async (provider, signal) => {
         if (provider === "start-fail") {
           throw new Error("daemon spawn failed");
+        }
+        if (signal.aborted) {
+          startupSiblingAborted = true;
+        } else {
+          signal.addEventListener("abort", () => {
+            startupSiblingAborted = true;
+          });
         }
         return {
           id: provider,

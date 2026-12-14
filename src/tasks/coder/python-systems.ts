@@ -533,6 +533,8 @@ async def exercise():
             assert mode == "external"
         except TimeoutError:
             assert mode == "timeout"
+        except LookupError:
+            assert mode == "failure"
         except ExceptionGroup as exc:
             assert mode == "failure" and any(isinstance(err, LookupError) for err in exc.exceptions)
         else:
