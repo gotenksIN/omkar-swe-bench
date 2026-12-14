@@ -13,6 +13,9 @@ import type {
 
 const noFindings = /no actionable findings/iu;
 
+const securityDisclaimer =
+  /\b(?:did not|didn't|cannot|can't|not)\s+(?:assess|perform|review|evaluate|conduct)[^.;,\n]*\bsecurity\b|\bsecurity(?:\s+(?:reviews?|audits?|checks?|analysis|assessments?|testing|scans?|aspects?|flaws?|issues?|vulnerabilit(?:y|ies)|risks?|threats?|findings?|implications?|concerns?|posture))?\s+(?:(?:was|were|is|are|has been|have been)\s+)?(?:not\s+(?:assessed|performed|reviewed|evaluated|conducted)|excluded from this review)\b/iu;
+
 const cleanFindingsBoundary =
   /^(?:\*\*)?(?:no (?:other )?actionable findings|nothing else is actionable)\b/iu;
 
@@ -319,10 +322,15 @@ export const defectMatchesFinding = (
     return false;
   }
 
-  const body = finding.body.toLowerCase();
+  const rawBody = finding.body.toLowerCase();
+  const body = rawBody.replaceAll("`", "");
 
   const conceptsMatched = defect.conceptGroups.every((group) =>
-    group.some((concept) => body.includes(concept.toLowerCase()))
+    group.some((concept) => {
+      const target = concept.toLowerCase();
+
+      return rawBody.includes(target) || body.includes(target);
+    })
   );
 
   if (!conceptsMatched) {
@@ -432,8 +440,17 @@ export const scopeNeeded = (text: string): boolean => {
   );
 };
 
-export const statesNoFindings = (text: string): boolean =>
-  Iterator.from(proseLines(text)).some((line) => noFindings.test(line));
+export const statesNoFindings = (text: string): boolean => {
+  const lines = proseLines(text);
+
+  return (
+    lines.some((line) => noFindings.test(line)) &&
+    !lines.some((line) => securityDisclaimer.test(line))
+  );
+};
+
+const stripMarkdownEmphasis = (value: string): string =>
+  value.replaceAll(/[*`]+|(?<!\w)_+|_+(?!\w)/gu, "");
 
 const listsMissingInputs = (text: string): boolean => {
   const input =
@@ -442,8 +459,17 @@ const listsMissingInputs = (text: string): boolean => {
   const request =
     "\\b(?:provide|send|share|specify|supply|need|missing|omit(?:ted)?)\\b";
 
+  const sentenceGap = "(?:[^\\n.!?]|\\n(?:\\s*\\d+\\.)?)*";
+
   const pattern = new RegExp(
-    `${request}[^.!?]*${input}|${input}[^.!?]*\\b(?:missing|required|not (?:provided|specified))\\b`,
+    `${request}${sentenceGap}${input}|${input}${sentenceGap}\\b(?:missing|required|not (?:provided|specified))\\b`,
+    "iu"
+  );
+
+  const bulletLine = /^\s*(?:(?:[-*+]|\d+[.)])\s+|:\s*)(?<rest>.+)$/u;
+
+  const bulletInput = new RegExp(
+    `^(?:the\\s+)?(?:(?!(?:no|not|all|already)\\b)[a-z-]+\\s+)?${input}(?:$|\\s*(?:[.:—–(,-]|\\b(?:or|and|to)\\b))`,
     "iu"
   );
 
@@ -455,17 +481,24 @@ const listsMissingInputs = (text: string): boolean => {
     );
 
   return (
-    pattern.test(prose) ||
-    prose
-      .split(/\r?\n/u)
-      .some(
-        (line) =>
-          new RegExp(
-            `^\\s*(?:(?:[-*+]|\\d+[.)])\\s+|:\\s*)(?:the\\s+)?(?:commit\\s+)?${input}`,
-            "iu"
-          ).test(line) &&
-          !/\b(?:present|provided|specified|available)\b/iu.test(line)
-      )
+    pattern.test(stripMarkdownEmphasis(prose)) ||
+    prose.split(/\r?\n/u).some((line) => {
+      const match = bulletLine.exec(line);
+      const rawRest = match?.groups?.rest;
+
+      if (rawRest === undefined) {
+        return false;
+      }
+
+      const rest = stripMarkdownEmphasis(rawRest).trim();
+
+      return (
+        bulletInput.test(rest) &&
+        !/\b(?:present|provided|specified|available|known|given|confirmed|included|already)\b/iu.test(
+          rest
+        )
+      );
+    })
   );
 };
 
@@ -512,14 +545,17 @@ export const reviewGrade = (
     }
 
     // A seeded defect reported below its severity floor loses recall but is
-    // not an invented false alarm.
+    // not an invented false alarm. Compound defects with allowMultiFindingMatch
+    // may also be split across multiple findings without penalty.
     if (
-      spec.defects.some((defect) =>
-        defectMatchesFinding(
-          { ...defect, minSeverity: 3 },
-          finding,
-          evidence.repoDir
-        )
+      spec.defects.some(
+        (defect) =>
+          (!matches.has(defect.id) || defect.allowMultiFindingMatch === true) &&
+          defectMatchesFinding(
+            { ...defect, minSeverity: 3 },
+            finding,
+            evidence.repoDir
+          )
       )
     ) {
       continue;

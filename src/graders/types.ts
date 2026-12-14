@@ -21,6 +21,7 @@ export interface Defect {
   readonly minSeverity: FindingSeverity;
   readonly maxUrgency?: FindingSeverity;
   readonly allowBundledMatch?: boolean;
+  readonly allowMultiFindingMatch?: boolean;
   readonly conceptGroups: readonly (readonly string[])[];
   readonly description: string;
 }

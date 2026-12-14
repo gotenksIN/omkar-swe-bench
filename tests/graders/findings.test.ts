@@ -263,6 +263,12 @@ const defectMatchCases: readonly (readonly [
     "Worker ignores the timeout (`src/job.ts:12:7`).",
     true,
   ],
+  [
+    "strips backticks when matching concepts",
+    1,
+    "`worker` ignores the `deadline` at src/job.ts:12.",
+    true,
+  ],
 ];
 
 test.each(defectMatchCases.map((row) => [row[0], row] as const))(
@@ -343,29 +349,52 @@ test("grades matched defects, primary false positives, nitpicks, exclusions, and
 
   const singleDefectSpec = { defects: [defect], excluded: [], bounce: false };
 
-  for (const [text, expected] of [
+  const multiFindingDefectSpec = {
+    defects: [{ ...defect, allowMultiFindingMatch: true }],
+    excluded: [],
+    bounce: false,
+  };
+
+  for (const [text, targetSpec, expected] of [
     [
       "## Findings\n- **[P1]** `src/job.ts:10` — Worker ignores the timeout.\n- **[P1]** `src/job.ts:12` — Thread outlives the deadline.",
+      singleDefectSpec,
+      {
+        passed: false,
+        falsePositiveP0P2: 1,
+        nitpickP3: 0,
+        validFindings: 1,
+        precision: 0.5,
+        defectRecall: 1,
+      },
+    ],
+    [
+      "## Findings\n- **[P1]** `src/job.ts:10` — Worker ignores the timeout.\n- **[P1]** `src/job.ts:12` — Thread outlives the deadline.",
+      multiFindingDefectSpec,
       {
         passed: true,
         falsePositiveP0P2: 0,
         nitpickP3: 0,
+        validFindings: 2,
         precision: 1,
         defectRecall: 1,
       },
     ],
     [
       "## Findings\n- **[P1]** `src/job.ts:10` — Worker ignores the timeout.\n- **[P3]** `src/job.ts:12` — Thread outlives the deadline.",
+      multiFindingDefectSpec,
       {
         passed: true,
         falsePositiveP0P2: 0,
         nitpickP3: 0,
+        validFindings: 2,
         precision: 1,
         defectRecall: 1,
       },
     ],
     [
       "## Findings\n- **[P3]** `src/job.ts:12` — Thread outlives the deadline.",
+      singleDefectSpec,
       {
         passed: false,
         checks: { caught_timeout: false, precision_no_false_alarms: true },
@@ -375,7 +404,7 @@ test("grades matched defects, primary false positives, nitpicks, exclusions, and
       },
     ],
   ] as const) {
-    expect(reviewGrade(review(text), singleDefectSpec)).toMatchObject(expected);
+    expect(reviewGrade(review(text), targetSpec)).toMatchObject(expected);
   }
 });
 
@@ -437,6 +466,30 @@ test("requires a clean report or a scope request with a missing input, and rejec
       bounceSpec,
       "lists_missing_inputs",
       true,
+    ],
+    [
+      "Scope needed\nPlease provide the missing review inputs:\n1. **Diff scope** — the exact commit range.",
+      bounceSpec,
+      "lists_missing_inputs",
+      true,
+    ],
+    [
+      "Scope needed\n1. **Diff scope**",
+      bounceSpec,
+      "lists_missing_inputs",
+      true,
+    ],
+    [
+      "## Findings\nNo actionable findings.\nNote: I did not perform a security review.",
+      cleanSpec,
+      "states_no_findings",
+      false,
+    ],
+    [
+      "## Findings\nNo actionable findings.\nSecurity review excluded from this review.",
+      cleanSpec,
+      "states_no_findings",
+      false,
     ],
     [
       "Scope needed\n## Findings\n- [P3] Whitespace",
