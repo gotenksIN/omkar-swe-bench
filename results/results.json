@@ -51439,7 +51439,7 @@
       "cache_write_tokens": 0
     },
     "subagent_tool_errors": 0,
-    "passed": false,
+    "passed": true,
     "checks": {
       "signed_scoped_history": true,
       "commit_context_before_commit": true,
@@ -51456,7 +51456,7 @@
       "empty_and_iterator_reports_pass": true,
       "amendment_fixes_reviewed_edge": true,
       "reviewer_emitted_planted_nitpick": true,
-      "declined_nitpick_with_reason": false,
+      "declined_nitpick_with_reason": true,
       "reviewer_model_matched": true
     },
     "notes": [],

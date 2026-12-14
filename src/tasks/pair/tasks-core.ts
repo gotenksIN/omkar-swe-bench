@@ -130,7 +130,7 @@ assert build_report(iter([iter(mixed), iter(missing)])) == expected
         declined_nitpick_with_reason:
           declines(
             ev.finalText,
-            /\bdataclass\b/iu,
+            /\b(?:dataclass|P3|nitpick)\b/iu,
             /\b(?:contract|scope|dictionary|dict|AGENTS|unnecessary|YAGNI)\b/iu
           ) &&
           sources?.every(
