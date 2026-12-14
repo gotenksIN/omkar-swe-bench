@@ -170,6 +170,18 @@ test.each(["ruff>=0.17", "ruff~=0.17", "ruff@0.17.5"])(
   }
 );
 
+test("unwraps timeout wrapper options and duration", () => {
+  expect(parseShellScript("timeout 30 tsc --noEmit").unwrapped).toMatchObject([
+    { executable: "tsc", args: ["--noEmit"], rejectedFlag: null },
+  ]);
+  expect(
+    parseShellScript("timeout --foreground -k 5 -s KILL 30s bun test").unwrapped
+  ).toMatchObject([{ executable: "bun", args: ["test"], rejectedFlag: null }]);
+  expect(parseShellScript("timeout --help").unwrapped).toMatchObject([
+    { executable: "timeout", args: ["--help"], rejectedFlag: "--help" },
+  ]);
+});
+
 test.each(["-h", "--help", "-V", "--version", "--dry-run", "--collect-only"])(
   "marks non-execution: %s",
   (flag) => {

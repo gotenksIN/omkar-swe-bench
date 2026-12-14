@@ -179,11 +179,143 @@ const hasBackgroundedCommand = (
   return false;
 };
 
+const isPureAndChain = (
+  commands: ShellRunTrace["parsed"]["commands"],
+  statement: readonly number[]
+): boolean =>
+  statement.slice(0, -1).every((idx) => commands[idx]?.operatorAfter === "&&");
+
+const BUN_VALUE_FLAGS = new Set(["--cwd", "-c", "--config", "--env-file"]);
+const RUFF_VALUE_FLAGS = new Set(["--config", "--cache-dir"]);
+
+const stripLeadingFlags = (
+  args: readonly string[],
+  valueFlags: ReadonlySet<string>
+): readonly string[] => {
+  let idx = 0;
+
+  while (idx < args.length) {
+    const arg = args[idx] ?? "";
+
+    if (!arg.startsWith("-") || arg === "--") {
+      break;
+    }
+
+    idx += valueFlags.has(arg) ? 2 : 1;
+  }
+
+  return args.slice(idx);
+};
+
+const stageKind = (
+  cmd: ShellRunTrace["parsed"]["commands"][number]
+): "always" | "bun-test" | "pytest" | "ruff-check" | null => {
+  if (cmd.words[0]?.text === "!") {
+    return null;
+  }
+
+  const unwrapped = unwrapSimpleCommand(cmd);
+
+  if (unwrapped === null || unwrapped.rejectedFlag !== null) {
+    return null;
+  }
+
+  const { executable, args } = unwrapped;
+
+  if (executable === "true" || executable === ":") {
+    return "always";
+  }
+
+  if (executable === "bun") {
+    const base = stripLeadingFlags(args, BUN_VALUE_FLAGS);
+
+    const sub =
+      base[0] === "run"
+        ? stripLeadingFlags(base.slice(1), BUN_VALUE_FLAGS)[0]
+        : base[0];
+
+    return sub === "test" ? "bun-test" : null;
+  }
+
+  if (executable === "pytest") {
+    return "pytest";
+  }
+
+  if (executable === "ruff") {
+    return stripLeadingFlags(args, RUFF_VALUE_FLAGS)[0] === "check"
+      ? "ruff-check"
+      : null;
+  }
+
+  return null;
+};
+
+const stageProvenSucceeded = (
+  commands: ShellRunTrace["parsed"]["commands"],
+  cmdIndex: number,
+  output: string
+): boolean => {
+  const cmd = commands[cmdIndex];
+
+  if (cmd === undefined) {
+    return false;
+  }
+
+  const kind = stageKind(cmd);
+
+  if (kind === null) {
+    return false;
+  }
+
+  if (kind === "always") {
+    return true;
+  }
+
+  // Output-based proof requires a unique invocation of this tool in the run so
+  // an earlier passing invocation cannot spoof a later timed-out/failed one.
+  const matchingCount = commands.filter(
+    (entry) => stageKind(entry) === kind
+  ).length;
+
+  if (matchingCount !== 1) {
+    return false;
+  }
+
+  if (kind === "bun-test") {
+    return (
+      /\b[1-9]\d*\s+pass\b/u.test(output) &&
+      !/\b[1-9]\d*\s+(?:fail|error)s?\b/iu.test(output)
+    );
+  }
+
+  if (kind === "pytest") {
+    return (
+      /\b[1-9]\d*\s+passed\b/u.test(output) &&
+      !/\b[1-9]\d*\s+(?:failed|errors?)\b/iu.test(output)
+    );
+  }
+
+  return /\bAll checks passed!/u.test(output);
+};
+
+const finalAndStageFailureApplies = (
+  commands: ShellRunTrace["parsed"]["commands"],
+  statement: readonly number[],
+  targetIndex: number | undefined,
+  output: string
+): boolean =>
+  statement.length > 1 &&
+  statement.at(-1) === targetIndex &&
+  statement
+    .slice(0, -1)
+    .every((idx) => stageProvenSucceeded(commands, idx, output));
+
 const siblingExitApplies = (
   commands: ShellRunTrace["parsed"]["commands"],
   siblingIndices: readonly number[],
   position: number,
-  exitCode: number
+  exitCode: number,
+  output: string
 ): boolean => {
   if (hasPrecedingTerminator(commands, siblingIndices, position, exitCode)) {
     return false;
@@ -226,11 +358,16 @@ const siblingExitApplies = (
     }
 
     // A pure `&&` chain exiting 0 proves every command in the chain ran and succeeded.
-    const pureAnd = statement
-      .slice(0, -1)
-      .every((idx) => commands[idx]?.operatorAfter === "&&");
+    // If it exits non-zero and every stage before the final command is proven to have
+    // succeeded, the non-zero exit belongs to that final command.
+    if (!isPureAndChain(commands, statement)) {
+      return false;
+    }
 
-    return pureAnd && exitCode === 0;
+    return (
+      exitCode === 0 ||
+      finalAndStageFailureApplies(commands, statement, targetIndex, output)
+    );
   }
 
   // Earlier statement: exitCode === 0 proves execution only when errexit is active on a single simple command.
@@ -318,7 +455,8 @@ export const commandExitApplies = (
       context.commands,
       context.siblings,
       context.position,
-      context.exitCode
+      context.exitCode,
+      run.output
     )
   );
 };
@@ -370,6 +508,40 @@ export const commandCanProduceOutput = (
   return !isShortCircuitedByPrevious(commands, siblings, position);
 };
 
+const priorChainStagesSucceeded = (
+  commands: ShellRunTrace["parsed"]["commands"],
+  statement: readonly number[],
+  targetPos: number,
+  exitAppliesToFinalStatement: boolean,
+  exitCode: number,
+  output: string
+): boolean => {
+  const preceding = statement.slice(0, targetPos);
+
+  if (!preceding.every((idx) => commands[idx]?.operatorAfter === "&&")) {
+    return false;
+  }
+
+  if (
+    exitAppliesToFinalStatement &&
+    exitCode === 0 &&
+    isPureAndChain(commands, statement)
+  ) {
+    return true;
+  }
+
+  return preceding.every((idx) => stageProvenSucceeded(commands, idx, output));
+};
+
+const exitAppliesToCommandScope = (
+  run: ShellRunTrace,
+  cmd: ShellRunTrace["parsed"]["commands"][number] | undefined
+): boolean =>
+  cmd !== undefined &&
+  (cmd.depth === 0 ||
+    (cmd.shellCOrigin !== undefined &&
+      commandExitApplies(run, cmd.shellCOrigin)));
+
 export const commandIsUnconditional = (
   run: ShellRunTrace,
   commandIndex: number
@@ -403,7 +575,28 @@ export const commandIsUnconditional = (
 
   const statement = statements[statementIndex];
 
-  if (statementIndex === -1 || statement?.[0] !== targetIndex) {
+  if (statementIndex === -1 || statement === undefined) {
+    return false;
+  }
+
+  const targetPos = statement.indexOf(targetIndex);
+
+  if (targetPos === -1) {
+    return false;
+  }
+
+  if (
+    targetPos > 0 &&
+    !priorChainStagesSucceeded(
+      commands,
+      statement,
+      targetPos,
+      exitAppliesToCommandScope(run, commands[targetIndex]) &&
+        statementIndex === statements.length - 1,
+      exitCode,
+      run.output
+    )
+  ) {
     return false;
   }
 

@@ -106,6 +106,15 @@ const UV_RUN_FLAGS = new Set([
 ]);
 
 const UV_RUN_OPTIONS = new Set(["--with", "--python", "--package"]);
+
+const TIMEOUT_FLAGS = new Set([
+  "--preserve-status",
+  "--foreground",
+  "-v",
+  "--verbose",
+]);
+
+const TIMEOUT_OPTIONS = new Set(["-k", "--kill-after", "-s", "--signal"]);
 const GIT_OPTIONS = new Set(["-c", "-C", "--git-dir", "--work-tree"]);
 
 const ANSI_ESCAPES = new Map([
@@ -207,6 +216,41 @@ const skipEnvOptions = (rawWords: readonly string[], start: number): number => {
   return index;
 };
 
+const skipTimeoutOptions = (
+  rawWords: readonly string[],
+  start: number
+): number => {
+  let index = start;
+
+  while (index < rawWords.length) {
+    const option = rawWords[index] ?? "";
+
+    if (option === "--") {
+      index += 1;
+      break;
+    }
+
+    if (TIMEOUT_FLAGS.has(option)) {
+      index += 1;
+    } else if (TIMEOUT_OPTIONS.has(option)) {
+      index += 2;
+    } else if (
+      option.startsWith("--kill-after=") ||
+      option.startsWith("--signal=") ||
+      /^-[ks].+$/u.test(option)
+    ) {
+      index += 1;
+    } else if (option.startsWith("-")) {
+      return start - 1;
+    } else {
+      break;
+    }
+  }
+
+  // Skip the mandatory duration operand when a command follows it.
+  return index + 1 < rawWords.length ? index + 1 : start - 1;
+};
+
 const skipCommandPrefixes = (
   cmd: SimpleCommand,
   rawWords: readonly string[]
@@ -223,6 +267,14 @@ const skipCommandPrefixes = (
       index += 1;
     } else if (path.posix.basename(word) === "env") {
       index = skipEnvOptions(rawWords, index + 1);
+    } else if (path.posix.basename(word) === "timeout") {
+      const next = skipTimeoutOptions(rawWords, index + 1);
+
+      if (next === index) {
+        break;
+      }
+
+      index = next;
     } else {
       break;
     }

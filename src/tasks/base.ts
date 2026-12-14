@@ -152,10 +152,20 @@ const ruffCheckRun = {
 };
 
 const staticToolFound = (output: string): boolean =>
-  !/\b(?:command not found|Script not found|No such file or directory)\b/iu.test(
+  !/(?:^|[\s:'"`/])(?:tsc(?:\.js)?|typecheck|ruff|bun|npx|bunx|node|timeout|uv|uvx)['"`]?\s*:\s*(?:command )?not found\b/imu.test(
     output
   ) &&
-  !/Error:\s*Cannot find module\b|code:\s*['"]MODULE_NOT_FOUND['"]/u.test(
+  !/(?:command )?not found\s*:\s*['"`]?(?:[^\s'"`]*\/)?(?:tsc(?:\.js)?|typecheck|ruff|bun|npx|bunx|node|timeout|uv|uvx)(?:['"`]|\s|$)/imu.test(
+    output
+  ) &&
+  !/\bScript not found\s+['"]?(?:typecheck|tsc)['"]?/iu.test(output) &&
+  !/(?:^|[\s:'"`/])(?:tsc(?:\.js)?|ruff|bun|npx|bunx|node|timeout|uv|uvx)['"]?\s*:\s*No such file or directory\b/imu.test(
+    output
+  ) &&
+  !/\bNo such file or directory\s*:\s*['"`]?(?:[^\s'"`]*\/)?(?:tsc(?:\.js)?|ruff|bun|npx|bunx|node|timeout|uv|uvx)(?:['"`]|\s|$)/imu.test(
+    output
+  ) &&
+  !/Error:\s*Cannot find module\s+['"][^'"]*(?:typescript|tsc(?:\.js)?)['"]|code:\s*['"]MODULE_NOT_FOUND['"][^\n]*(?:typescript|tsc(?:\.js)?)/iu.test(
     output
   );
 
@@ -191,6 +201,8 @@ const tscPrefixes: readonly (readonly string[])[] = [
   ["tsc"],
   ["bun", "run", "typecheck"],
   ["bun", "typecheck"],
+  ["bun", "run", "tsc"],
+  ["bun", "tsc"],
   ["bunx", "tsc"],
   ["bun", "x", "tsc"],
   ["npx", "tsc"],
