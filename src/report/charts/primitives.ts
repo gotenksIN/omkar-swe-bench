@@ -327,9 +327,9 @@ export const providerLegend = (
 };
 
 export const logTicks = (minVal: number, maxVal: number): readonly number[] => {
-  const ticks = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50].filter(
-    (tick) => tick >= minVal * 0.99 && tick <= maxVal * 1.01
-  );
+  const ticks = [
+    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50,
+  ].filter((tick) => tick >= minVal * 0.99 && tick <= maxVal * 1.01);
 
   return ticks.length >= 2
     ? ticks

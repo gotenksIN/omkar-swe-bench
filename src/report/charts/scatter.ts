@@ -448,19 +448,21 @@ const renderDirectLabeledPoints = (
   return out;
 };
 
+const LOG_X_FLOOR = 0.001;
+
 export const renderParetoScatter = (options: ParetoChartOptions): string => {
   const frame = createScatterFrame();
   const { width, plotH, left, right, top, bottom, height, plotW } = frame;
 
   const xs = options.items.map((item) =>
-    Math.max(item.x, options.logX ? 0.05 : 0)
+    Math.max(item.x, options.logX ? LOG_X_FLOOR : 0)
   );
 
   const minXRaw = Math.min(...xs);
   const maxXRaw = Math.max(...xs);
 
   const minX = options.logX
-    ? Math.max(0.05, minXRaw * 0.72)
+    ? Math.max(LOG_X_FLOOR, minXRaw * 0.72)
     : Math.max(0, minXRaw * 0.85);
 
   const maxX = options.logX
@@ -504,7 +506,7 @@ export const renderParetoScatter = (options: ParetoChartOptions): string => {
 
   const placed: readonly SeparatedPoint[] = separatePoints(
     options.items.map((item) => ({
-      x: scaleX(Math.max(item.x, options.logX ? 0.05 : 0)),
+      x: scaleX(Math.max(item.x, options.logX ? LOG_X_FLOOR : 0)),
       y: scaleY(item.y),
     })),
     {
