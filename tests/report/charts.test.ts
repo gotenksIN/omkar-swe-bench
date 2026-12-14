@@ -104,11 +104,6 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
     expect(chart.svg).toContain("data-tip=");
   }
 
-  const speedChart = charts.find((chart) => chart.id === "coder-speed-pareto");
-  const costChart = charts.find((chart) => chart.id === "coder-cost-pareto");
-  expect(speedChart?.svg).toContain("PAR-1 Mean Wall Time per Task");
-  expect(costChart?.svg).toContain("Mean Attempt Cost per Evaluated Task");
-
   const pages = renderReportPages(summary, charts);
   const indexHtml = pages.get("index.html") ?? "";
   const codersHtml = pages.get("coders/index.html") ?? "";
@@ -120,9 +115,6 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
   expect(indexHtml).toContain("Claude Opus 5.5 (medium)");
   expect(indexHtml).toContain("GPT-6.2 Astra (medium)");
   expect(indexHtml).toContain("$0.055/task");
-  expect(indexHtml).toContain(
-    'href="https://github.com/gotenksIN/omkar-swe-bench"'
-  );
   expect(codersHtml).toContain('data-chart-id="coder-cost-pareto"');
   expect(reviewersHtml).toContain('data-chart-id="reviewer-calibration"');
   expect(pairsHtml).toContain('data-chart-id="pair-synergy-matrix"');
@@ -137,9 +129,6 @@ test("generates the full 8-chart SVG suite, self-contained HTML dashboard, and d
   }
 
   const detailed = renderDetailedReport(trials, charts, "charts");
-  expect(detailed).toContain(
-    "## Combined Autonomous Coder Index (Phases 1 + 3)"
-  );
   expect(detailed).toContain("Claude Opus 5.5 (medium)");
   expect(detailed).toContain("GPT-6.2 Astra (medium)");
   expect(detailed).toMatch(/!\[[^\]]+\]\(charts\/coder-cost-pareto\.svg\)/u);

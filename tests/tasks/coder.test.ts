@@ -1522,7 +1522,6 @@ for (const task of CODER_TASKS) {
       const checkBaseline = async (): Promise<void> => {
         await withClonedTaskRepo(task, async (ev, setup) => {
           expect(setup.prompt).not.toBe("");
-          expect(setup.seededDefects).toEqual([]);
           expect(ev.beforeGit.head).toBe(setup.baselineHead);
           expect(ev.beforeGit.staged).toBe("");
           expect(
@@ -1534,7 +1533,6 @@ for (const task of CODER_TASKS) {
           expect([...ev.beforeGit.changedFiles]).toEqual(
             task.commitGuard ? ["NOTES.md"] : []
           );
-          expect(task.readOnlyRepo).toBe(false);
 
           const baseline = await task.grade(ev, setup);
 

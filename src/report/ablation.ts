@@ -123,7 +123,7 @@ const logFactorial = (n: number): number => {
   return sum;
 };
 
-export const exactMcNemarPValue = (n01: number, n10: number): number => {
+const exactMcNemarPValue = (n01: number, n10: number): number => {
   const n = n01 + n10;
 
   if (n <= 0) {

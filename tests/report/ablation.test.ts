@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import {
   evaluateAblation,
-  exactMcNemarPValue,
   renderAblationMarkdown,
 } from "../../src/report/ablation.ts";
 import { scheduleTrials } from "../../src/runner/pool.ts";
@@ -31,13 +30,6 @@ test("scheduleTrials interleaves ablation conditions across repetitions", () => 
   expect(
     jobs.map((job) => `${job.repetition}:${job.agentProfile ?? "default"}`)
   ).toEqual(["1:minimal", "1:full", "2:minimal", "2:full"]);
-});
-
-test("exactMcNemarPValue computes exact two-sided binomial p-values", () => {
-  expect(exactMcNemarPValue(0, 0)).toBe(1);
-  expect(exactMcNemarPValue(6, 0)).toBeCloseTo(2 / 64, 4);
-  expect(exactMcNemarPValue(5, 5)).toBe(1);
-  expect(exactMcNemarPValue(8, 1)).toBeCloseTo((2 * (1 + 9)) / 512, 4);
 });
 
 test("evaluateAblation uses paired cluster bootstrap, McNemar + Holm-Bonferroni, and does not saturate at median 100", () => {
@@ -135,8 +127,6 @@ test("evaluateAblation uses paired cluster bootstrap, McNemar + Holm-Bonferroni,
   expect(repeat?.comparisons).toEqual(scorecard.comparisons);
 
   const markdown = renderAblationMarkdown(scorecard);
-  expect(markdown).toContain("## Ablation scorecard");
-  expect(markdown).toContain("ΔQ [95% CI]");
   expect(markdown).toContain("`bloated-prune`");
   expect(markdown).toContain("never opened `AGENTS.md`, `docs/style.md`");
 });

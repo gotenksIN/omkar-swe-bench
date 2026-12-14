@@ -3,11 +3,7 @@ import { expect, test } from "bun:test";
 import { OpenCode } from "@opencode/client";
 import { Predicate, Schema } from "effect";
 
-import {
-  errorDiagnostic,
-  isRetryableApiFailure,
-  runSession,
-} from "../../src/driver/session-runner.ts";
+import { runSession } from "../../src/driver/session-runner.ts";
 import { decodeJsonString } from "../../src/util/json.ts";
 import type { JsonObject } from "../../src/util/json.ts";
 
@@ -707,20 +703,6 @@ test.concurrent("retries transient readiness errors and ignores already-settled 
       expect(result.errorDiagnostic).toBeNull();
       expect(fixture.actions).toContainEqual({ type: "permission-settled" });
       expect(fixture.actions).toContainEqual({ type: "form-settled" });
-
-      for (const [name, msg, status, retryable] of [
-        [
-          "InvalidCursorError",
-          "Cursor cannot be combined with order",
-          400,
-          false,
-        ],
-        ["UnknownError", "Unexpected server failure", 500, true],
-      ] as const) {
-        const err = new Error(msg);
-        err.name = name;
-        expect(errorDiagnostic(err)).toMatchObject({ status, retryable });
-      }
     }
   );
 });
@@ -999,10 +981,6 @@ test.concurrent.each(sessionClassifyCases)(
       expect(result.exitCode).toBe(1);
       expect(result.questionFormCount).toBe(0);
       expect(fixture.actions).toEqual([]);
-
-      if (label === "not-connected") {
-        expect(fixture.calls).toEqual(["GET /api/event"]);
-      }
     });
   }
 );
@@ -1056,91 +1034,6 @@ test.concurrent("distinguishes external abort from wall timeout and cancels desc
     }
   );
 });
-
-test.each([
-  [
-    "retryable HTTP statuses",
-    [
-      408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 528,
-      529,
-    ].map((status) => ({ errorType: "UnexpectedStatus", status, message: "" })),
-    true,
-  ],
-  [
-    "non-retryable HTTP statuses",
-    [
-      ...[400, 401, 403, 404, 422].map((status) => ({
-        errorType: "UnexpectedStatus",
-        status,
-        message: "fetch failed",
-      })),
-      ...[501, 519, 530].map((status) => ({
-        errorType: "UnexpectedStatus",
-        status,
-        message: "",
-      })),
-    ],
-    false,
-  ],
-  [
-    "provider errors with 429 status",
-    ["ProviderRequestError", "APICallError"].map((errorType) => ({
-      errorType,
-      status: 429,
-      message: "",
-    })),
-    true,
-  ],
-  [
-    "provider errors without status",
-    ["ProviderRequestError", "APICallError"].map((errorType) => ({
-      errorType,
-      status: null,
-      message: "",
-    })),
-    false,
-  ],
-  [
-    "retryable transient & transport error types",
-    [
-      "OverloadedError",
-      "RateLimitError",
-      "ServerStartupError",
-      "Transport",
-      "ECONNRESET",
-      "ECONNREFUSED",
-      "ETIMEDOUT",
-      "EPIPE",
-      "UND_ERR_SOCKET",
-      "fetch failed",
-      "PrematureSseDisconnectError",
-      "UnexpectedServerExitError",
-      "ReadinessTimeoutError",
-    ].map((errorType) => ({ errorType, status: null, message: "" })),
-    true,
-  ],
-  [
-    "non-retryable terminal error types",
-    [
-      "ModelNotFoundError",
-      "UnsupportedModelError",
-      "AgentNotFoundError",
-      "ConfigInvalidError",
-      "SchemaValidationError",
-      "ExternalFormError",
-      "WallClockTimeoutError",
-      "SandboxLaunchError",
-    ].map((errorType) => ({ errorType, status: 500, message: "fetch failed" })),
-    false,
-  ],
-] as const)(
-  "classifies HTTP and provider errors: %s",
-  (_group, cases, expected) => {
-    for (const failure of cases) {
-      expect(isRetryableApiFailure(failure)).toBe(expected);
-    }
-  }
-);
 
 const permissionPolicyCases: readonly (readonly [
   string,

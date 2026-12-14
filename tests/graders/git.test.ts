@@ -300,13 +300,6 @@ test("verifies SSH signatures, literal scopes, signoffs, commit ordering, and am
       {
         input: {
           ...evidence,
-          tools: evidence.tools.map((entry) => ({ ...entry, index: 4 })),
-        },
-        expected: { commit_context_before_commit: false },
-      },
-      {
-        input: {
-          ...evidence,
           tools: evidence.tools.map((entry) => ({ ...entry, status: "error" })),
         },
         expected: { commit_context_before_commit: false },

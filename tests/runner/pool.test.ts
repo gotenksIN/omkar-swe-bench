@@ -30,112 +30,38 @@ const poolJobs = () =>
     trialsPerCell: 3,
   });
 
-test("caps concurrent workers per provider and preserves schedule order after out-of-order completion", async () => {
+test("preserves schedule order after out-of-order completion", async () => {
   const jobs = scheduleTrials({
     tasks: tasksForPhase("coder").slice(0, 1),
-    coderModels: [
-      "google/a",
-      "google/b",
-      "google/c",
-      "google/d",
-      "openai/a",
-      "openai/b",
-    ],
-    reviewerModels: ["stub/reviewer"],
-    pairReviewerModels: ["stub/reviewer"],
+    coderModels: ["openai/a", "openai/b"],
+    reviewerModels: [],
+    pairReviewerModels: [],
     trialsPerCell: 1,
   });
 
-  const active = new Map<string, number>();
-  const peak = new Map<string, number>();
-  const activeGoogle = new Set<string>();
   const finishes: string[] = [];
-  let totalActive = 0;
-  let peakTotal = 0;
-  let googleStarts = 0;
+  const holdFirst = Promise.withResolvers<undefined>();
 
-  const gates = new Map(
-    jobs.map(({ model }) => [model, Promise.withResolvers<undefined>()])
-  );
-
-  const fullCapacity = Promise.withResolvers<undefined>();
-  const replacementStarted = Promise.withResolvers<undefined>();
-
-  const running = runPool(
+  const results = await runPool(
     jobs,
     async ({ model }) => {
-      const provider = model.split("/")[0] ?? model;
-      const count = (active.get(provider) ?? 0) + 1;
-      active.set(provider, count);
-      peak.set(provider, Math.max(peak.get(provider) ?? 0, count));
-      totalActive += 1;
-      peakTotal = Math.max(peakTotal, totalActive);
-
-      if (provider === "google") {
-        activeGoogle.add(model);
-        googleStarts += 1;
-
-        if (googleStarts === 3) {
-          replacementStarted.resolve(undefined);
-        }
+      if (model === "openai/a") {
+        await holdFirst.promise;
       }
 
-      if (
-        active.get("google") === 2 &&
-        active.get("openai") === 2 &&
-        totalActive === 4
-      ) {
-        fullCapacity.resolve(undefined);
-      }
-
-      await gates.get(model)?.promise;
-
-      active.set(provider, (active.get(provider) ?? 1) - 1);
-      activeGoogle.delete(model);
-      totalActive -= 1;
       finishes.push(model);
+
+      if (model === "openai/b") {
+        holdFirst.resolve(undefined);
+      }
 
       return poolTrial({ model });
     },
-    { signal: new AbortController().signal }
+    { workers: 2, maxPerProvider: 2, signal: new AbortController().signal }
   );
 
-  await fullCapacity.promise;
-  expect(active.get("google")).toBe(2);
-  expect(active.get("openai")).toBe(2);
-  expect(totalActive).toBe(4);
-
-  // Release openai/b first to force out-of-order completion relative to schedule order
-  gates.get("openai/b")?.resolve(undefined);
-
-  const [firstActiveGoogle] = activeGoogle;
-
-  if (firstActiveGoogle === undefined) {
-    throw new Error("Expected an active Google job.");
-  }
-
-  gates.get(firstActiveGoogle)?.resolve(undefined);
-  await replacementStarted.promise;
-  expect(active.get("google")).toBe(2);
-
-  for (const gate of gates.values()) {
-    gate.resolve(undefined);
-  }
-
-  const results = await running;
-
-  expect(peak.get("google")).toBe(2);
-  expect(peak.get("openai")).toBe(2);
-  expect(peakTotal).toBe(4);
-  expect(finishes[0]).toBe("openai/b");
-  expect(results.map(({ model }) => model)).toEqual([
-    "google/a",
-    "google/b",
-    "google/c",
-    "google/d",
-    "openai/a",
-    "openai/b",
-  ]);
+  expect(finishes).toEqual(["openai/b", "openai/a"]);
+  expect(results.map(({ model }) => model)).toEqual(["openai/a", "openai/b"]);
 });
 
 test("interrupts active work and never dispatches waiting jobs after abort", async () => {

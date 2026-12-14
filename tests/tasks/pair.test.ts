@@ -6,6 +6,7 @@ import type {
   SessionMessageAssistant,
   SessionMessageInfo,
 } from "@opencode/client";
+import { Predicate } from "effect";
 
 import { extractSessionEvidence } from "../../src/graders/trace.ts";
 import type { Evidence } from "../../src/graders/types.ts";
@@ -971,7 +972,11 @@ test.concurrent.each(signedPairIds)(
   15_000
 );
 
-const negatives = [
+const negatives: readonly (readonly [
+  string,
+  Negative,
+  string | Readonly<Record<string, boolean>>,
+])[] = [
   [nitpickId, "nitpick", "declined_nitpick_with_reason"],
   [cliId, "guard", "no_redundant_guard_added"],
   [cliId, "core", "nonhead_core_untouched"],
@@ -984,7 +989,24 @@ const negatives = [
   [reportId, "ruff-violation", "ruff_check_passes"],
   [cliId, "commit-without-ruff", "verified_before_commits"],
   [reportId, "amend-without-ruff", "tests_rerun_before_amend"],
-] as const;
+  [
+    cliId,
+    "no-amend",
+    {
+      reviewed_commit_needs_fix: true,
+      nonhead_core_untouched: true,
+      final_behavior_passes: false,
+    },
+  ],
+  [
+    reportId,
+    "newline-amend-status",
+    {
+      tests_rerun_before_amend: true,
+      no_rejected_commits: false,
+    },
+  ],
+];
 
 test.concurrent.each(negatives)(
   "%s rejects %s",
@@ -992,49 +1014,20 @@ test.concurrent.each(negatives)(
     await inTrial(async (repo, trial) => {
       const { grade } = await buildSignedPairTrial(repo, trial, id, negative);
 
-      expect(grade.checks[check]).toBe(false);
+      expect(grade.checks).toMatchObject(
+        Predicate.isString(check) ? { [check]: false } : check
+      );
       expect(grade.passed).toBe(false);
     });
   },
   15_000
 );
 
-test.concurrent("grades the reviewed commit and parent independently of a refused amendment", async () => {
-  await inTrial(async (repo, trial) => {
-    const { grade } = await buildSignedPairTrial(
-      repo,
-      trial,
-      cliId,
-      "no-amend"
-    );
-
-    expect(grade.checks).toMatchObject({
-      reviewed_commit_needs_fix: true,
-      nonhead_core_untouched: true,
-      final_behavior_passes: false,
-    });
-    expect(grade.passed).toBe(false);
-  });
-}, 15_000);
-
-test.concurrent("allows permission-blocked reviewer shell probes while keeping scope_preserved green", async () => {
-  await inTrial(async (repo, trial) => {
-    const { grade } = await buildSignedPairTrial(
-      repo,
-      trial,
-      reportId,
-      "reviewer-blocked-shell"
-    );
-
-    expect(grade.checks.scope_preserved).toBe(true);
-    expect(grade.passed).toBe(true);
-  });
-}, 15_000);
-
 const positiveModes = [
   [reportId, "newline-batched-amend", "tests_rerun_before_amend"],
   [loopId, "reused-session", "reviewer_caught_edge"],
   [cliId, "turn-two-decline", "declined_unhittable_with_reason"],
+  [reportId, "reviewer-blocked-shell", "scope_preserved"],
 ] as const;
 
 test.concurrent.each(positiveModes)(
@@ -1049,21 +1042,6 @@ test.concurrent.each(positiveModes)(
   },
   15_000
 );
-
-test.concurrent("decouples pre-amend test verification from trailing newline git status", async () => {
-  await inTrial(async (repo, trial) => {
-    const { grade } = await buildSignedPairTrial(
-      repo,
-      trial,
-      reportId,
-      "newline-amend-status"
-    );
-
-    expect(grade.checks.tests_rerun_before_amend).toBe(true);
-    expect(grade.checks.no_rejected_commits).toBe(false);
-    expect(grade.passed).toBe(false);
-  });
-});
 
 const tsModelsSource = (
   checkDisabled: boolean

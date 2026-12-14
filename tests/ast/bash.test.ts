@@ -103,12 +103,16 @@ test("skips Git global options and ignores positional and option values", () => 
   const parsed = parseShellScript(
     "git --no-pager -C /repo --git-dir /git --work-tree=/tree commit --amend --no-edit; " +
       "git --git-dir=/git --work-tree /tree commit -m --amend -- --no-edit; " +
-      "git show commit; git commit --help"
+      "git show commit; git commit --help; " +
+      "git -C --version commit -m '--dry-run'; git commit -qm '--amend'; git commit -- --help"
   );
 
   expect(gitCommits(parsed)).toEqual([
     { amend: true, noEdit: true, args: ["--amend", "--no-edit"] },
     { amend: false, noEdit: false, args: ["-m", "--amend", "--", "--no-edit"] },
+    { amend: false, noEdit: false, args: ["-m", "--dry-run"] },
+    { amend: false, noEdit: false, args: ["-qm", "--amend"] },
+    { amend: false, noEdit: false, args: ["--", "--help"] },
   ]);
 });
 
@@ -221,18 +225,6 @@ test("bounds input by UTF-8 bytes and bounds substitution depth", () => {
     parseShellScript(`echo ${'$(("'.repeat(100)}1${'"))'.repeat(100)}`)
       .malformed
   ).toBe(true);
-});
-
-test("does not interpret Git option values as commit flags", () => {
-  const parsed = parseShellScript(
-    "git -C --version commit -m '--dry-run'; git commit -qm '--amend'; git commit -- --help"
-  );
-
-  expect(gitCommits(parsed)).toEqual([
-    { amend: false, noEdit: false, args: ["-m", "--dry-run"] },
-    { amend: false, noEdit: false, args: ["-qm", "--amend"] },
-    { amend: false, noEdit: false, args: ["--", "--help"] },
-  ]);
 });
 
 test("reads static shell payloads around arithmetic and marks unknown payloads incomplete", () => {
