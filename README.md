@@ -14,7 +14,8 @@ By default, each trial runs inside an isolated `bwrap` sandbox and grades output
 
 Current harness scoring ranks models by **Banded Quality Score (`Q`, 0–100)**, **Code Reviewer `Q_rev`**, **Task-Proportional `ACI`** (combining solo `Q` and pair `CoderCollabQ`), and **Resolved** (`Pass@1`), while reporting replicate reliability as `Pass@k` and `Pass^k`.
 Mean attempt cost and `PAR-1` timeout-penalized wall time stay on separate Pareto axes.
-The current [`results/results.json`](results/results.json) dataset records **392 trials** (`neutral` profile, `--sandbox require`, **$64.24** API spend).
+The current [`results/results.json`](results/results.json) dataset records **408 trials** (`neutral` profile, `--sandbox require`, **$57.67** API spend).
+In this dataset, `deepseek/deepseek-flash#high` maps to `DeepSeek-V4.1-Flash-1214` (released 2026-12-14).
 
 Browse the interactive multi-page report, Pareto charts, and per-trial diagnostics at [gotenksin.github.io/omkar-swe-bench](https://gotenksin.github.io/omkar-swe-bench/).
 Build the site locally from [`results/results.json`](results/results.json) with `node src/report/build-pages.ts --in results --out _site`, or render a standalone report bundle with `bun ./src/cli.ts report --input results/results.json --out-dir _site`.

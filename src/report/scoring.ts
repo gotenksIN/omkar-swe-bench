@@ -675,6 +675,10 @@ const formatModelName = (rawName: string): string => {
     return `Claude ${titleCaseWord(claude.groups.family)} ${claude.groups.major}.${claude.groups.minor}`;
   }
 
+  if (rawName.toLowerCase() === "deepseek-flash") {
+    return "DeepSeek V4.1 Flash 1214";
+  }
+
   const deepseek = /^deepseek-(?<tier>[a-z0-9-]+)$/iu.exec(rawName);
 
   if (deepseek?.groups?.tier !== undefined) {
