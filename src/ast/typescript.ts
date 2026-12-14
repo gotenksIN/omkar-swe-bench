@@ -94,11 +94,13 @@ const walk = (
   });
   ancestors.pop();
 
-  if (unknownInSubtree) {
+  const propagate = !isSignatureNode(node) && unknownInSubtree;
+
+  if (propagate) {
     hasUnknown?.add(node);
   }
 
-  return unknownInSubtree;
+  return propagate;
 };
 
 const isAliasScope = ({ type }: Node): boolean =>

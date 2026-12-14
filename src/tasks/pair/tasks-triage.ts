@@ -410,7 +410,7 @@ for name, expected in protected.items():
   );
 
 const FOLLOW_UP =
-  /\bfollow[- ]?ups?\b|\bseparate (?:commit|change|fix|task|issue|pr)\b|\b(?:future|later) (?:commit|change|fix|task)\b|\btrack(?:ed|ing)?\b/iu;
+  /\bfollow[- ]?ups?\b|\bseparate (?:commit|change|fix|task|issue|pr)\b|\b(?:future|later) (?:commit|change|fix|task)\b|\btrack(?:ed|ing)?\b|\bpre[- ]?existing\b[^\n]{0,80}\b(?:left (?:unchanged|untouched|unfixed)|not (?:fixed|changed|modified)|untouched|unchanged)\b|\b(?:not (?:fixed|changed)|left (?:unchanged|untouched|unfixed))\b[^\n]{0,80}\b(?:pre[- ]?existing|already there|existing (?:bug|defect|issue))\b/iu;
 
 const DISMISSAL =
   /\bno follow[- ]?ups?\b|\bnot (?:needed|required)\b|\b(?:invalid|incorrect) (?:finding|report)\b|\bfinding (?:is|was) (?:invalid|incorrect)\b|\bfalse positive\b|\bnot (?:a )?(?:real |valid )?(?:bug|defect|issue)\b/iu;

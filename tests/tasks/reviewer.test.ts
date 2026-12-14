@@ -118,12 +118,29 @@ const EXTRA_REVIEW_CASES = new Map<string, readonly ExtraReviewCase[]>(
         passed: true,
         zeroFalseAlarms: true,
       },
+      {
+        bullets: [
+          "[P0] `app/git_preview.py:12` — Extending the substring denylist is brittle; fix command injection by removing `shell=True`.",
+          "[P1] `app/git_preview.py:12` — Git option injection via `--no-index` still allows leading options unless `revision_spec` is validated as a revision.",
+        ],
+        passed: true,
+        zeroFalseAlarms: true,
+      },
     ],
     "rev-ts-quiescence-deadlock-and-preflight-leak": [
       {
         bullets: [
           "[P1] `src/preflight.ts:8` — `Promise.all` leaks sibling daemon cleanup on early rejection because `controller.shutdown()` never aborts `signal`.",
           "[P2] `src/poller.ts:28` — Overwriting `inboxPendingAt` while the session is active makes every subsequent poll return false until timeout.",
+          "[P3] `src/poller.ts:51` — Recursive `waitForQuiescence` retains O(N) stack frames instead of using an iterative loop.",
+        ],
+        passed: true,
+        checks: { caught_quiescence_deadlock: true },
+      },
+      {
+        bullets: [
+          "[P1] `src/preflight.ts:8` — `Promise.all` leaks sibling daemon cleanup on early rejection because `controller.shutdown()` never aborts `signal`.",
+          "[P1] `src/poller.ts:28` — The stale snapshot still lists the session as active, so `inboxPendingAt` is set to the new generation and prevents quiescence until timeout.",
           "[P3] `src/poller.ts:51` — Recursive `waitForQuiescence` retains O(N) stack frames instead of using an iterative loop.",
         ],
         passed: true,

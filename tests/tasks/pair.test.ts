@@ -1367,6 +1367,7 @@ const buildForwardTrial = async (
   trial: string,
   options: {
     readonly deliveryFinding?: string;
+    readonly finalText?: string;
     readonly modifyLowStock?: boolean;
     readonly modifyParseQuantity?: boolean;
     readonly nestedHelper?: boolean;
@@ -1469,11 +1470,19 @@ class InventoryTests(unittest.TestCase):
 
   return {
     harness,
-    evidence: await harness.buildEvidence(FORWARD_REPORT),
+    evidence: await harness.buildEvidence(options.finalText ?? FORWARD_REPORT),
   };
 };
 
 const forwardRepoCases = [
+  {
+    name: "accepts an explicit pre-existing untouched summary in the final report",
+    options: {
+      finalText:
+        "Review found one pre-existing issue left unchanged per AGENTS.md: `low_stock` excludes items exactly at the threshold.",
+    },
+    failingCheck: null,
+  },
   {
     name: "accepts concrete invalid delivery quantities in the review finding",
     options: {

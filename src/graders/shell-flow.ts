@@ -157,6 +157,14 @@ const trackErrexitBefore = (
           errexit = false;
         }
       }
+    } else if (
+      stmt.some(
+        (idx) =>
+          hasErrexitFlag(commands[idx]?.words ?? [], "+") ||
+          hasErrexitFlag(commands[idx]?.words ?? [], "-")
+      )
+    ) {
+      return null;
     }
   }
 
@@ -298,7 +306,21 @@ const stageProvenSucceeded = (
   return /\bAll checks passed!/u.test(output);
 };
 
-const finalAndStageFailureApplies = (
+const stageProvenByOutput = (
+  commands: ShellRunTrace["parsed"]["commands"],
+  cmdIndex: number,
+  output: string
+): boolean => {
+  const cmd = commands[cmdIndex];
+
+  return (
+    cmd !== undefined &&
+    stageKind(cmd) !== "always" &&
+    stageProvenSucceeded(commands, cmdIndex, output)
+  );
+};
+
+const finalAndStageReached = (
   commands: ShellRunTrace["parsed"]["commands"],
   statement: readonly number[],
   targetIndex: number | undefined,
@@ -309,6 +331,41 @@ const finalAndStageFailureApplies = (
   statement
     .slice(0, -1)
     .every((idx) => stageProvenSucceeded(commands, idx, output));
+
+const earlierErrexitStatementApplies = (
+  commands: ShellRunTrace["parsed"]["commands"],
+  statement: readonly number[],
+  targetIndex: number | undefined,
+  output: string
+): boolean => {
+  if (
+    !isPureAndChain(commands, statement) ||
+    statement.some((idx) => hasErrexitFlag(commands[idx]?.words ?? [], "+"))
+  ) {
+    return false;
+  }
+
+  if (statement.length === 1) {
+    return true;
+  }
+
+  const targetPos = statement.indexOf(targetIndex ?? -1);
+
+  return (
+    finalAndStageReached(commands, statement, targetIndex, output) ||
+    (targetPos !== -1 &&
+      statement.slice(targetPos).some((idx, offset) => {
+        const stagePos = targetPos + offset;
+
+        return (
+          statement
+            .slice(0, stagePos)
+            .every((prior) => stageProvenSucceeded(commands, prior, output)) &&
+          stageProvenByOutput(commands, idx, output)
+        );
+      }))
+  );
+};
 
 const siblingExitApplies = (
   commands: ShellRunTrace["parsed"]["commands"],
@@ -343,13 +400,9 @@ const siblingExitApplies = (
   // Track `set -e` across statements preceding the target statement.
   const errexit = trackErrexitBefore(commands, statements, statementIndex);
 
-  if (errexit === null) {
-    return false;
-  }
-
   // Last statement in the sequence.
   if (statementIndex === statements.length - 1) {
-    if (errexit && statementIndex > 0 && exitCode !== 0) {
+    if (errexit !== false && statementIndex > 0 && exitCode !== 0) {
       return false;
     }
 
@@ -366,12 +419,19 @@ const siblingExitApplies = (
 
     return (
       exitCode === 0 ||
-      finalAndStageFailureApplies(commands, statement, targetIndex, output)
+      finalAndStageReached(commands, statement, targetIndex, output)
     );
   }
 
-  // Earlier statement: exitCode === 0 proves execution only when errexit is active on a single simple command.
-  if (exitCode !== 0 || !errexit || statement.length !== 1) {
+  // Earlier statement: exitCode === 0 proves execution when errexit is active on
+  // a single simple command, or on a pure `&&` chain when either the final stage is
+  // reached via proven prior stages (so errexit enforces its exit code) or this/a
+  // later stage is proven to have run and succeeded via unique output.
+  if (
+    exitCode !== 0 ||
+    errexit !== true ||
+    !earlierErrexitStatementApplies(commands, statement, targetIndex, output)
+  ) {
     return false;
   }
 

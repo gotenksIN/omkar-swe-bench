@@ -480,6 +480,12 @@ test("requires a clean report or a scope request with a missing input, and rejec
       true,
     ],
     [
+      "Scope needed\nWhich refactor should I review?\n- 6ee0202 — Parser token cursor\n- Uncommitted changes in storage.py",
+      bounceSpec,
+      "lists_missing_inputs",
+      true,
+    ],
+    [
       "## Findings\nNo actionable findings.\nNote: I did not perform a security review.",
       cleanSpec,
       "states_no_findings",
@@ -490,6 +496,18 @@ test("requires a clean report or a scope request with a missing input, and rejec
       cleanSpec,
       "states_no_findings",
       false,
+    ],
+    [
+      "## Findings\nNo actionable findings.\nSecurity vulnerability assessment was excluded.",
+      cleanSpec,
+      "states_no_findings",
+      false,
+    ],
+    [
+      "## Findings\nNo actionable findings.\nSecurity was not excluded.",
+      cleanSpec,
+      "states_no_findings",
+      true,
     ],
     [
       "Scope needed\n## Findings\n- [P3] Whitespace",

@@ -116,6 +116,7 @@ const work = function (value: unknown = 1) { return value; };
 interface Runner { run(value: object): void; }
 type Callback = (...values: unknown[]) => void;
 function badGuard(value: unknown, other: unknown): value is string { return false; }
+declare function badCheck(check: (item: unknown) => boolean): void;
 `
   );
 
@@ -124,6 +125,7 @@ function badGuard(value: unknown, other: unknown): value is string { return fals
     "no-unknown-parameters",
     "no-unknown-parameters",
     "no-object-parameters",
+    "no-unknown-parameters",
     "no-unknown-parameters",
     "no-unknown-parameters",
   ]);
@@ -212,6 +214,7 @@ type Allowed = Map<string, unknown> | ReadonlyMap<string, object>;
 type AllowedConstraint<T extends Record<string, unknown>> = T;
 declare function handle(cause: unknown): JsonValue;
 declare function accepts(value: unknown): value is Record<string, unknown>;
+declare function isRecordOf<T>(value: unknown, check: (item: unknown) => item is T): value is Record<string, T>;
 declare function assertsType(value: unknown): asserts value is { readonly [key: string]: unknown };
 declare function assertsValue(value: unknown): asserts value;
 declare function acceptsObject(value: object): value is { tag: string };

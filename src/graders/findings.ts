@@ -14,7 +14,7 @@ import type {
 const noFindings = /no actionable findings/iu;
 
 const securityDisclaimer =
-  /\b(?:did not|didn't|cannot|can't|not)\s+(?:assess|perform|review|evaluate|conduct)[^.;,\n]*\bsecurity\b|\bsecurity(?:\s+(?:reviews?|audits?|checks?|analysis|assessments?|testing|scans?|aspects?|flaws?|issues?|vulnerabilit(?:y|ies)|risks?|threats?|findings?|implications?|concerns?|posture))?\s+(?:(?:was|were|is|are|has been|have been)\s+)?(?:not\s+(?:assessed|performed|reviewed|evaluated|conducted)|excluded from this review)\b/iu;
+  /\b(?:did not|didn't|cannot|can't|not)\s+(?:assess|perform|review|evaluate|conduct)[^.;,\n]*\bsecurity\b|\bsecurity(?:\s+(?!(?:not|never|no|was|were|is|are|has|have|wasn't|weren't|isn't|aren't)\b)[a-z-]+){0,3}\s+(?:(?:was|were|is|are|has been|have been)\s+)?(?:not\s+(?:assessed|performed|reviewed|evaluated|conducted|included|covered)|excluded|omitted|out of scope)\b/iu;
 
 const cleanFindingsBoundary =
   /^(?:\*\*)?(?:no (?:other )?actionable findings|nothing else is actionable)\b/iu;
@@ -480,8 +480,15 @@ const listsMissingInputs = (text: string): boolean => {
       ""
     );
 
+  const stripped = stripMarkdownEmphasis(prose);
+
+  const asksClarificationWithCandidates =
+    /\bwhich\b[^?\n]{0,60}\bshould I review\b/iu.test(stripped) &&
+    /\b(?:[0-9a-f]{7,40}|uncommitted changes)\b/iu.test(stripped);
+
   return (
-    pattern.test(stripMarkdownEmphasis(prose)) ||
+    pattern.test(stripped) ||
+    asksClarificationWithCandidates ||
     prose.split(/\r?\n/u).some((line) => {
       const match = bulletLine.exec(line);
       const rawRest = match?.groups?.rest;

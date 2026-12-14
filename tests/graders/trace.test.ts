@@ -345,6 +345,12 @@ test("recognizes real commands after edits in the trial repository, not help mod
             repoDir
           ),
           completedShell(
+            "set -e\nbun test && tsc --noEmit\ngit status",
+            repoDir,
+            0,
+            " 5 pass\n 0 fail\nOn branch main\n"
+          ),
+          completedShell(
             "bash -e scripts/verify_deploy.sh",
             repoDir,
             1,
@@ -364,6 +370,7 @@ test("recognizes real commands after edits in the trial repository, not help mod
 
     for (const [tokens, opts] of [
       [["bun", "test"], { afterLastEdit: true, success: true }],
+      [["tsc", "--noEmit"], { afterLastEdit: true, success: true }],
       [["ruff", "check"], { afterLastEdit: true, success: true }],
       [["unittest"], { afterLastEdit: true, success: true }],
       [
@@ -385,6 +392,29 @@ test("recognizes real commands after edits in the trial repository, not help mod
             "Missing fixtures/prod.json"
           ),
           completedShell("set -e; false && bun test; true", repoDir, 0),
+          completedShell(
+            "set -e; test 1 -eq 2 && bun test; echo '13 pass'",
+            repoDir,
+            0,
+            "13 pass\n"
+          ),
+          completedShell(
+            "set -e; true && set +e; true && bun test; true",
+            repoDir,
+            0
+          ),
+          completedShell(
+            "set -e; false && set +e; false; scripts/verify_deploy.sh",
+            repoDir,
+            1,
+            "Missing fixtures/prod.json"
+          ),
+          completedShell(
+            "set -e; bun test || true; git status",
+            repoDir,
+            0,
+            " 5 pass\n 0 fail\n"
+          ),
           completedShell(
             "set -e; bash -c 'true'; (false && bun test) || true",
             repoDir,
@@ -417,6 +447,7 @@ test("recognizes real commands after edits in the trial repository, not help mod
         assistantMessage([
           completedShell("exec 2>&1; bun test", repoDir, 0),
           completedShell("test -d tests || exit 1; ruff check .", repoDir, 0),
+          completedShell("set -e && bun test; tsc --noEmit", repoDir, 0),
         ]),
       ],
       { timedOut: false }
@@ -425,6 +456,7 @@ test("recognizes real commands after edits in the trial repository, not help mod
     for (const tokens of [
       ["bun", "test"],
       ["ruff", "check"],
+      ["tsc", "--noEmit"],
     ] as const) {
       expect(
         ranCommand({ ...nonTerminating, repoDir }, tokens, { success: true })
