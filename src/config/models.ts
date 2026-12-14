@@ -20,13 +20,13 @@ export const REVIEWER_MODELS: readonly string[] = [
   "google/gemini-4-neon#medium",
   "anthropic/claude-opus-5-5#high",
   "anthropic/claude-fable-5-2#medium",
-  "deepseek/deepseek-flash#high",
   "deepseek/deepseek-flash#max",
 ];
 
 export const PAIR_REVIEWER_MODELS: readonly string[] = [
   "openai/gpt-6.3-astra#high",
   "google/gemini-4-neon#medium",
+  "deepseek/deepseek-flash#max",
 ];
 
 interface ParsedModelSpec {
