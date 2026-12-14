@@ -126,7 +126,7 @@ const REPORT_STYLES = `/* OmkarSWE bench — Editorial Report Styles */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --frame: 64rem;
+  --frame: 76rem;
   --col-gap: clamp(2rem, 4vw, 3rem);
 }
 
@@ -400,6 +400,10 @@ main:focus {
   margin-bottom: 0.75rem;
 }
 
+.prose {
+  max-width: 52rem;
+}
+
 .prose > * + * {
   margin-top: 0.95rem;
 }
@@ -502,6 +506,12 @@ main:focus {
 .chart-frame svg {
   display: block;
   width: 100%;
+  height: auto;
+}
+
+.chart-frame-wide svg {
+  width: auto;
+  min-width: 100%;
   height: auto;
 }
 
@@ -931,7 +941,7 @@ const renderChartFigure = (chart: GeneratedChart | undefined): string => {
   }
 
   const frameClass =
-    chart.id === "task-heatmap"
+    chart.id === "task-heatmap" || chart.id === "pair-synergy-matrix"
       ? "chart-frame chart-frame-wide"
       : "chart-frame";
 

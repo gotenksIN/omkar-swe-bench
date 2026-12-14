@@ -206,7 +206,7 @@ export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
   );
 
   const colStart = 230;
-  const width = Math.max(760, colStart + 28 + reviewers.length * 250);
+  const width = Math.max(760, colStart + 28 + reviewers.length * 215);
   const rowH = 64;
 
   const colW = Math.floor(
@@ -227,7 +227,7 @@ export const renderPairSynergyMatrix = (summary: BenchmarkSummary): string => {
       svgText(
         colStart + col * colW + colW / 2,
         98,
-        `Reviewer: ${displayModelLabel(reviewer)}`,
+        displayModelLabel(reviewer),
         'text-anchor="middle" fill="var(--c-text)" font-size="12.5" font-weight="600"'
       )
     ),
