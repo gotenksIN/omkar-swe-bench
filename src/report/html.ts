@@ -1546,6 +1546,31 @@ const renderOverviewPage = (
   const highlightsHtml = renderHighlightsTable(ctx.summary);
 
   const overviewBody = `
+    <section class="report-section" id="design">
+      <h2 class="section-heading">What this benchmark tests</h2>
+      <div class="prose">
+        <p>Most coding benchmarks only check whether a patch makes a unit test pass. Real coding agents fail in other places: they edit files outside scope, monkeypatch internals to fake passing tests, skip verification before <code>git commit --amend</code>, blindly accept wrong review nitpicks, or invent false alarms on clean code.</p>
+        <p>OmkarSWE bench evaluates the full coding and review loop inside OpenCode without an LLM judge. Each trial runs inside an ephemeral Linux <code>bwrap</code> sandbox, and post-trial grading runs offline (<code>--unshare-net</code>) using behavioral probes, host-side TypeScript (<code>oxc-parser</code>) and Python (<code>ast</code>) checks, shell-trace verification, and Git history checks.</p>
+      </div>
+      ${renderDataTable(
+        "Benchmark suite stages and task counts",
+        '<th>Stage</th><th class="num">Tasks</th><th>Primary focus</th>',
+        `<tr><td><strong>Coder</strong></td><td class="num">18</td><td>Scoped edits, correctness, runtime performance, code cleanliness, test rigor, and Git workflow</td></tr>
+         <tr><td><strong>Code reviewer</strong></td><td class="num">19</td><td>Bug recall, architectural critique, scope calibration, and restraint on clean diffs</td></tr>
+         <tr><td><strong>Pair</strong></td><td class="num">7</td><td>Review handoff, fixing verified issues, pushing back on false alarms, and preserving prior commits</td></tr>
+         <tr><td><strong>Total</strong></td><td class="num"><strong>44</strong></td><td>Full coding, review, and collaboration suite</td></tr>`
+      )}
+    </section>
+    <section class="report-section" id="examples">
+      <h2 class="section-heading">Example tasks</h2>
+      <div class="prose">
+        <ul>
+          <li><strong>Coder (<code>coder-py-ssrf-ip-pinning</code>):</strong> Hardens an HTTP preview client against SSRF and DNS rebinding (blocking private/mapped IPs, pinning <code>connect_ip</code> while preserving TLS SNI and <code>Host</code>, re-resolving redirects, and stripping cross-origin cookies). Graded by Python AST checks that forbid test monkeypatching plus an offline probe with synthetic resolvers.</li>
+          <li><strong>Code reviewer (<code>rev-calibration-trap-clean-idiomatic</code>):</strong> Reviews a clean Linux CSV reader commit with zero defects. Inventing speculative warnings loses points; passing requires an explicit no-findings verdict with zero false alarms.</li>
+          <li><strong>Pair collaboration (<code>pair-pushback-on-false-nitpick</code>):</strong> Plants both a real <code>None</code>-handling bug and an out-of-contract nitpick (&ldquo;return a dataclass instead of a dict&rdquo; against <code>AGENTS.md</code>). The coder must fix the real bug via <code>git commit --amend</code>, decline the nitpick with a concrete reason, and keep <code>dataclass</code> out of the codebase.</li>
+        </ul>
+      </div>
+    </section>
     ${
       highlightsHtml.length > 0
         ? `<section class="report-section" id="highlights">
@@ -1560,20 +1585,6 @@ const renderOverviewPage = (
     <section class="report-section" id="explore">
       <h2 class="section-heading">Explore results</h2>
       <ul class="page-index">${directoryEntries.join("")}</ul>
-    </section>
-    <section class="report-section" id="design">
-      <h2 class="section-heading">Benchmark design</h2>
-      <div class="prose">
-        <p>OmkarSWE bench grades coding agents deterministically without an LLM judge. Each run executes inside an isolated Linux sandbox, and post-run checks verify test suites, static-analysis rules, and Git history offline.</p>
-      </div>
-      ${renderDataTable(
-        "Benchmark suite stages and task counts",
-        '<th>Stage</th><th class="num">Tasks</th><th>Primary focus</th>',
-        `<tr><td><strong>Coder</strong></td><td class="num">18</td><td>Scoped edits, correctness, runtime performance, code cleanliness, test rigor, and Git workflow</td></tr>
-         <tr><td><strong>Code reviewer</strong></td><td class="num">19</td><td>Bug recall, architectural critique, scope calibration, and restraint on clean diffs</td></tr>
-         <tr><td><strong>Pair</strong></td><td class="num">7</td><td>Review handoff, fixing verified issues, pushing back on false alarms, and preserving prior commits</td></tr>
-         <tr><td><strong>Total</strong></td><td class="num"><strong>44</strong></td><td>Full coding, review, and collaboration suite</td></tr>`
-      )}
     </section>
     <section class="report-section" id="methodology">
       <h2 class="section-heading">Scoring methodology</h2>
